@@ -1,0 +1,624 @@
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, Alert, ActivityIndicator, StatusBar, ImageBackground, Image } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { useAuthStore } from '../../store/authStore';
+import { router } from 'expo-router';
+import api from '../../api/axios';
+import { Ionicons } from '@expo/vector-icons';
+import { BrandColors } from '../../constants/theme';
+
+export default function ProfileScreen() {
+  const { user, updateUser, logout } = useAuthStore();
+  const [addresses, setAddresses] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  // Address Modal State
+  const [isModalVisible, setIsModalVisible] = useState(false);
+  const [newAddress, setNewAddress] = useState({ label: 'Home', address_line: '', city: '', state: '', pincode: '' });
+  const [submitting, setSubmitting] = useState(false);
+
+  // Edit Profile Modal State
+  const [isEditProfileVisible, setIsEditProfileVisible] = useState(false);
+  const [editForm, setEditForm] = useState({ name: '', phone: '', email: '', dob: '' });
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  useEffect(() => {
+    if (user && user.role === 'customer') {
+      fetchAddresses();
+      fetchProfileData();
+    } else {
+      setLoading(false);
+    }
+  }, [user]);
+
+  const fetchProfileData = async () => {
+    if (!user || user.role !== 'customer') return;
+    try {
+      const res = await api.get('/customer/profile');
+      if (res.data?.data) {
+        const d = res.data.data;
+        updateUser({
+          name: d.name || user.name,
+          email: d.email || user.email,
+          phone: d.phone || user.phone,
+          profile_photo_url: d.profile_photo_url || user.profile_photo_url,
+        });
+        setEditForm({
+          name: d.name || '',
+          phone: d.phone || '',
+          email: d.email || '',
+          dob: d.dob ? new Date(d.dob).toISOString().split('T')[0] : '',
+        });
+      }
+    } catch (_) {}
+  };
+
+  const fetchAddresses = async () => {
+    if (!user || user.role !== 'customer') return;
+    try {
+      const res = await api.get('/customer/addresses');
+      setAddresses(res.data.data || []);
+    } catch (err: any) {
+      if (err?.response?.status !== 401 && err?.response?.status !== 403) {
+        console.warn('Failed to fetch addresses', err);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePickPhoto = async () => {
+    if (!user) {
+      router.push('/(auth)/login');
+      return;
+    }
+
+    try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Denied', 'Camera roll permissions are required to upload a profile photo.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+      });
+
+      if (!result.canceled && result.assets && result.assets.length > 0) {
+        const asset = result.assets[0];
+        setUploadingPhoto(true);
+
+        const formData = new FormData();
+        formData.append('image', {
+          uri: asset.uri,
+          type: asset.mimeType || 'image/jpeg',
+          name: asset.fileName || 'profile.jpg',
+        } as any);
+
+        const res = await api.post('/customer/profile/photo', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+
+        if (res.data?.data?.profile_photo_url) {
+          updateUser({ profile_photo_url: res.data.data.profile_photo_url });
+          Alert.alert('Success', 'Profile photo updated successfully!');
+        }
+      }
+    } catch (err: any) {
+      Alert.alert('Upload Failed', err?.response?.data?.error?.message || 'Failed to upload photo');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleDeletePhoto = async () => {
+    if (!user?.profile_photo_url) return;
+    Alert.alert('Remove Photo', 'Are you sure you want to remove your profile photo?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            setUploadingPhoto(true);
+            await api.delete('/customer/profile/photo');
+            updateUser({ profile_photo_url: undefined });
+            Alert.alert('Success', 'Profile photo removed');
+          } catch (err: any) {
+            Alert.alert('Error', err?.response?.data?.error?.message || 'Failed to remove photo');
+          } finally {
+            setUploadingPhoto(false);
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleOpenEditModal = () => {
+    if (!user) {
+      router.push('/(auth)/login');
+      return;
+    }
+    setEditForm({
+      name: user.name || '',
+      phone: user.phone || '',
+      email: user.email || '',
+      dob: editForm.dob || '',
+    });
+    setIsEditProfileVisible(true);
+  };
+
+  const handleSaveProfile = async () => {
+    if (!editForm.name.trim()) {
+      Alert.alert('Validation Error', 'Name is required');
+      return;
+    }
+
+    setSavingProfile(true);
+    try {
+      await api.put('/customer/profile', {
+        name: editForm.name.trim(),
+        phone: editForm.phone.trim(),
+        email: editForm.email.trim(),
+        dob: editForm.dob.trim() || null,
+      });
+
+      updateUser({
+        name: editForm.name.trim(),
+        phone: editForm.phone.trim(),
+        email: editForm.email.trim(),
+      });
+
+      setIsEditProfileVisible(false);
+      Alert.alert('Success', 'Profile updated successfully!');
+    } catch (err: any) {
+      Alert.alert('Error', err?.response?.data?.error?.message || 'Failed to update profile');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (user) {
+      await logout();
+    }
+    router.replace('/(auth)/login');
+  };
+
+  const handleDeleteAddress = async (id: string) => {
+    Alert.alert('Delete Address', 'Are you sure?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete', style: 'destructive', onPress: async () => {
+          try {
+            await api.delete(`/customer/addresses/${id}`);
+            fetchAddresses();
+          } catch (err) {
+            Alert.alert('Error', 'Failed to delete address');
+          }
+        }
+      }
+    ]);
+  };
+
+  const handleSetDefault = async (id: string) => {
+    try {
+      await api.patch(`/customer/addresses/${id}/default`);
+      fetchAddresses();
+    } catch (err) {
+      Alert.alert('Error', 'Failed to set default address');
+    }
+  };
+
+  const handleAddAddress = async () => {
+    if (!newAddress.address_line || !newAddress.city || !newAddress.pincode) {
+      Alert.alert('Error', 'Please fill in all required fields');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.post('/customer/addresses', newAddress);
+      setIsModalVisible(false);
+      setNewAddress({ label: 'Home', address_line: '', city: '', state: '', pincode: '' });
+      fetchAddresses();
+    } catch (err) {
+      Alert.alert('Error', 'Failed to add address');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const renderSettingOption = (icon: any, title: string, subtitle?: string, onPress?: () => void) => (
+    <TouchableOpacity style={styles.settingRow} activeOpacity={0.7} onPress={onPress}>
+      <View style={styles.settingIconWrap}>
+        <Ionicons name={icon} size={22} color={BrandColors.textSecondary} />
+      </View>
+      <View style={styles.settingTextWrap}>
+        <Text style={styles.settingTitle}>{title}</Text>
+        {subtitle && <Text style={styles.settingSub}>{subtitle}</Text>}
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={BrandColors.border} />
+    </TouchableOpacity>
+  );
+
+  return (
+    <View style={styles.container}>
+      <StatusBar barStyle="light-content" backgroundColor={BrandColors.text} translucent={false} />
+
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
+        {/* Profile Header */}
+        <ImageBackground
+          source={{ uri: 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?q=80&w=600&auto=format&fit=crop' }}
+          style={styles.headerBg}
+        >
+          <View style={styles.headerOverlay} />
+
+          <View style={styles.headerTop}>
+            <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+              <Ionicons name="arrow-back" size={24} color={BrandColors.surface} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.profileInfoWrap}>
+            <TouchableOpacity onPress={handlePickPhoto} activeOpacity={0.8} style={styles.avatarWrap}>
+              {user?.profile_photo_url ? (
+                <Image source={{ uri: user.profile_photo_url }} style={styles.avatarImage} />
+              ) : (
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>{user?.name?.[0]?.toUpperCase() || 'U'}</Text>
+                </View>
+              )}
+              <View style={styles.cameraBadge}>
+                {uploadingPhoto ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Ionicons name="camera" size={14} color="#FFF" />
+                )}
+              </View>
+            </TouchableOpacity>
+
+            <View style={styles.headerInfoText}>
+              <Text style={styles.name}>{user?.name || 'Guest User'}</Text>
+              <Text style={styles.email}>{user?.email || user?.phone || 'Login to view profile'}</Text>
+            </View>
+
+            <TouchableOpacity style={styles.editBtn} onPress={handleOpenEditModal}>
+              <Ionicons name="pencil" size={16} color={BrandColors.surface} />
+            </TouchableOpacity>
+          </View>
+        </ImageBackground>
+
+        {/* Quick Links */}
+        <View style={styles.quickLinksCard}>
+          <TouchableOpacity style={styles.quickLinkItem} onPress={() => router.push('/(customer)/orders')}>
+            <View style={[styles.quickLinkIcon, { backgroundColor: BrandColors.background }]}>
+              <Ionicons name="receipt" size={24} color={BrandColors.primary} />
+            </View>
+            <Text style={styles.quickLinkText}>Orders</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quickLinkItem} onPress={() => router.push('/(customer)/offers' as any)}>
+            <View style={[styles.quickLinkIcon, { backgroundColor: BrandColors.primaryLight }]}>
+              <Ionicons name="gift-outline" size={24} color={BrandColors.primary} />
+            </View>
+            <Text style={styles.quickLinkText}>Offers</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.quickLinkItem} onPress={() => router.push('/(customer)/support')}>
+            <View style={[styles.quickLinkIcon, { backgroundColor: BrandColors.secondaryLight }]}>
+              <Ionicons name="help-buoy-outline" size={24} color={BrandColors.secondaryDark} />
+            </View>
+            <Text style={styles.quickLinkText}>Support</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Addresses Section */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Saved Addresses</Text>
+            <TouchableOpacity onPress={() => setIsModalVisible(true)} style={styles.addBtnWrap}>
+              <Ionicons name="add" size={16} color={BrandColors.primary} />
+              <Text style={styles.addBtnText}>Add New</Text>
+            </TouchableOpacity>
+          </View>
+
+          {loading ? (
+            <ActivityIndicator color={BrandColors.primary} style={{ marginVertical: 20 }} />
+          ) : addresses.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Ionicons name="location-outline" size={40} color={BrandColors.border} />
+              <Text style={styles.emptyText}>No saved addresses found.</Text>
+            </View>
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.addressScroll}>
+              {addresses.map((address) => (
+                <View key={address.id} style={[styles.addressCard, address.is_default && styles.addressCardDefault]}>
+                  <View style={styles.addressHeaderRow}>
+                    <View style={styles.labelWrap}>
+                      <Ionicons
+                        name={address.label.toLowerCase() === 'home' ? 'home' : address.label.toLowerCase() === 'work' ? 'briefcase' : 'location'}
+                        size={18}
+                        color={address.is_default ? BrandColors.primary : BrandColors.textSecondary}
+                      />
+                      <Text style={[styles.addressLabel, address.is_default && { color: BrandColors.primary }]}>{address.label}</Text>
+                    </View>
+                    <TouchableOpacity onPress={() => handleDeleteAddress(address.id)} style={styles.deleteBtn}>
+                      <Ionicons name="trash-outline" size={18} color="#FF4444" />
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={styles.addressLine} numberOfLines={2}>{address.address_line}</Text>
+                  <Text style={styles.addressCity}>{address.city}, {address.state} {address.pincode}</Text>
+
+                  <View style={styles.addressFooter}>
+                    {address.is_default ? (
+                      <View style={styles.defaultBadge}>
+                        <Ionicons name="checkmark-circle" size={14} color={BrandColors.primary} style={{ marginRight: 4 }} />
+                        <Text style={styles.defaultBadgeText}>Default Address</Text>
+                      </View>
+                    ) : (
+                      <TouchableOpacity style={styles.setDefaultBtn} onPress={() => handleSetDefault(address.id)}>
+                        <Text style={styles.setDefaultText}>Set as Default</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+
+        {/* Settings / Other */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Account Settings</Text>
+          {renderSettingOption('person-outline', 'Edit Profile', 'Update your name and contact details', handleOpenEditModal)}
+          {user?.profile_photo_url && renderSettingOption('trash-outline', 'Remove Profile Photo', 'Delete your current photo', handleDeletePhoto)}
+          {renderSettingOption('help-buoy-outline', 'Help & Support', 'Get help with your past orders', () => router.push('/(customer)/support'))}
+        </View>
+
+        {user ? (
+          <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+            <Ionicons name="log-out-outline" size={20} color="#FF4444" />
+            <Text style={styles.logoutText}>Log Out</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity style={[styles.logoutBtn, { borderColor: BrandColors.primary }]} onPress={() => router.push('/(auth)/login')}>
+            <Ionicons name="log-in-outline" size={20} color={BrandColors.primary} />
+            <Text style={[styles.logoutText, { color: BrandColors.primary }]}>Sign In / Create Account</Text>
+          </TouchableOpacity>
+        )}
+
+        <View style={{ height: 40 }} />
+      </ScrollView>
+
+      {/* Edit Profile Modal */}
+      <Modal visible={isEditProfileVisible} animationType="slide" transparent={true}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Edit Profile</Text>
+              <TouchableOpacity onPress={() => setIsEditProfileVisible(false)} style={styles.closeModalBtn}>
+                <Ionicons name="close" size={20} color={BrandColors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <Text style={styles.inputLabel}>Full Name *</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Enter full name"
+                placeholderTextColor={BrandColors.textMuted}
+                value={editForm.name}
+                onChangeText={(text) => setEditForm(prev => ({ ...prev, name: text }))}
+              />
+
+              <Text style={styles.inputLabel}>Phone Number</Text>
+              <TextInput
+                style={[styles.input, { opacity: 0.8 }]}
+                placeholder="Phone number"
+                placeholderTextColor={BrandColors.textMuted}
+                value={editForm.phone}
+                editable={false}
+              />
+
+              <Text style={styles.inputLabel}>Email Address</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Enter email"
+                placeholderTextColor={BrandColors.textMuted}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                value={editForm.email}
+                onChangeText={(text) => setEditForm(prev => ({ ...prev, email: text }))}
+              />
+
+              <Text style={styles.inputLabel}>Date of Birth (YYYY-MM-DD)</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={BrandColors.textMuted}
+                value={editForm.dob}
+                onChangeText={(text) => setEditForm(prev => ({ ...prev, dob: text }))}
+              />
+
+              <TouchableOpacity
+                style={styles.saveBtn}
+                onPress={handleSaveProfile}
+                disabled={savingProfile}
+              >
+                {savingProfile ? (
+                  <ActivityIndicator color={BrandColors.surface} />
+                ) : (
+                  <Text style={styles.saveBtnText}>Save Profile</Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Add Address Modal */}
+      <Modal visible={isModalVisible} animationType="slide" transparent={true}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Add New Address</Text>
+              <TouchableOpacity onPress={() => setIsModalVisible(false)} style={styles.closeModalBtn}>
+                <Ionicons name="close" size={20} color={BrandColors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {/* Address Form Inputs */}
+              <Text style={styles.inputLabel}>Address Label</Text>
+              <View style={styles.row}>
+                {['Home', 'Work', 'Other'].map((lbl) => (
+                  <TouchableOpacity
+                    key={lbl}
+                    style={[
+                      styles.half,
+                      { width: '31%', paddingVertical: 10, alignItems: 'center', borderRadius: 10, borderWidth: 1, borderColor: BrandColors.border, marginBottom: 16 },
+                      newAddress.label === lbl && { borderColor: BrandColors.primary, backgroundColor: BrandColors.background }
+                    ]}
+                    onPress={() => setNewAddress({ ...newAddress, label: lbl })}
+                  >
+                    <Text style={[{ fontSize: 13, fontWeight: '700', color: BrandColors.textSecondary }, newAddress.label === lbl && { color: BrandColors.primary }]}>
+                      {lbl}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.inputLabel}>Address Line *</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="House No, Building, Street, Area"
+                placeholderTextColor={BrandColors.textMuted}
+                value={newAddress.address_line}
+                onChangeText={(t) => setNewAddress({ ...newAddress, address_line: t })}
+              />
+
+              <View style={styles.row}>
+                <View style={styles.half}>
+                  <Text style={styles.inputLabel}>City *</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="e.g. Sakoli"
+                    placeholderTextColor={BrandColors.textMuted}
+                    value={newAddress.city}
+                    onChangeText={(t) => setNewAddress({ ...newAddress, city: t })}
+                  />
+                </View>
+                <View style={styles.half}>
+                  <Text style={styles.inputLabel}>State</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="e.g. Maharashtra"
+                    placeholderTextColor={BrandColors.textMuted}
+                    value={newAddress.state}
+                    onChangeText={(t) => setNewAddress({ ...newAddress, state: t })}
+                  />
+                </View>
+              </View>
+
+              <Text style={styles.inputLabel}>Pincode *</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="e.g. 441802"
+                placeholderTextColor={BrandColors.textMuted}
+                keyboardType="numeric"
+                value={newAddress.pincode}
+                onChangeText={(t) => setNewAddress({ ...newAddress, pincode: t })}
+              />
+
+              <TouchableOpacity
+                style={styles.saveBtn}
+                onPress={handleAddAddress}
+                disabled={submitting}
+              >
+                {submitting ? <ActivityIndicator color={BrandColors.surface} /> : <Text style={styles.saveBtnText}>Save Address</Text>}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: BrandColors.background },
+  scroll: { flexGrow: 1 },
+
+  headerBg: { width: '100%', paddingTop: 20, paddingBottom: 30, overflow: 'hidden', borderBottomLeftRadius: 30, borderBottomRightRadius: 30 },
+  headerOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.65)' },
+  headerTop: { flexDirection: 'row', paddingHorizontal: 20, paddingTop: 10, paddingBottom: 20 },
+  backBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
+
+  profileInfoWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, paddingTop: 10 },
+  avatarWrap: { position: 'relative', marginRight: 16 },
+  avatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: BrandColors.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: BrandColors.surface, shadowColor: BrandColors.primary, shadowOpacity: 0.5, shadowRadius: 10, elevation: 8 },
+  avatarImage: { width: 72, height: 72, borderRadius: 36, borderWidth: 3, borderColor: BrandColors.surface },
+  avatarText: { color: BrandColors.surface, fontSize: 28, fontWeight: '900' },
+  cameraBadge: { position: 'absolute', bottom: -2, right: -2, backgroundColor: BrandColors.primary, width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: BrandColors.surface, elevation: 4 },
+  headerInfoText: { flex: 1 },
+  name: { fontSize: 24, fontWeight: '900', color: BrandColors.surface, marginBottom: 4 },
+  email: { fontSize: 14, color: 'rgba(255,255,255,0.8)', fontWeight: '500' },
+  editBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
+
+  quickLinksCard: { flexDirection: 'row', backgroundColor: BrandColors.surface, marginHorizontal: 20, marginTop: -20, borderRadius: 20, padding: 20, justifyContent: 'space-around', shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 10, elevation: 5 },
+  quickLinkItem: { alignItems: 'center' },
+  quickLinkIcon: { width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  quickLinkText: { fontSize: 13, fontWeight: '700', color: BrandColors.textSecondary },
+
+  section: { backgroundColor: BrandColors.surface, marginTop: 20, paddingVertical: 24, shadowColor: '#000', shadowOpacity: 0.02, shadowRadius: 8, elevation: 2 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginBottom: 16 },
+  sectionTitle: { fontSize: 18, fontWeight: '900', color: BrandColors.text },
+  addBtnWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, backgroundColor: BrandColors.background, borderRadius: 8 },
+  addBtnText: { color: BrandColors.primary, fontWeight: '800', fontSize: 13, marginLeft: 4 },
+
+  emptyState: { padding: 40, alignItems: 'center' },
+  emptyText: { color: BrandColors.textMuted, fontSize: 15, marginTop: 12, fontWeight: '500' },
+
+  addressScroll: { paddingHorizontal: 20, paddingBottom: 10 },
+  addressCard: { width: 260, borderWidth: 1, borderColor: BrandColors.border, borderRadius: 16, padding: 16, marginRight: 16, backgroundColor: BrandColors.surface, shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 6, elevation: 2 },
+  addressCardDefault: { borderColor: BrandColors.primary, backgroundColor: BrandColors.background },
+  addressHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  labelWrap: { flexDirection: 'row', alignItems: 'center' },
+  addressLabel: { fontSize: 15, fontWeight: '800', color: BrandColors.text, marginLeft: 8 },
+  deleteBtn: { padding: 4 },
+  addressLine: { fontSize: 14, color: BrandColors.text, marginBottom: 4, lineHeight: 22, fontWeight: '500' },
+  addressCity: { fontSize: 13, color: BrandColors.textMuted, marginBottom: 16 },
+  addressFooter: { borderTopWidth: 1, borderTopColor: BrandColors.background, paddingTop: 12, marginTop: 'auto' },
+  setDefaultBtn: { alignSelf: 'flex-start' },
+  setDefaultText: { color: BrandColors.textMuted, fontSize: 13, fontWeight: '700' },
+  defaultBadge: { flexDirection: 'row', alignItems: 'center' },
+  defaultBadgeText: { color: BrandColors.primary, fontSize: 13, fontWeight: '800' },
+
+  settingRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 16, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: BrandColors.background },
+  settingIconWrap: { width: 40, height: 40, borderRadius: 20, backgroundColor: BrandColors.background, alignItems: 'center', justifyContent: 'center', marginRight: 16 },
+  settingTextWrap: { flex: 1 },
+  settingTitle: { fontSize: 16, fontWeight: '700', color: BrandColors.text, marginBottom: 2 },
+  settingSub: { fontSize: 13, color: BrandColors.textMuted },
+
+  logoutBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    backgroundColor: BrandColors.surface, marginHorizontal: 20, marginTop: 24, padding: 16, borderRadius: 16,
+    borderWidth: 1, borderColor: '#FFE5E5'
+  },
+  logoutText: { color: '#FF4444', fontSize: 16, fontWeight: '800', marginLeft: 8 },
+
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  modalContent: { backgroundColor: BrandColors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, maxHeight: '85%' },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 },
+  modalTitle: { fontSize: 20, fontWeight: '900', color: BrandColors.text },
+  closeModalBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: BrandColors.background, alignItems: 'center', justifyContent: 'center' },
+
+  inputLabel: { fontSize: 13, fontWeight: '700', color: BrandColors.textSecondary, marginBottom: 8 },
+  input: { backgroundColor: BrandColors.background, borderWidth: 1, borderColor: BrandColors.border, borderRadius: 16, padding: 16, fontSize: 15, marginBottom: 16, color: BrandColors.text, fontWeight: '500' },
+  row: { flexDirection: 'row', justifyContent: 'space-between' },
+  half: { width: '48%' },
+  saveBtn: { backgroundColor: BrandColors.primary, borderRadius: 16, padding: 16, alignItems: 'center', marginTop: 16, marginBottom: 20, shadowColor: BrandColors.primary, shadowOpacity: 0.3, shadowRadius: 8, elevation: 4 },
+  saveBtnText: { color: BrandColors.surface, fontSize: 16, fontWeight: '900' }
+});

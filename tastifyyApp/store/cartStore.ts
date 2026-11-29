@@ -1,0 +1,137 @@
+import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Alert } from 'react-native';
+
+export interface CartItem {
+  menu_item_id: string;
+  name: string;
+  price: number;
+  quantity: number;
+  image_url?: string;
+  customizations?: any;
+}
+
+export interface CartTotals {
+  itemSubtotal: number;
+  deliveryFee: number;
+  platformFee: number;
+  taxAmount: number;
+  totalAmount: number;
+}
+
+interface CartState {
+  restaurantId: string | null;
+  items: CartItem[];
+  addItem: (restaurantId: string, item: CartItem) => void;
+  removeItem: (menuItemId: string) => void;
+  updateQuantity: (menuItemId: string, delta: number) => void;
+  clearCart: () => void;
+  getTotal: () => number;
+  getTotals: () => CartTotals;
+}
+
+export const useCartStore = create<CartState>()(
+  persist(
+    (set, get) => ({
+      restaurantId: null,
+      items: [],
+
+      addItem: (newRestaurantId, item) =>
+        set((state) => {
+          if (state.restaurantId && state.restaurantId !== newRestaurantId) {
+            Alert.alert(
+              'Replace Cart?',
+              'You can only order from one restaurant at a time. Would you like to clear your current cart?',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Clear & Add',
+                  style: 'destructive',
+                  onPress: () => {
+                    useCartStore.getState().clearCart();
+                    useCartStore.getState().addItem(newRestaurantId, item);
+                  },
+                },
+              ]
+            );
+            return state;
+          }
+
+          const existingIndex = state.items.findIndex(
+            (i) =>
+              i.menu_item_id === item.menu_item_id &&
+              JSON.stringify(i.customizations || {}) === JSON.stringify(item.customizations || {})
+          );
+
+          if (existingIndex >= 0) {
+            const updated = [...state.items];
+            updated[existingIndex].quantity += item.quantity;
+            return {
+              restaurantId: newRestaurantId,
+              items: updated,
+            };
+          }
+
+          return {
+            restaurantId: newRestaurantId,
+            items: [...state.items, item],
+          };
+        }),
+
+      removeItem: (menuItemId) =>
+        set((state) => {
+          const updatedItems = state.items.filter((i) => i.menu_item_id !== menuItemId);
+          return {
+            items: updatedItems,
+            restaurantId: updatedItems.length === 0 ? null : state.restaurantId,
+          };
+        }),
+
+      updateQuantity: (menuItemId, delta) =>
+        set((state) => {
+          const updatedItems = state.items
+            .map((i) => {
+              if (i.menu_item_id === menuItemId) {
+                return { ...i, quantity: i.quantity + delta };
+              }
+              return i;
+            })
+            .filter((i) => i.quantity > 0);
+
+          return {
+            items: updatedItems,
+            restaurantId: updatedItems.length === 0 ? null : state.restaurantId,
+          };
+        }),
+
+      clearCart: () => set({ restaurantId: null, items: [] }),
+
+      getTotal: () =>
+        get().items.reduce((acc, curr) => acc + Number(curr.price) * curr.quantity, 0),
+
+      getTotals: () => {
+        const itemSubtotal = get().items.reduce(
+          (acc, curr) => acc + Number(curr.price) * curr.quantity,
+          0
+        );
+        const deliveryFee = itemSubtotal > 0 ? 20 : 0;
+        const platformFee = itemSubtotal > 0 ? 5 : 0;
+        const taxAmount = itemSubtotal * 0.05;
+        const totalAmount = itemSubtotal + deliveryFee + platformFee + taxAmount;
+
+        return {
+          itemSubtotal,
+          deliveryFee,
+          platformFee,
+          taxAmount,
+          totalAmount,
+        };
+      },
+    }),
+    {
+      name: 'tastifyy-cart-storage',
+      storage: createJSONStorage(() => AsyncStorage),
+    }
+  )
+);

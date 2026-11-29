@@ -1,0 +1,174 @@
+# Memory / AI Engineering Context — Tastifyy
+
+```
+Last Updated: 2026-11-23
+Purpose: Quick context for AI agents and new developers
+```
+
+---
+
+## What is Tastifyy?
+
+A food delivery platform (like Swiggy/Zomato) built in India. It connects Customers, Restaurants, and Delivery Partners on a single platform. Live at https://www.tastifyy.in.
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Website | React 19 + Vite 8 + TypeScript, React Router v7, Zustand |
+| Mobile App | Expo SDK 54, React Native, expo-router, Zustand |
+| Backend | Node.js + Express (TypeScript), Socket.io |
+| ORM | Prisma 7 |
+| Database | Supabase PostgreSQL |
+| Auth | Supabase Auth (user creation) + custom HS256 JWT (sessions) |
+| Google OAuth | `google-auth-library` (server-side ID token verification) |
+| Payments | Razorpay (checkout + Route + webhooks) |
+| Push Notifications | Firebase FCM (partial production) |
+| SMS | BlackSMS (OTP) |
+| File Storage | Supabase Storage |
+| Maps / Distance | Haversine formula (in-code, no Maps API currently) |
+| Deployment | Render (backend), Vercel (website), Expo EAS (mobile) |
+
+---
+
+## Repository Structure
+
+```
+tastifyy/
+├── backend/          → API server. Entry: src/index.ts. Compiled to dist/. Render runs dist/index.js
+├── website/          → React web app. Entry: src/main.tsx. Deployed to Vercel.
+├── tastifyyApp/      → Expo mobile app. Entry: app/_layout.tsx.
+└── Project/          → THIS FOLDER. All documentation.
+```
+
+---
+
+## Key Architectural Decisions
+
+1. **Auth tokens:** Custom HS256 JWTs signed with `JWT_SECRET`. Supabase creates the user, but we issue our own JWT. Raw Supabase tokens are NOT sent to clients.
+2. **Trust proxy:** `app.set('trust proxy', 1)` — required for Render (not `true`, use `1`)
+3. **CORS + Google OAuth popup:** `crossOriginOpenerPolicy: same-origin-allow-popups` in Helmet
+4. **Google login:** If user exists → sign in. If not → return 404 + `GOOGLE_USER_NOT_REGISTERED` → frontend redirects to register page
+5. **Restaurant partner resolution:** Auth middleware stores `user.id`. Menu/order routes find the restaurant by `RestaurantPartner.phone === user.phone`
+6. **Delivery assignment:** Haversine-based proximity matching, forced assignment (no partner consent in MVP)
+7. **Payment flow:** Order creation → Razorpay order → client checkout → `/verify-payment` → auto-confirm → restaurant accepts → assignment
+8. **OTP storage:** In-memory Map (NOT Redis) — lost on server restart (known issue)
+9. **dist/ is committed** — Render cannot run `tsc` at build time in current config, so compiled JS must be committed
+
+---
+
+## Important File Locations
+
+| File | Purpose |
+|---|---|
+| `backend/src/index.ts` | Server setup, middleware, route registration |
+| `backend/src/config/passport.ts` | JWT strategy (HS256 + RS256 dual support) |
+| `backend/src/middlewares/auth.ts` | authenticate, authorizeRole |
+| `backend/src/routes/auth.routes.ts` | All auth endpoints |
+| `backend/src/routes/order.routes.ts` | Order lifecycle (huge file) |
+| `backend/src/controllers/auth.controller.ts` | Login, register, Google login |
+| `backend/src/controllers/payment.controller.ts` | Razorpay Route, refunds, payouts |
+| `backend/src/services/assignment.service.ts` | Delivery partner assignment |
+| `backend/src/services/notification.service.ts` | FCM push |
+| `backend/src/services/sms.service.ts` | BlackSMS OTP |
+| `backend/src/socket.ts` | Socket.io init + room management |
+| `backend/prisma/schema.prisma` | Database schema (source of truth) |
+| `website/src/App.tsx` | All web routes + GoogleOAuthProvider wrapper |
+| `website/src/store/authStore.ts` | Zustand auth state for website |
+| `tastifyyApp/app/_layout.tsx` | Root layout + role-based routing for mobile |
+
+---
+
+## Current Known Issues (as of 2026-09-12)
+
+| Issue | Severity | Status |
+|---|---|---|
+| OTP stored in-memory — not durable | HIGH | Known, not fixed |
+| FCM push needs FIREBASE_SERVICE_ACCOUNT_KEY in production | HIGH | Missing from Render env |
+| No restaurant order timeout/auto-cancel/auto-refund | HIGH | NOT IMPLEMENTED |
+| Google auth fix (email_exists 422) applied | MEDIUM | Applied, needs prod verification |
+| Delivery partner payout not automated | MEDIUM | DB ready, not triggered |
+| Orphaned orders from failed payments never cleaned | MEDIUM | NOT IMPLEMENTED |
+| COD payment_status never updated to reflect collection | LOW | Known gap |
+| Notifications table exists but no frontend inbox | LOW | NOT IMPLEMENTED |
+
+---
+
+## Development Workflow
+
+```
+1. Edit TypeScript source in backend/src/
+2. Run: cd backend && npm run build   (outputs to dist/)
+3. Commit dist/ along with src/ changes
+4. git push → triggers Render auto-deploy
+5. Render runs: node dist/index.js
+```
+
+Website: Vercel auto-deploys from git push. No build step needed to commit.
+Mobile: Built with EAS Build. OTA updates via Expo.
+
+---
+
+## Environment Variables Required
+
+Backend (on Render):
+- DATABASE_URL, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY, SUPABASE_JWKS_URL
+- JWT_SECRET
+- GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+- RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAYX_ACCOUNT_NUMBER
+- BLACKSMS_AUTH_KEY, BLACKSMS_SENDER_ID
+- CORS_ORIGIN
+- FIREBASE_SERVICE_ACCOUNT_KEY (Added for production)
+- REDIS_URL (Added for BullMQ and OTP)
+
+Website (on Vercel):
+- VITE_GOOGLE_CLIENT_ID
+- VITE_API_URL (backend URL)
+
+---
+
+## Changelog Summary (Recent)
+
+| Date | Change |
+|---|---|
+| 2026-11-30 | Completed major mobile application enhancements in `tastifyyApp`: (1) Added restaurant incoming order modal and heavy haptic feedback (`expo-haptics`) in `app/(restaurant)/dashboard.tsx` with instant Accept/Reject actions; (2) Added customer profile photo upload (`POST /customer/profile/photo`) and removal via `expo-image-picker` plus edit profile modal (`PUT /customer/profile`) in `app/(customer)/profile.tsx` synchronized with `authStore`; (3) Upgraded delivery partner live GPS to continuous native streaming using `Location.watchPositionAsync` in `app/(delivery)/home.tsx`; (4) Enhanced customer order details in `app/(customer)/order/[id].tsx` with prominent 4-digit Delivery OTP card, direct phone dialers for restaurant & rider, status timeline, and order cancellation with refund notice; (5) Configured standalone Android APK (`buildType: "apk"`) in `eas.json` and package `com.tastifyy.app` with permissions in `app.json`. Full TypeScript check passed cleanly (0 errors). |
+| 2026-11-30 | Stopped infinite WebSocket reconnect loop on auth failure: removed forced client reconnect on `io server disconnect` in `api/socket.ts`; added automatic 401 response interceptor in `api/axios.ts` to purge expired tokens from `AsyncStorage` and cleanly disconnect socket; corrected delivery partner root route to `/(delivery)/home` in `app/_layout.tsx`. |
+| 2026-11-30 | Fixed 403 Forbidden on address requests and strengthened WebSocket reliability: Added strict role-based guard `user.role === 'customer'` in `app/(customer)/cart.tsx` and `app/(customer)/profile.tsx` so non-customer roles (admins/restaurant partners/delivery partners) do not invoke customer-only address endpoints; enabled multi-transport fallback `['websocket', 'polling']` in `api/socket.ts` for Render proxy resilience; added auto-reconnection handling on server-initiated disconnects. |
+| 2026-11-30 | Hardened Expo Go resilience in `tastifyyApp`: Added native module pre-check `isNativeGoogleSigninAvailable()` using `TurboModuleRegistry.get('RNGoogleSignin')` in `app/(auth)/login.tsx` before invoking any package require; exported `ErrorBoundary` from `app/(auth)/_layout.tsx` to prevent router undefined error boundary crashes; eliminated 401 Unauthorized errors in `app/(customer)/cart.tsx` and `app/(customer)/profile.tsx` by verifying authenticated user state before requesting `/customer/addresses`; provided guest checkout and guest profile CTAs to prompt sign in smoothly. Verified clean with `npx tsc --noEmit` (0 errors). |
+| 2026-11-30 | Implemented complete Mobile App (`tastifyyApp`) feature parity with existing website across Customer, Restaurant Partner, Delivery Partner, and Admin platforms. Created singleton `socketService` (`api/socket.ts`), resilient Axios retry interceptor (`api/axios.ts`), cross-role auth sync (`store/authStore.ts`), live GPS reverse geocoding location store (`store/locationStore.ts`), global floating active order store and banner (`store/activeOrderStore.ts`, `components/ActiveOrderBar.tsx`), enhanced cart store (`store/cartStore.ts`) with addon customizations modal (`components/CustomizationModal.tsx`), Location selection modal (`components/LocationModal.tsx`), cuisines discovery screen (`app/(customer)/cuisines.tsx`), promotional offers screen (`app/(customer)/offers.tsx`), complete Restaurant Partner menu manager with category/item CRUD (`app/(restaurant)/menu.tsx`), restaurant profile settings (`app/(restaurant)/profile.tsx`), 30-day analytics dashboard (`app/(restaurant)/analytics.tsx`), customer reviews viewer (`app/(restaurant)/reviews.tsx`), coupon & promo code campaign manager (`app/(restaurant)/coupons.tsx`), Delivery Partner live GPS broadcast & console with OTP verification (`app/(delivery)/home.tsx`), Delivery Partner earnings & payout history (`app/(delivery)/earnings.tsx`), and comprehensive Admin dashboard console with store/fleet approvals (`app/(admin)/dashboard.tsx`). Created shared `StatusBadge` and `EmptyState` UI components. Full TypeScript verification (`npx tsc --noEmit`) passed with 0 errors. |
+| 2026-11-30 | Initialized and verified website environment: installed dependencies via npm (206 packages), generated website/.env configuring active backend API (https://tastifyyps.onrender.com/api) and WebSocket endpoint, verified clean production TypeScript build (tsc -b && vite build), launched Vite dev server on http://localhost:5173, and verified local HTTP serving (HTTP 200 OK). Files touched: website/.env. |
+| 2026-11-24 | Implemented seamless Google Sign-In phone completion (Option A): CustomerLogin smoothly transitions to a phone-prompt step on `GOOGLE_USER_NOT_REGISTERED` without redirect loops, and backend `googleLogin` creates user with phone + Google info. Recompiled backend dist and website production bundle; all 21 test suites passed. |
+| 2026-11-24 | Updated backend API to `https://tastifyyps.onrender.com/api` and socket URL to `https://tastifyyps.onrender.com` across `website/.env`, `website/.env.example`, `axios.ts`, `socket.ts`, `vercel.json` sitemap proxy, and `tastifyyApp/constants/config.ts`. Increased Axios request timeout from 15s to 45s and added idempotent GET retry interceptor with exponential backoff to handle Render free-tier cold starts. Configured `Cross-Origin-Opener-Policy: same-origin-allow-popups` in `vercel.json` and `vite.config.ts` for Google OAuth popups. |
+| 2026-11-23 | Added a public Contact page using only the existing customer-care number, linked it from About, included a ContactPoint on its ContactPage schema, and added Contact to the sitemap while preserving the 50,000-URL limit. |
+| 2026-11-23 | Added the internal SEO intent map and Search Console setup steps; split non-core page routes into lazy-loaded chunks with a shared loading fallback while retaining core public pages in the app shell, reducing the entry bundle from 795.60 KB to 261.37 KB (200.36 KB to 76.91 KB gzip). |
+| 2026-11-23 | Added public SEO metadata/schema, data-backed Sakoli discovery and restaurant detail metadata, crawler rules, and a database-backed sitemap; added focused sitemap tests and updated product/architecture/design documentation. Local builds passed; live sitemap/API verification is blocked because Render reports the backend service as suspended (HTTP 503). |
+| 2026-11-01 | Implemented unified bottom cards across all post-login pages: Global Floating Cart Bar (live items count, subtotal, and Checkout link), Live Active Order Status Card (real-time order state, tracking button, and dismiss action), and dedicated Mobile Bottom Navigation bars for Customer, Restaurant Partner, Delivery Partner, and Admin |
+| 2026-11-01 | Aligned customer live location fetching with Checkout logic: full detailed address reverse-geocoding via OpenStreetMap Nominatim with BigDataCloud fallback, dynamic city/locality detection (supporting any city e.g. Nagpur), customer saved default address synchronization on Home, and unconditional live location auto-fetch on mount |
+| 2026-11-01 | Increased top padding (`pt-3.5`) and adjusted margins on the Cuisines scrolling container and Recommended horizontal carousel in customer Home to prevent active ring indicators and hover scale effects from clipping |
+| 2026-11-01 | Restored live GPS location auto-detection on Customer Home (/customer/home), mounted location selectors in Customer Header (desktop chip + mobile sub-bar + LocationModal), added robust multi-tier reverse geocoding with BigDataCloud and OSM Nominatim, and re-enabled live distance calculation on restaurant cards |
+| 2026-10-31 | Fixed Account tab vanishing on small mobile viewports (converted MobileNav to strict 4-column grid with user auth routing) and elevated AI bot above bottom navigation bar in both web and mobile app |
+| 2026-10-31 | Removed Restaurant subtext from header, made Tastifyy logo text and all header icons (search, cart, menu, avatar) smaller and more compact |
+| 2026-10-31 | Brought back scrolling windows: auto-sliding promotional offer carousel with touch/controls, horizontal dish scrolling window in cards, and recommended spots carousel |
+| 2026-10-31 | Shifted AI FoodieBot button up higher (bottom-24 sm:bottom-28 z-[80]) and added universal scrollbar hiding utilities in index.css |
+| 2026-10-31 | Fixed AI FoodieBot positioning above mobile bottom nav bar (z-[70], bottom-20) and resolved dish photos (prioritizing uploaded Supabase photos + dish-specific smart resolver) |
+| 2026-11-01 | Re-positioned customer FoodieBot AI icon to the right side on mobile, decreased length of bottom cart and live order cards docked to the left side, preventing overlap |
+| 2026-10-31 | Redesigned Customer Web Home, RestaurantCard, and MobileNav to match reference phone design with circular avatar, green Open badge, horizontal dynamic dish previews, and category filters |
+| 2026-10-31 | Removed Delivering to location bar widget from customer Header (desktop + mobile) |
+| 2026-10-31 | Began Mobile-First Homepage Overhaul matching reference UI (dynamic restaurant preview carousel) |
+| 2026-09-13 | Implemented Redis + BullMQ infrastructure for background jobs |
+| 2026-09-13 | Migrated OTP storage from in-memory Map to Redis for durability |
+| 2026-09-13 | Fixed FCM push notifications production issue (using modular admin SDK) |
+| 2026-09-13 | Added automatic order timeout cancellation and refund using BullMQ |
+| 2026-09-13 | Automated delivery partner payouts on order delivery |
+| 2026-09-13 | Built Customer Notification Inbox UI (bell + dropdown) |
+| 2026-09-12 | Decided Redis + BullMQ for background job parallelization |
+| 2026-09-12 | Fixed 401 errors: all auth flows now issue HS256 JWTs with JWT_SECRET |
+| 2026-09-12 | Fixed Google login: returns 404 for new users instead of calling createUser() |
+| 2026-09-12 | Set trust proxy: 1 to fix ERR_ERL_PERMISSIVE_TRUST_PROXY on Render |
+| 2026-09-12 | Added /customer/register page + login/signup split on website |
+| 2026-09-05 | Synced database.md with latest schema.prisma |
+| 2026-08-29 | Fixed TypeScript test configuration (Jest types) |
+| 2026-08-16 | Built customer web portal dashboard (Home.tsx) |
+| 2026-08-15 | Full system implemented (Auth, Menu, Orders, Payments, Delivery, Admin) |

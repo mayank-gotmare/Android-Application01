@@ -1,0 +1,849 @@
+import React, { useEffect, useState, useRef } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Switch,
+  FlatList,
+  TouchableOpacity,
+  Alert,
+  ActivityIndicator,
+  RefreshControl,
+  TextInput,
+  Linking,
+  StatusBar,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import * as Location from 'expo-location';
+import api from '../../api/axios';
+import { socketService } from '../../api/socket';
+import { useAuthStore } from '../../store/authStore';
+import { BrandColors } from '../../constants/theme';
+
+export default function DeliveryHomeScreen() {
+  const { user } = useAuthStore();
+  const [isOnline, setIsOnline] = useState(false);
+  const [activeOrder, setActiveOrder] = useState<any>(null);
+  const [availableOrders, setAvailableOrders] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [otp, setOtp] = useState('');
+  const [gpsActive, setGpsActive] = useState(false);
+
+  const locationSubscriptionRef = useRef<Location.LocationSubscription | null>(null);
+  const fallbackIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const fetchDashboardStatus = async () => {
+    try {
+      const res = await api.get('/delivery/dashboard');
+      if (res.data?.success) {
+        setIsOnline(res.data.data.is_online);
+      }
+    } catch (err) {
+      console.error('Failed to fetch delivery dashboard status', err);
+    }
+  };
+
+  const fetchOrders = async () => {
+    try {
+      // Check if we have an active assigned order first
+      const activeRes = await api.get('/delivery/orders/active');
+      if (activeRes.data?.data) {
+        setActiveOrder(activeRes.data.data);
+        setAvailableOrders([]);
+      } else {
+        setActiveOrder(null);
+        // If no active order, fetch available ones
+        if (isOnline) {
+          const availRes = await api.get('/delivery/orders/available');
+          setAvailableOrders(availRes.data?.data || []);
+        } else {
+          setAvailableOrders([]);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to fetch delivery orders', err);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchDashboardStatus().then(fetchOrders);
+  }, []);
+
+  // Socket listener setup via socketService singleton
+  useEffect(() => {
+    const socket = socketService.getSocket();
+    if (socket && user) {
+      socket.emit('join', { role: 'delivery_partner', id: user.id });
+
+      const onDeliveryAssigned = () => {
+        fetchOrders();
+      };
+
+      socket.on('delivery:assigned', onDeliveryAssigned);
+
+      return () => {
+        socket.off('delivery:assigned', onDeliveryAssigned);
+      };
+    }
+  }, [user]);
+
+  // Refetch when online toggle changes
+  useEffect(() => {
+    fetchOrders();
+  }, [isOnline]);
+
+  // Live Continuous Location Tracking & Broadcasting during 'out_for_delivery'
+  useEffect(() => {
+    if (locationSubscriptionRef.current) {
+      locationSubscriptionRef.current.remove();
+      locationSubscriptionRef.current = null;
+    }
+    if (fallbackIntervalRef.current) {
+      clearInterval(fallbackIntervalRef.current);
+      fallbackIntervalRef.current = null;
+    }
+    setGpsActive(false);
+
+    if (activeOrder && activeOrder.status === 'out_for_delivery') {
+      let isMounted = true;
+
+      const startTracking = async () => {
+        let hasPermission = false;
+        try {
+          const { status } = await Location.requestForegroundPermissionsAsync();
+          hasPermission = status === 'granted';
+        } catch (e) {
+          console.warn('Location permission check failed:', e);
+        }
+
+        if (isMounted) setGpsActive(true);
+
+        const broadcastLocation = (lat: number, lng: number) => {
+          const socket = socketService.getSocket();
+          if (socket) {
+            socket.emit('update_location', {
+              customerId: activeOrder.customer_id,
+              orderId: activeOrder.id,
+              lat,
+              lng,
+            });
+          }
+        };
+
+        if (hasPermission) {
+          try {
+            // Subscribe to continuous location updates
+            const subscription = await Location.watchPositionAsync(
+              {
+                accuracy: Location.Accuracy.High,
+                distanceInterval: 10, // Minimum 10 meters moved
+                timeInterval: 3000,   // Or every 3 seconds
+              },
+              (loc) => {
+                if (isMounted) {
+                  broadcastLocation(loc.coords.latitude, loc.coords.longitude);
+                }
+              }
+            );
+
+            if (isMounted) {
+              locationSubscriptionRef.current = subscription;
+            } else {
+              subscription.remove();
+            }
+          } catch (err) {
+            console.warn('Continuous GPS watch failed, falling back to interval:', err);
+            hasPermission = false;
+          }
+        }
+
+        // Fallback simulation timer if permission denied or GPS failed
+        if (!hasPermission) {
+          let fallbackLat = 21.0827; // Sakoli base lat
+          let fallbackLng = 79.9839; // Sakoli base lng
+          const runFallback = () => {
+            fallbackLat += 0.0001;
+            fallbackLng += 0.0001;
+            broadcastLocation(fallbackLat, fallbackLng);
+          };
+          runFallback();
+          fallbackIntervalRef.current = setInterval(runFallback, 4000);
+        }
+      };
+
+      startTracking();
+
+      return () => {
+        isMounted = false;
+        if (locationSubscriptionRef.current) {
+          locationSubscriptionRef.current.remove();
+          locationSubscriptionRef.current = null;
+        }
+        if (fallbackIntervalRef.current) {
+          clearInterval(fallbackIntervalRef.current);
+          fallbackIntervalRef.current = null;
+        }
+        setGpsActive(false);
+      };
+    }
+  }, [activeOrder]);
+
+  const onRefresh = () => {
+    setRefreshing(true);
+    fetchDashboardStatus().then(fetchOrders);
+  };
+
+  const toggleOnline = async () => {
+    const newState = !isOnline;
+    setIsOnline(newState);
+    try {
+      await api.patch('/delivery/status', { is_online: newState });
+    } catch (err) {
+      setIsOnline(!newState); // revert
+      Alert.alert('Error', 'Failed to update online status');
+    }
+  };
+
+  const handleAccept = async (orderId: string) => {
+    try {
+      await api.post(`/delivery/orders/${orderId}/accept`);
+      Alert.alert('Order Accepted', 'Head to the restaurant for food pickup!');
+      fetchOrders();
+    } catch (err: any) {
+      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to accept order.');
+      fetchOrders();
+    }
+  };
+
+  const updateOrderStatus = async (orderId: string, status: string, deliveryOtp?: string) => {
+    try {
+      await api.patch(`/delivery/orders/${orderId}/status`, {
+        status,
+        ...(deliveryOtp ? { otp: deliveryOtp } : {}),
+      });
+      setOtp('');
+      fetchOrders();
+    } catch (err: any) {
+      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to update order status');
+    }
+  };
+
+  const handleCall = (phoneNumber?: string) => {
+    if (!phoneNumber) {
+      Alert.alert('Unavailable', 'Phone number not available');
+      return;
+    }
+    Linking.openURL(`tel:${phoneNumber}`);
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color={BrandColors.primary} />
+        <Text style={styles.loadingText}>Connecting to delivery console...</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.container}>
+      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+
+      {/* Header with Online Status */}
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.title}>Delivery Console</Text>
+          <View style={styles.statusIndicatorRow}>
+            <View
+              style={[
+                styles.statusDot,
+                { backgroundColor: isOnline ? BrandColors.secondary : BrandColors.danger },
+              ]}
+            />
+            <Text style={styles.subtitle}>
+              {isOnline ? 'Online • Ready for orders' : 'Offline • Not receiving orders'}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.switchContainer}>
+          <Switch
+            value={isOnline}
+            onValueChange={toggleOnline}
+            trackColor={{ false: BrandColors.border, true: BrandColors.secondaryLight }}
+            thumbColor={isOnline ? BrandColors.secondary : BrandColors.textMuted}
+          />
+        </View>
+      </View>
+
+      {/* ACTIVE ORDER VIEW */}
+      {activeOrder ? (
+        <FlatList
+          data={[activeOrder]}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.activeScroll}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[BrandColors.primary]} />}
+          renderItem={() => (
+            <View style={styles.activeCard}>
+              {/* Badge & Order Number */}
+              <View style={styles.activeTopRow}>
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>ACTIVE TRIP</Text>
+                </View>
+                {gpsActive && (
+                  <View style={styles.gpsLivePill}>
+                    <Ionicons name="radio" size={12} color={BrandColors.surface} style={{ marginRight: 4 }} />
+                    <Text style={styles.gpsLiveText}>GPS Broadcasting</Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Status Header */}
+              <View style={styles.statusBanner}>
+                <Text style={styles.statusLabel}>CURRENT STATUS</Text>
+                <Text style={styles.statusCurrent}>
+                  {activeOrder.status.replace(/_/g, ' ').toUpperCase()}
+                </Text>
+              </View>
+
+              {/* Step 1: Restaurant Pickup */}
+              <View style={styles.destinationCard}>
+                <View style={styles.stepHeader}>
+                  <View style={[styles.stepIconBox, { backgroundColor: BrandColors.backgroundMuted }]}>
+                    <Ionicons name="restaurant" size={18} color={BrandColors.primary} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.stepTitle}>PICKUP RESTAURANT</Text>
+                    <Text style={styles.nameText}>{activeOrder.restaurant?.name || 'Restaurant'}</Text>
+                  </View>
+                  {activeOrder.restaurant?.phone && (
+                    <TouchableOpacity
+                      style={styles.callIconBtn}
+                      onPress={() => handleCall(activeOrder.restaurant.phone)}
+                    >
+                      <Ionicons name="call" size={18} color={BrandColors.secondary} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+                <Text style={styles.addressDetail}>
+                  {activeOrder.restaurant?.address_line || ''}, {activeOrder.restaurant?.city || ''}
+                </Text>
+              </View>
+
+              {/* Step 2: Customer Dropoff */}
+              <View style={styles.destinationCard}>
+                <View style={styles.stepHeader}>
+                  <View style={[styles.stepIconBox, { backgroundColor: '#EFF6FF' }]}>
+                    <Ionicons name="person" size={18} color="#2563EB" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.stepTitle}>DELIVERY DROP-OFF</Text>
+                    <Text style={styles.nameText}>{activeOrder.customer?.name || 'Customer'}</Text>
+                  </View>
+                  {activeOrder.customer?.phone && (
+                    <TouchableOpacity
+                      style={styles.callIconBtn}
+                      onPress={() => handleCall(activeOrder.customer.phone)}
+                    >
+                      <Ionicons name="call" size={18} color={BrandColors.secondary} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+                <Text style={styles.addressDetail}>
+                  {activeOrder.delivery_address?.address_line || ''}, {activeOrder.delivery_address?.city || ''}
+                </Text>
+              </View>
+
+              {/* Items summary */}
+              {activeOrder.items && activeOrder.items.length > 0 && (
+                <View style={styles.orderSummaryBox}>
+                  <Text style={styles.summaryLabel}>
+                    Order Items ({activeOrder.items.length}):
+                  </Text>
+                  {activeOrder.items.map((item: any, idx: number) => (
+                    <Text key={idx} style={styles.itemSummaryText}>
+                      • {item.quantity}x {item.menu_item?.name || item.name || 'Item'}
+                    </Text>
+                  ))}
+                </View>
+              )}
+
+              {/* DYNAMIC ACTION BUTTONS */}
+              {activeOrder.status === 'ready' && (
+                <TouchableOpacity
+                  style={styles.actionBtn}
+                  onPress={() => updateOrderStatus(activeOrder.id, 'picked_up')}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="checkmark-done" size={20} color={BrandColors.surface} style={{ marginRight: 8 }} />
+                  <Text style={styles.actionBtnText}>Confirm Pickup from Store</Text>
+                </TouchableOpacity>
+              )}
+
+              {activeOrder.status === 'picked_up' && (
+                <TouchableOpacity
+                  style={[styles.actionBtn, { backgroundColor: BrandColors.primary }]}
+                  onPress={() => updateOrderStatus(activeOrder.id, 'out_for_delivery')}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="navigate" size={20} color={BrandColors.surface} style={{ marginRight: 8 }} />
+                  <Text style={styles.actionBtnText}>Start Trip to Customer</Text>
+                </TouchableOpacity>
+              )}
+
+              {activeOrder.status === 'out_for_delivery' && (
+                <View style={styles.otpSection}>
+                  <Text style={styles.otpTitle}>Enter Customer Delivery OTP</Text>
+                  <Text style={styles.otpSubtitle}>Ask customer for the 4-digit verification code</Text>
+                  <TextInput
+                    style={styles.otpInput}
+                    value={otp}
+                    onChangeText={(val) => setOtp(val.replace(/\D/g, '').slice(0, 4))}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    placeholder="••••"
+                    placeholderTextColor={BrandColors.textMuted}
+                  />
+                  <TouchableOpacity
+                    style={[styles.actionBtn, otp.length !== 4 && styles.actionBtnDisabled]}
+                    disabled={otp.length !== 4}
+                    onPress={() => updateOrderStatus(activeOrder.id, 'delivered', otp)}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="checkmark-circle" size={20} color={BrandColors.surface} style={{ marginRight: 8 }} />
+                    <Text style={styles.actionBtnText}>Verify OTP & Complete Delivery</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {(activeOrder.status === 'restaurant_confirmed' || activeOrder.status === 'preparing') && (
+                <View style={styles.waitBlock}>
+                  <ActivityIndicator color={BrandColors.primary} size="small" />
+                  <Text style={styles.waitText}>
+                    Restaurant is preparing food. Please wait...
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
+        />
+      ) : (
+        /* AVAILABLE ORDERS (POOL) VIEW */
+        <FlatList
+          data={availableOrders}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.list}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[BrandColors.primary]} />}
+          ListEmptyComponent={
+            <View style={styles.empty}>
+              <View style={styles.emptyIconCircle}>
+                <Ionicons name="bicycle-outline" size={48} color={BrandColors.textMuted} />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {isOnline ? 'No Orders Available' : 'You Are Offline'}
+              </Text>
+              <Text style={styles.emptyText}>
+                {isOnline
+                  ? "We'll notify you automatically when a new delivery request is available near you."
+                  : 'Toggle your status to Online in the top bar to start receiving delivery requests.'}
+              </Text>
+            </View>
+          }
+          renderItem={({ item }) => (
+            <View style={styles.orderPoolCard}>
+              <View style={styles.poolCardHeader}>
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={styles.poolRestaurantName}>{item.restaurant?.name || 'Restaurant'}</Text>
+                  <Text style={styles.poolAreaText}>{item.restaurant?.city || 'Sakoli'}</Text>
+                </View>
+                <View style={styles.feeBadge}>
+                  <Text style={styles.feeText}>₹30 Fee</Text>
+                </View>
+              </View>
+
+              <View style={styles.poolLocations}>
+                <View style={styles.locRow}>
+                  <Ionicons name="radio-button-on" size={14} color={BrandColors.primary} />
+                  <Text style={styles.locText} numberOfLines={1}>
+                    Pickup: {item.restaurant?.address_line || item.restaurant?.city || 'Store'}
+                  </Text>
+                </View>
+                <View style={styles.locRow}>
+                  <Ionicons name="location" size={14} color={BrandColors.secondary} />
+                  <Text style={styles.locText} numberOfLines={1}>
+                    Drop: {item.delivery_address?.address_line || item.delivery_address?.city || 'Customer address'}
+                  </Text>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                style={styles.acceptBtn}
+                onPress={() => handleAccept(item.id)}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="flash" size={16} color={BrandColors.surface} style={{ marginRight: 6 }} />
+                <Text style={styles.acceptBtnText}>Accept Delivery</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: BrandColors.background,
+  },
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  loadingText: {
+    marginTop: 12,
+    fontSize: 14,
+    color: BrandColors.textSecondary,
+    fontWeight: '600',
+  },
+  header: {
+    paddingHorizontal: 20,
+    paddingTop: 56,
+    paddingBottom: 16,
+    backgroundColor: BrandColors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: BrandColors.border,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  title: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: BrandColors.text,
+  },
+  statusIndicatorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginRight: 6,
+  },
+  subtitle: {
+    fontSize: 12,
+    color: BrandColors.textMuted,
+    fontWeight: '600',
+  },
+  switchContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  activeScroll: {
+    padding: 16,
+    paddingBottom: 40,
+  },
+  activeCard: {
+    backgroundColor: BrandColors.surface,
+    borderRadius: 24,
+    padding: 20,
+    borderWidth: 2,
+    borderColor: BrandColors.secondary,
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 4,
+  },
+  activeTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  badge: {
+    backgroundColor: BrandColors.secondaryLight,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  badgeText: {
+    color: BrandColors.secondary,
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  gpsLivePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.secondary,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  gpsLiveText: {
+    color: BrandColors.surface,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  statusBanner: {
+    backgroundColor: BrandColors.backgroundMuted,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 16,
+  },
+  statusLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: BrandColors.textMuted,
+    letterSpacing: 0.5,
+  },
+  statusCurrent: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: BrandColors.primary,
+    marginTop: 2,
+  },
+  destinationCard: {
+    backgroundColor: BrandColors.background,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+  },
+  stepHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  stepIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  stepTitle: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: BrandColors.textMuted,
+    letterSpacing: 0.5,
+  },
+  nameText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: BrandColors.text,
+  },
+  addressDetail: {
+    fontSize: 13,
+    color: BrandColors.textSecondary,
+    marginLeft: 42,
+    lineHeight: 18,
+  },
+  callIconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: BrandColors.secondaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orderSummaryBox: {
+    backgroundColor: BrandColors.backgroundMuted,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+  },
+  summaryLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BrandColors.textSecondary,
+    marginBottom: 4,
+  },
+  itemSummaryText: {
+    fontSize: 13,
+    color: BrandColors.text,
+    fontWeight: '600',
+    marginVertical: 2,
+  },
+  actionBtn: {
+    backgroundColor: BrandColors.secondary,
+    borderRadius: 16,
+    paddingVertical: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+    shadowColor: BrandColors.secondary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  actionBtnDisabled: {
+    opacity: 0.5,
+  },
+  actionBtnText: {
+    color: BrandColors.surface,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  otpSection: {
+    marginTop: 8,
+    backgroundColor: BrandColors.backgroundMuted,
+    borderRadius: 16,
+    padding: 16,
+  },
+  otpTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: BrandColors.text,
+    textAlign: 'center',
+  },
+  otpSubtitle: {
+    fontSize: 12,
+    color: BrandColors.textMuted,
+    textAlign: 'center',
+    marginTop: 2,
+    marginBottom: 12,
+  },
+  otpInput: {
+    backgroundColor: BrandColors.surface,
+    borderWidth: 1.5,
+    borderColor: BrandColors.primary,
+    borderRadius: 14,
+    paddingVertical: 12,
+    fontSize: 24,
+    letterSpacing: 12,
+    textAlign: 'center',
+    color: BrandColors.text,
+    fontWeight: '900',
+    marginBottom: 14,
+  },
+  waitBlock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: BrandColors.backgroundMuted,
+    padding: 16,
+    borderRadius: 14,
+    marginTop: 8,
+  },
+  waitText: {
+    color: BrandColors.primary,
+    fontWeight: '700',
+    marginLeft: 10,
+    fontSize: 13,
+  },
+  list: {
+    padding: 16,
+    paddingBottom: 40,
+  },
+  empty: {
+    padding: 40,
+    alignItems: 'center',
+    marginTop: 30,
+  },
+  emptyIconCircle: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: BrandColors.backgroundMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  emptyTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: BrandColors.text,
+    marginBottom: 8,
+  },
+  emptyText: {
+    fontSize: 13,
+    color: BrandColors.textMuted,
+    textAlign: 'center',
+    lineHeight: 18,
+    maxWidth: 280,
+  },
+  orderPoolCard: {
+    backgroundColor: BrandColors.surface,
+    borderRadius: 20,
+    padding: 18,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  poolCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 12,
+  },
+  poolRestaurantName: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: BrandColors.text,
+  },
+  poolAreaText: {
+    fontSize: 12,
+    color: BrandColors.textMuted,
+    marginTop: 2,
+  },
+  feeBadge: {
+    backgroundColor: BrandColors.secondaryLight,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  feeText: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: BrandColors.secondary,
+  },
+  poolLocations: {
+    backgroundColor: BrandColors.background,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
+    gap: 8,
+  },
+  locRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  locText: {
+    fontSize: 13,
+    color: BrandColors.textSecondary,
+    marginLeft: 8,
+    flex: 1,
+  },
+  acceptBtn: {
+    backgroundColor: BrandColors.primary,
+    borderRadius: 14,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  acceptBtnText: {
+    color: BrandColors.surface,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+});

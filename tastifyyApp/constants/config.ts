@@ -1,0 +1,3 @@
+export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://tastifyyps.onrender.com/api';
+export const SOCKET_URL = process.env.EXPO_PUBLIC_SOCKET_URL || 'https://tastifyyps.onrender.com';
+export const RAZORPAY_KEY_ID = process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID || 'rzp_test_mock';
