@@ -1,4 +1,4 @@
-export declare const SUPABASE_URL: any;
+export declare const SUPABASE_URL: string;
 export declare function getPublicUrl(storagePath: string | null | undefined): string | null;
 export declare function validateFile(buffer: Buffer, mimetype: string, size: number): {
     valid: boolean;

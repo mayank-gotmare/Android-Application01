@@ -56,12 +56,19 @@ export default function RestaurantOnboarding() {
     try {
       await api.post('/onboarding/restaurant', { 
         ...formData, 
+        pincode: formData.pincode.trim(),
+        latitude: 21.0827,
+        longitude: 79.9839,
         service_radius_km: parseInt(formData.service_radius_km) || 5,
         avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins) || 30,
         onboarding_step: 'complete' 
       });
-      await api.post('/onboarding/restaurant/submit');
-      router.replace('/onboarding/status');
+      const subRes = await api.post('/onboarding/restaurant/submit');
+      if (subRes.data?.data?.status === 'active') {
+        router.replace('/(restaurant)/dashboard');
+      } else {
+        router.replace('/onboarding/status');
+      }
     } catch (err: any) {
       Alert.alert('Error', err.response?.data?.error?.message || 'Failed to submit application');
     } finally {

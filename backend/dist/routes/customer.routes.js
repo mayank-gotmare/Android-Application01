@@ -310,12 +310,30 @@ router.patch('/addresses/:id/default', async (req, res) => {
     }
 });
 // ─── RESTAURANT & MENU ROUTES ───────────────────────────────────────────────
-// GET /api/customer/restaurants?filter=for_you|trending|top_rated|fast_delivery|offers|veg
-// Returns active restaurants, optionally sorted/filtered by the given filter.
+// GET /api/customer/restaurants?filter=for_you|trending|top_rated|fast_delivery|offers|veg&pincode=441802&city=Sakoli
+// Returns active restaurants, prioritizing and sorting by nearby Pincode proximity.
 router.get('/restaurants', optionalAuthenticate, async (req, res) => {
     const filter = req.query.filter || 'all';
+    const queryPincode = req.query.pincode ? String(req.query.pincode).trim() : '';
+    const queryCity = req.query.city ? String(req.query.city).trim() : '';
     const customerId = req.user?.id;
     try {
+        let targetPincode = /^\d{6}$/.test(queryPincode) ? queryPincode : '';
+        let targetCity = queryCity;
+        // Fallback to customer's default saved address pincode/city when logged in
+        if (customerId && (!targetPincode || !targetCity)) {
+            const defaultAddr = await prisma.address.findFirst({
+                where: { user_id: customerId, is_deleted: false },
+                orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+                select: { pincode: true, city: true },
+            });
+            if (!targetPincode && defaultAddr?.pincode && /^\d{6}$/.test(defaultAddr.pincode.trim())) {
+                targetPincode = defaultAddr.pincode.trim();
+            }
+            if (!targetCity && defaultAddr?.city) {
+                targetCity = defaultAddr.city.trim();
+            }
+        }
         const baseWhere = {
             status: 'active',
             approval_status: 'approved',
@@ -352,6 +370,8 @@ router.get('/restaurants', optionalAuthenticate, async (req, res) => {
                 type: true,
                 address_line: true,
                 city: true,
+                pincode: true,
+                service_radius_km: true,
                 cover_image_url: true,
                 logo_url: true,
                 is_pure_veg: true,
@@ -382,7 +402,7 @@ router.get('/restaurants', optionalAuthenticate, async (req, res) => {
             },
             orderBy
         });
-        // ── Post-process ──────────────────────────────────────────────────
+        // ── Post-process with Pincode Proximity Scoring ──────────────────
         let result = restaurants.map((r) => {
             let rating = 0;
             let reviews_count = 0;
@@ -393,12 +413,40 @@ router.get('/restaurants', optionalAuthenticate, async (req, res) => {
             }
             const recent_orders = r.orders ? r.orders.length : undefined;
             const active_offer = r.coupons && r.coupons.length > 0 ? r.coupons[0] : null;
+            const rPin = r.pincode ? String(r.pincode).trim() : '';
+            let pincode_tier = 3;
+            let pincode_distance = 999999;
+            let is_nearby_pincode = false;
+            if (targetPincode && /^\d{6}$/.test(rPin)) {
+                const diff = Math.abs(parseInt(rPin, 10) - parseInt(targetPincode, 10));
+                pincode_distance = diff;
+                if (rPin === targetPincode) {
+                    pincode_tier = 0;
+                    is_nearby_pincode = true;
+                }
+                else if (rPin.slice(0, 3) === targetPincode.slice(0, 3) || diff <= 25) {
+                    pincode_tier = 1;
+                    is_nearby_pincode = true;
+                }
+                else if (targetCity && r.city?.toLowerCase() === targetCity.toLowerCase()) {
+                    pincode_tier = 2;
+                }
+            }
+            else if (targetCity && r.city?.toLowerCase() === targetCity.toLowerCase()) {
+                pincode_tier = 2;
+                pincode_distance = 500;
+            }
             return {
                 id: r.id,
                 name: r.name,
                 type: r.type,
                 address_line: r.address_line,
                 city: r.city,
+                pincode: rPin,
+                service_radius_km: Number(r.service_radius_km || 5),
+                pincode_tier,
+                pincode_distance,
+                is_nearby_pincode,
                 is_pure_veg: r.is_pure_veg,
                 cuisine_tags: r.cuisine_tags,
                 avg_preparation_time_mins: r.avg_preparation_time_mins,
@@ -421,31 +469,44 @@ router.get('/restaurants', optionalAuthenticate, async (req, res) => {
                 })) : [],
             };
         });
-        // ── Filter/sort by filter type ────────────────────────────────────
-        if (filter === 'trending') {
-            result = result.sort((a, b) => (b.recent_orders || 0) - (a.recent_orders || 0));
-        }
-        else if (filter === 'top_rated') {
-            result = result.sort((a, b) => b.rating - a.rating);
-        }
-        else if (filter === 'for_you') {
-            // Find restaurants this customer has ordered from before
+        // ── Sort by Pincode Proximity first, then filter criteria ─────────
+        let pastRestaurantIds = new Set();
+        if (filter === 'for_you' && customerId) {
             const pastOrders = await prisma.order.findMany({
                 where: { customer_id: customerId },
                 select: { restaurant_id: true },
                 distinct: ['restaurant_id'],
                 take: 20
             });
-            const pastRestaurantIds = new Set(pastOrders.map((o) => o.restaurant_id));
-            // Sort: past restaurants first, then by rating
-            result = result.sort((a, b) => {
+            pastRestaurantIds = new Set(pastOrders.map((o) => o.restaurant_id));
+        }
+        result = result.sort((a, b) => {
+            // 1. Pincode tier takes primary priority when target pincode/city exists
+            if (targetPincode || targetCity) {
+                if (a.pincode_tier !== b.pincode_tier)
+                    return a.pincode_tier - b.pincode_tier;
+                if (a.pincode_distance !== b.pincode_distance)
+                    return a.pincode_distance - b.pincode_distance;
+            }
+            // 2. Open restaurants prioritized over closed ones
+            if (a.is_open !== b.is_open)
+                return a.is_open ? -1 : 1;
+            // 3. Filter-specific tiebreakers
+            if (filter === 'trending') {
+                return (b.recent_orders || 0) - (a.recent_orders || 0);
+            }
+            if (filter === 'top_rated') {
+                return b.rating - a.rating;
+            }
+            if (filter === 'for_you') {
                 const aWas = pastRestaurantIds.has(a.id) ? 1 : 0;
                 const bWas = pastRestaurantIds.has(b.id) ? 1 : 0;
                 if (bWas !== aWas)
                     return bWas - aWas;
                 return b.rating - a.rating;
-            });
-        }
+            }
+            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+        });
         res.json({ success: true, data: result });
     }
     catch (error) {

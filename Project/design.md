@@ -195,12 +195,12 @@ Status: Current (describes implemented design)
 | Delivery Dashboard (web) | IMPLEMENTED | Active orders, location toggle |
 | Admin Dashboard (web) | IMPLEMENTED | KPIs, user/restaurant/order management |
 | Mobile Customer Home | IMPLEMENTED | Restaurant discovery |
-| Mobile Cart | IMPLEMENTED | Cart + checkout flow |
+| Mobile Cart | IMPLEMENTED | Automatic default GPS delivery address creation/selection + manual change option, coupon, Razorpay/COD |
 | Mobile Orders | IMPLEMENTED | Order history + detail |
 | Mobile Profile | IMPLEMENTED | Profile edit + address management |
 | Mobile Delivery Dashboard | IMPLEMENTED | Assignment, OTP confirmation, Sakoli 5km service zone check |
 | Notification inbox UI | IMPLEMENTED | Website bell dropdown + Mobile Notification Center (`/(customer)/notifications`) & header unread badge |
 | Dark mode | NOT IMPLEMENTED | Not in current design system |
-| Restaurant owner mobile dashboard | PARTIAL | Basic dashboard, limited features |
-| AI Assistant UI (mobile) | PARTIAL | Input + response display only |
+| Restaurant owner mobile dashboard | IMPLEMENTED | Live orders, menu/category CRUD with modal-scoped warnings, analytics, coupons |
+| AI Assistant UI (mobile) | IMPLEMENTED | Branded `#FF7900` FoodieBot floating pill + structured layout with 6 default suggestion chips, cart add CTA & guest fallback |
 | Cuisines / Offers pages | PARTIAL | Pages exist, limited backend data |

@@ -76,8 +76,16 @@ router.post('/restaurant', async (req: Request, res: Response) => {
   try {
     // Check if restaurant already exists for this user (via RestaurantPartner link)
     const existingPartner = await findRestaurantPartner(user);
+    const normalizedPincode = pincode ? String(pincode).trim() : '';
+    const hasValidPincode = /^\d{6}$/.test(normalizedPincode);
 
     if (existingPartner) {
+      const currentRest = existingPartner.restaurant;
+      const isBlockedByAdmin = currentRest?.status === 'suspended' || currentRest?.status === 'rejected';
+      const shouldActivate =
+        !isBlockedByAdmin &&
+        (hasValidPincode || /^\d{6}$/.test(String(currentRest?.pincode || '').trim()));
+
       // Update existing restaurant
       const restaurant = await prisma.restaurant.update({
         where: { id: existingPartner.restaurant_id },
@@ -90,24 +98,27 @@ router.post('/restaurant', async (req: Request, res: Response) => {
           ...(address_line !== undefined && { address_line }),
           ...(city !== undefined && { city }),
           ...(state !== undefined && { state }),
-          ...(pincode !== undefined && { pincode }),
+          ...(pincode !== undefined && { pincode: normalizedPincode }),
           ...(latitude !== undefined && { latitude }),
           ...(longitude !== undefined && { longitude }),
           ...(service_radius_km !== undefined && { service_radius_km }),
           ...(avg_preparation_time_mins !== undefined && { avg_preparation_time_mins }),
           ...(is_pure_veg !== undefined && { is_pure_veg }),
           ...(cuisine_tags !== undefined && { cuisine_tags }),
-          status: 'pending',
-          approval_status: 'pending',
-          account_status: 'inactive',
-          visibility_status: 'hidden',
-          operating_status: 'closed',
-          is_open: false,
+          ...(shouldActivate && {
+            status: 'active',
+            approval_status: 'approved',
+            account_status: 'active',
+            visibility_status: 'visible',
+            operating_status: 'open',
+            is_open: true,
+          }),
         }
       });
       res.json({ success: true, data: restaurant, onboarding_step });
     } else {
       // Create new restaurant and link partner
+      // If a valid 6-digit pincode is provided, activate it immediately so nearby pincode customers can discover it
       const restaurant = await prisma.restaurant.create({
         data: {
           name: name || 'My Restaurant',
@@ -118,7 +129,7 @@ router.post('/restaurant', async (req: Request, res: Response) => {
           address_line: address_line || '',
           city: city || '',
           state: state || '',
-          pincode: pincode || '',
+          pincode: normalizedPincode,
           latitude: latitude || 0,
           longitude: longitude || 0,
           service_radius_km: service_radius_km || 5,
@@ -126,12 +137,12 @@ router.post('/restaurant', async (req: Request, res: Response) => {
           is_pure_veg: is_pure_veg || false,
           cuisine_tags: cuisine_tags || [],
           commission_rate: 15.0,
-          status: 'pending',
-          approval_status: 'pending',
-          account_status: 'inactive',
-          visibility_status: 'hidden',
-          operating_status: 'closed',
-          is_open: false,
+          status: hasValidPincode ? 'active' : 'pending',
+          approval_status: hasValidPincode ? 'approved' : 'pending',
+          account_status: hasValidPincode ? 'active' : 'inactive',
+          visibility_status: hasValidPincode ? 'visible' : 'hidden',
+          operating_status: hasValidPincode ? 'open' : 'closed',
+          is_open: hasValidPincode,
           partners: {
             create: {
               name: owner_name || user.name,
@@ -152,7 +163,7 @@ router.post('/restaurant', async (req: Request, res: Response) => {
   }
 });
 
-// POST /onboarding/restaurant/submit — finalize and submit for admin review
+// POST /onboarding/restaurant/submit — finalize and activate if valid pincode is present
 router.post('/restaurant/submit', async (req: Request, res: Response) => {
   const user = req.user as any;
   try {
@@ -161,18 +172,25 @@ router.post('/restaurant/submit', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Restaurant onboarding not started' } });
       return;
     }
+    const hasValidPincode = /^\d{6}$/.test(String(partner.restaurant?.pincode || '').trim());
     const restaurant = await prisma.restaurant.update({
       where: { id: partner.restaurant_id },
       data: {
-        status: 'pending',
-        approval_status: 'pending',
-        account_status: 'inactive',
-        visibility_status: 'hidden',
-        operating_status: 'closed',
-        is_open: false
+        status: hasValidPincode ? 'active' : 'pending',
+        approval_status: hasValidPincode ? 'approved' : 'pending',
+        account_status: hasValidPincode ? 'active' : 'inactive',
+        visibility_status: hasValidPincode ? 'visible' : 'hidden',
+        operating_status: hasValidPincode ? 'open' : 'closed',
+        is_open: hasValidPincode
       }
     });
-    res.json({ success: true, data: restaurant, message: 'Application submitted for review' });
+    res.json({
+      success: true,
+      data: restaurant,
+      message: hasValidPincode
+        ? 'Restaurant activated and visible to nearby pincodes!'
+        : 'Application submitted for review'
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Submit failed' } });
   }

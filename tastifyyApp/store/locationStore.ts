@@ -50,6 +50,8 @@ export type City = string;
 
 interface LocationState {
   city: City;
+  stateName: string | null;
+  pincode: string | null;
   selectedZone: LocationZone | null;
   fullAddress: string | null;
   shortName: string | null;
@@ -145,6 +147,8 @@ export const useLocationStore = create<LocationState>()(
   persist(
     (set, get) => ({
       city: 'Sakoli',
+      stateName: 'Maharashtra',
+      pincode: null,
       selectedZone: null,
       fullAddress: null,
       shortName: null,
@@ -171,11 +175,14 @@ export const useLocationStore = create<LocationState>()(
           deliveryTime: '20-30 mins',
           baseFee: 30,
         };
+        const extractedPin = addr.pincode || addr.displayName.match(/\b\d{6}\b/)?.[0] || null;
         set({
           selectedZone: zone,
           fullAddress: addr.displayName,
           shortName: addr.shortName,
           city: addr.city,
+          stateName: addr.state || 'Maharashtra',
+          pincode: extractedPin,
           coords: { latitude: addr.latitude, longitude: addr.longitude },
           locationError: null,
         });
@@ -205,6 +212,7 @@ export const useLocationStore = create<LocationState>()(
           const { latitude, longitude } = position.coords;
 
           const detected = await fetchLiveAddress(latitude, longitude);
+          const extractedPin = detected.pincode || detected.displayName.match(/\b\d{6}\b/)?.[0] || null;
 
           const gpsZone: LocationZone = {
             id: 'gps',
@@ -220,6 +228,8 @@ export const useLocationStore = create<LocationState>()(
             shortName: detected.shortName,
             coords: { latitude, longitude },
             city: detected.city,
+            stateName: detected.state || 'Maharashtra',
+            pincode: extractedPin,
             isLocating: false,
             locationError: null,
           });
@@ -240,6 +250,8 @@ export const useLocationStore = create<LocationState>()(
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({
         city: state.city,
+        stateName: state.stateName,
+        pincode: state.pincode,
         selectedZone: state.selectedZone,
         fullAddress: state.fullAddress,
         shortName: state.shortName,

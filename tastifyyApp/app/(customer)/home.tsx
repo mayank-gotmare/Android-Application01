@@ -41,6 +41,8 @@ interface RestaurantItem {
   type: string;
   address_line: string;
   city: string;
+  pincode?: string;
+  is_nearby_pincode?: boolean;
   is_pure_veg: boolean;
   cuisine_tags: string[];
   avg_preparation_time_mins?: number;
@@ -71,7 +73,7 @@ export default function CustomerHome() {
   const [searchQuery, setSearchQuery] = useState('');
   const [locationModalOpen, setLocationModalOpen] = useState(false);
 
-  const { shortName, selectedZone, detectLiveLocation } = useLocationStore();
+  const { shortName, selectedZone, pincode, city, detectLiveLocation } = useLocationStore();
 
   const cartItems = useCartStore(state => state.items);
   const addItem = useCartStore(state => state.addItem);
@@ -80,7 +82,11 @@ export default function CustomerHome() {
 
   const fetchRestaurants = async () => {
     try {
-      const res = await api.get('/customer/restaurants');
+      const params = new URLSearchParams();
+      if (pincode) params.set('pincode', pincode);
+      if (city) params.set('city', city);
+      const query = params.toString();
+      const res = await api.get(`/customer/restaurants${query ? `?${query}` : ''}`);
       setRestaurants(res.data.data || []);
     } catch (err) {
       console.error('Failed to fetch restaurants:', err);
@@ -91,9 +97,12 @@ export default function CustomerHome() {
   };
 
   useEffect(() => {
-    fetchRestaurants();
     detectLiveLocation();
   }, []);
+
+  useEffect(() => {
+    fetchRestaurants();
+  }, [pincode, city]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -169,7 +178,7 @@ export default function CustomerHome() {
         >
           <Ionicons name="location" size={13} color={BrandColors.primary} />
           <Text style={styles.locationChipText} numberOfLines={1}>
-            {shortName || selectedZone?.name || 'Sakoli'}
+            {shortName || selectedZone?.name || 'Sakoli'}{pincode ? ` • ${pincode}` : ''}
           </Text>
           <Ionicons name="chevron-down" size={12} color={BrandColors.textMuted} />
         </TouchableOpacity>
@@ -363,6 +372,19 @@ export default function CustomerHome() {
               <Text style={styles.metaDot}>•</Text>
               <MaterialCommunityIcons name="moped" size={16} color={BrandColors.textSecondary} />
               <Text style={styles.deliveryTimeText}> {prepTime}</Text>
+              {item.pincode ? (
+                <>
+                  <Text style={styles.metaDot}>•</Text>
+                  <Text
+                    style={[
+                      styles.deliveryTimeText,
+                      item.is_nearby_pincode && { color: BrandColors.secondaryDark, fontWeight: '800' },
+                    ]}
+                  >
+                    {item.is_nearby_pincode ? `Nearby (${item.pincode})` : item.pincode}
+                  </Text>
+                </>
+              ) : null}
             </View>
           </View>
 
@@ -464,14 +486,22 @@ export default function CustomerHome() {
         />
       )}
 
-      {/* Floating AI Assistant Access */}
+      {/* Branded Floating AI Assistant Access */}
       <TouchableOpacity
         style={styles.aiFloatingBtn}
         activeOpacity={0.9}
         onPress={() => router.push('/(customer)/Assistant')}
       >
-        <Ionicons name="sparkles" size={18} color={BrandColors.surface} style={{ marginRight: 6 }} />
-        <Text style={styles.aiFloatingText}>Ask AI</Text>
+        <View style={styles.aiIconCircle}>
+          <Ionicons name="sparkles" size={16} color={BrandColors.primary} />
+        </View>
+        <View>
+          <Text style={styles.aiFloatingText}>Ask AI</Text>
+          <Text style={styles.aiFloatingSub}>FoodieBot</Text>
+        </View>
+        <View style={styles.aiNewPill}>
+          <Text style={styles.aiNewPillText}>AI</Text>
+        </View>
       </TouchableOpacity>
 
       {/* Location Modal */}
@@ -930,20 +960,55 @@ const styles = StyleSheet.create({
     right: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: BrandColors.text,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    backgroundColor: BrandColors.primary,
+    paddingVertical: 8,
+    paddingLeft: 8,
+    paddingRight: 14,
     borderRadius: 99,
-    shadowColor: '#000',
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
+    borderWidth: 2,
+    borderColor: BrandColors.surface,
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.42,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
     elevation: 10,
     zIndex: 999,
+    gap: 8,
+  },
+  aiIconCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: BrandColors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   aiFloatingText: {
     color: BrandColors.surface,
     fontSize: 13,
-    fontWeight: '800',
+    fontWeight: '900',
+    lineHeight: 15,
+  },
+  aiFloatingSub: {
+    color: BrandColors.primaryLight,
+    fontSize: 10,
+    fontWeight: '700',
+    lineHeight: 12,
+  },
+  aiNewPill: {
+    position: 'absolute',
+    top: -6,
+    right: -4,
+    backgroundColor: BrandColors.text,
+    borderRadius: 8,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+  },
+  aiNewPillText: {
+    color: '#FCD34D',
+    fontSize: 9,
+    fontWeight: '900',
   },
 });

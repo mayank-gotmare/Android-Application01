@@ -5,6 +5,7 @@ import { router } from 'expo-router';
 import api from '../../api/axios';
 import { useCartStore } from '../../store/cartStore';
 import { useAuthStore } from '../../store/authStore';
+import { useLocationStore } from '../../store/locationStore';
 import { RAZORPAY_KEY_ID } from '../../constants/config';
 import { BrandColors } from '../../constants/theme';
 import { toast, popup } from '../../store/popupStore';
@@ -84,6 +85,41 @@ export default function CartScreen() {
   const userId = user?.id;
   const userRole = user?.role;
 
+  const {
+    coords,
+    fullAddress,
+    shortName,
+    city,
+    stateName,
+    pincode,
+    isLocating,
+    detectLiveLocation,
+  } = useLocationStore();
+
+  const createDefaultGpsAddress = async (): Promise<string | null> => {
+    if (!coords) return null;
+    try {
+      const payload = {
+        label: 'home',
+        address_line: fullAddress || shortName || 'Current GPS Location',
+        city: city || 'Sakoli',
+        state: stateName || 'Maharashtra',
+        pincode: pincode || '441802',
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        is_default: true,
+      };
+      const res = await api.post('/customer/addresses', payload);
+      const created = res.data?.data;
+      if (created?.id) {
+        setAddresses((prev) => [created, ...prev]);
+        setSelectedAddressId(created.id);
+        return created.id;
+      }
+    } catch (_) {}
+    return null;
+  };
+
   useEffect(() => {
     api.get('/orders/checkout-config')
       .then(res => setLaunchSettings(res.data.data))
@@ -102,6 +138,9 @@ export default function CartScreen() {
               setSelectedAddressId(defaultAddr.id);
             } else if (data.length > 0) {
               setSelectedAddressId(data[0].id);
+            } else if (coords) {
+              // No saved address yet, automatically use & save tracked GPS location as default
+              await createDefaultGpsAddress();
             }
           } catch (err: any) {
             if (err?.response?.status !== 401 && err?.response?.status !== 403 && err?.response?.status !== 429) {
@@ -129,10 +168,18 @@ export default function CartScreen() {
       return;
     }
 
-    if (!selectedAddressId) {
+    setLoading(true);
+    let activeAddressId = selectedAddressId;
+
+    if (!activeAddressId && coords) {
+      activeAddressId = await createDefaultGpsAddress();
+    }
+
+    if (!activeAddressId) {
+      setLoading(false);
       popup.confirm({
         title: 'Address Required',
-        message: 'Please set a delivery address in your profile to complete your order.',
+        message: 'Unable to detect your live GPS address. Please enable GPS or add a delivery address.',
         confirmText: 'Add Address',
         cancelText: 'Cancel',
         type: 'brand',
@@ -141,7 +188,6 @@ export default function CartScreen() {
       return;
     }
 
-    setLoading(true);
     try {
       const idempotencyKey = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const res = await api.post('/orders', {
@@ -149,7 +195,7 @@ export default function CartScreen() {
         items: cartItems.map(i => ({ menu_item_id: i.menu_item_id, quantity: i.quantity, name: i.name, price: i.price })),
         payment_method: paymentMethod,
         idempotency_key: idempotencyKey,
-        delivery_address_id: selectedAddressId,
+        delivery_address_id: activeAddressId,
         confirm_address: true,
         coupon_code: appliedCouponCode
       });
@@ -290,8 +336,21 @@ export default function CartScreen() {
             <View style={styles.addressBox}>
               <View style={styles.addressTextWrap}>
                 <Text style={styles.addressText} numberOfLines={2}>
-                  {addresses.find(a => a.id === selectedAddressId)?.address_line}, 
+                  {addresses.find(a => a.id === selectedAddressId)?.address_line},{' '}
                   {addresses.find(a => a.id === selectedAddressId)?.city}
+                  {addresses.find(a => a.id === selectedAddressId)?.pincode ? ` - ${addresses.find(a => a.id === selectedAddressId)?.pincode}` : ''}
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => router.push('/(customer)/profile')}>
+                <Text style={styles.changeAddressBtn}>CHANGE</Text>
+              </TouchableOpacity>
+            </View>
+          ) : coords ? (
+            <View style={styles.addressBox}>
+              <View style={styles.addressTextWrap}>
+                <Text style={[styles.addressText, { color: BrandColors.secondaryDark }]} numberOfLines={2}>
+                  📍 GPS: {fullAddress || shortName || 'Current Location'}
+                  {pincode ? ` - ${pincode}` : ''}
                 </Text>
               </View>
               <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => router.push('/(customer)/profile')}>
@@ -299,10 +358,33 @@ export default function CartScreen() {
               </TouchableOpacity>
             </View>
           ) : (
-            <TouchableOpacity style={styles.addAddressBtn} onPress={() => router.push('/(customer)/profile')}>
-              <Ionicons name="add-circle-outline" size={20} color={BrandColors.primary} style={{ marginRight: 8 }} />
-              <Text style={styles.addAddressBtnText}>Add Delivery Address</Text>
-            </TouchableOpacity>
+            <View style={{ gap: 8 }}>
+              <TouchableOpacity
+                style={styles.addAddressBtn}
+                onPress={async () => {
+                  const ok = await detectLiveLocation(true);
+                  if (ok) {
+                    toast.success('GPS Detected 📍', 'Delivery address set automatically');
+                  } else {
+                    router.push('/(customer)/profile');
+                  }
+                }}
+                disabled={isLocating}
+              >
+                {isLocating ? (
+                  <ActivityIndicator size="small" color={BrandColors.primary} style={{ marginRight: 8 }} />
+                ) : (
+                  <Ionicons name="navigate-circle-outline" size={20} color={BrandColors.primary} style={{ marginRight: 8 }} />
+                )}
+                <Text style={styles.addAddressBtnText}>
+                  {isLocating ? 'Detecting GPS Address...' : 'Use Current GPS Location'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.addAddressBtn, { borderStyle: 'solid' }]} onPress={() => router.push('/(customer)/profile')}>
+                <Ionicons name="add-circle-outline" size={20} color={BrandColors.textSecondary} style={{ marginRight: 8 }} />
+                <Text style={[styles.addAddressBtnText, { color: BrandColors.textSecondary }]}>Or Add Manual Address</Text>
+              </TouchableOpacity>
+            </View>
           )}
         </View>
 

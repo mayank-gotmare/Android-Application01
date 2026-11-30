@@ -19,6 +19,7 @@ import * as ImagePicker from 'expo-image-picker';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
+import { ToastBanner } from '../../components/ui/PopUpMessage';
 
 interface Category {
   id: string;
@@ -55,6 +56,8 @@ export default function RestaurantMenuManager() {
   const [itemDesc, setItemDesc] = useState('');
   const [itemPrice, setItemPrice] = useState('');
   const [itemCategory, setItemCategory] = useState('');
+  const [inlineCategoryName, setInlineCategoryName] = useState('Main Course');
+  const [itemModalError, setItemModalError] = useState<string | null>(null);
   const [itemIsVeg, setItemIsVeg] = useState(true);
   const [selectedPhoto, setSelectedPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [existingPhotoUrl, setExistingPhotoUrl] = useState<string | null>(null);
@@ -64,6 +67,7 @@ export default function RestaurantMenuManager() {
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [catNameInput, setCatNameInput] = useState('');
+  const [catModalError, setCatModalError] = useState<string | null>(null);
   const [savingCat, setSavingCat] = useState(false);
 
   const fetchData = async () => {
@@ -151,12 +155,13 @@ export default function RestaurantMenuManager() {
 
   // Open item modal for add/edit
   const openItemModal = (item?: MenuItem) => {
+    setItemModalError(null);
     if (item) {
       setEditingItem(item);
       setItemName(item.name);
       setItemDesc(item.description || '');
       setItemPrice(String(item.price));
-      setItemCategory(item.category_id);
+      setItemCategory(item.category_id || categories[0]?.id || '');
       setItemIsVeg(item.is_veg);
       setSelectedPhoto(null);
       setExistingPhotoUrl(item.image_url || null);
@@ -166,6 +171,7 @@ export default function RestaurantMenuManager() {
       setItemDesc('');
       setItemPrice('');
       setItemCategory(categories[0]?.id || '');
+      setInlineCategoryName('Main Course');
       setItemIsVeg(true);
       setSelectedPhoto(null);
       setExistingPhotoUrl(null);
@@ -175,18 +181,44 @@ export default function RestaurantMenuManager() {
 
   // Save Item
   const handleSaveItem = async () => {
-    if (!itemName.trim() || !itemPrice.trim() || !itemCategory) {
-      toast.warning('Required Fields', 'Please fill in Name, Price, and Category.');
+    setItemModalError(null);
+    const trimmedName = itemName.trim();
+    const parsedPrice = parseFloat(itemPrice.trim());
+
+    if (!trimmedName) {
+      setItemModalError('Please enter the Dish Name.');
+      return;
+    }
+    if (!itemPrice.trim() || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      setItemModalError('Please enter a valid positive Price in ₹.');
       return;
     }
 
+    let resolvedCategoryId = itemCategory || categories[0]?.id || '';
+
     setSavingItem(true);
     try {
+      // Auto-create category if restaurant has no categories yet so item creation never blocks
+      if (!resolvedCategoryId) {
+        const catNameToCreate = inlineCategoryName.trim() || 'Main Course';
+        const catRes = await api.post('/menu/categories', { name: catNameToCreate });
+        const createdCat = catRes.data?.data;
+        if (createdCat?.id) {
+          resolvedCategoryId = createdCat.id;
+          setCategories((prev) => [...prev, createdCat]);
+          setItemCategory(createdCat.id);
+        } else {
+          setItemModalError('Please create a Category first before adding items.');
+          setSavingItem(false);
+          return;
+        }
+      }
+
       const formData = new FormData();
-      formData.append('name', itemName.trim());
+      formData.append('name', trimmedName);
       formData.append('description', itemDesc.trim());
-      formData.append('price', itemPrice.trim());
-      formData.append('category_id', itemCategory);
+      formData.append('price', String(parsedPrice));
+      formData.append('category_id', resolvedCategoryId);
       formData.append('is_veg', String(itemIsVeg));
       formData.append('is_available', String(editingItem ? editingItem.is_available : true));
 
@@ -205,23 +237,24 @@ export default function RestaurantMenuManager() {
         const res = await api.put(`/menu/items/${editingItem.id}`, formData, { headers });
         const updated = res.data?.data || {
           ...editingItem,
-          name: itemName,
+          name: trimmedName,
           description: itemDesc,
-          price: parseFloat(itemPrice),
-          category_id: itemCategory,
+          price: parsedPrice,
+          category_id: resolvedCategoryId,
           is_veg: itemIsVeg,
         };
         setItems((prev) => prev.map((i) => (i.id === editingItem.id ? updated : i)));
-        toast.success('Dish Updated! 🍲', `"${itemName}" updated`);
+        setItemModalOpen(false);
+        toast.success('Dish Updated! 🍲', `"${trimmedName}" updated`);
       } else {
         const res = await api.post('/menu/items', formData, { headers });
         const created = res.data?.data;
         if (created) setItems((prev) => [...prev, created]);
-        toast.success('Dish Added! 🎉', `"${itemName}" added to menu`);
+        setItemModalOpen(false);
+        toast.success('Dish Added! 🎉', `"${trimmedName}" added to menu`);
       }
-      setItemModalOpen(false);
     } catch (err: any) {
-      popup.error('Save Failed', err.response?.data?.error?.message || 'Failed to save item');
+      setItemModalError(err.response?.data?.error?.message || 'Failed to save item. Please try again.');
     } finally {
       setSavingItem(false);
     }
@@ -229,6 +262,7 @@ export default function RestaurantMenuManager() {
 
   // Open category modal for add/edit
   const openCategoryModal = (cat?: Category) => {
+    setCatModalError(null);
     if (cat) {
       setEditingCategory(cat);
       setCatNameInput(cat.name);
@@ -241,19 +275,21 @@ export default function RestaurantMenuManager() {
 
   // Save Category
   const handleSaveCategory = async () => {
+    setCatModalError(null);
     if (!catNameInput.trim()) {
-      toast.warning('Category Name Required', 'Please enter category name');
+      setCatModalError('Please enter a Category Name.');
       return;
     }
 
     setSavingCat(true);
     try {
       if (editingCategory) {
-        const res = await api.patch(`/menu/categories/${editingCategory.id}`, {
+        const res = await api.put(`/menu/categories/${editingCategory.id}`, {
           name: catNameInput.trim(),
         });
         const updated = res.data?.data || { ...editingCategory, name: catNameInput.trim() };
         setCategories((prev) => prev.map((c) => (c.id === editingCategory.id ? updated : c)));
+        setCategoryModalOpen(false);
         toast.success('Category Updated', `Renamed to "${catNameInput.trim()}"`);
       } else {
         const res = await api.post('/menu/categories', {
@@ -261,11 +297,11 @@ export default function RestaurantMenuManager() {
         });
         const created = res.data?.data;
         if (created) setCategories((prev) => [...prev, created]);
+        setCategoryModalOpen(false);
         toast.success('Category Created! 📑', `"${catNameInput.trim()}" ready`);
       }
-      setCategoryModalOpen(false);
     } catch (err: any) {
-      popup.error('Error', err.response?.data?.error?.message || 'Failed to save category');
+      setCatModalError(err.response?.data?.error?.message || 'Failed to save category');
     } finally {
       setSavingCat(false);
     }
@@ -591,7 +627,14 @@ export default function RestaurantMenuManager() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={styles.modalBody}>
+            <ScrollView style={styles.modalBody} keyboardShouldPersistTaps="handled">
+              {itemModalError && (
+                <View style={styles.modalAlertBanner}>
+                  <Ionicons name="warning" size={18} color={BrandColors.warning} />
+                  <Text style={styles.modalAlertText}>{itemModalError}</Text>
+                </View>
+              )}
+
               <Text style={styles.inputLabel}>Food Photo (Optional)</Text>
               <TouchableOpacity
                 style={styles.imagePickerBtn}
@@ -628,7 +671,10 @@ export default function RestaurantMenuManager() {
                 placeholder="e.g. Butter Paneer Masala"
                 placeholderTextColor={BrandColors.textMuted}
                 value={itemName}
-                onChangeText={setItemName}
+                onChangeText={(t) => {
+                  setItemName(t);
+                  if (itemModalError) setItemModalError(null);
+                }}
               />
 
               <Text style={styles.inputLabel}>Price (₹) *</Text>
@@ -638,31 +684,70 @@ export default function RestaurantMenuManager() {
                 placeholderTextColor={BrandColors.textMuted}
                 keyboardType="numeric"
                 value={itemPrice}
-                onChangeText={setItemPrice}
+                onChangeText={(t) => {
+                  setItemPrice(t);
+                  if (itemModalError) setItemModalError(null);
+                }}
               />
 
               <Text style={styles.inputLabel}>Category *</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
-                {categories.map((cat) => (
-                  <TouchableOpacity
-                    key={cat.id}
-                    style={[
-                      styles.catSelectChip,
-                      itemCategory === cat.id && styles.catSelectChipActive,
-                    ]}
-                    onPress={() => setItemCategory(cat.id)}
-                  >
-                    <Text
+              {categories.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                  {categories.map((cat) => (
+                    <TouchableOpacity
+                      key={cat.id}
                       style={[
-                        styles.catSelectChipText,
-                        itemCategory === cat.id && styles.catSelectChipTextActive,
+                        styles.catSelectChip,
+                        itemCategory === cat.id && styles.catSelectChipActive,
                       ]}
+                      onPress={() => {
+                        setItemCategory(cat.id);
+                        if (itemModalError) setItemModalError(null);
+                      }}
                     >
-                      {cat.name}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
+                      <Text
+                        style={[
+                          styles.catSelectChipText,
+                          itemCategory === cat.id && styles.catSelectChipTextActive,
+                        ]}
+                      >
+                        {cat.name}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              ) : (
+                <View style={{ marginBottom: 12 }}>
+                  <TextInput
+                    style={styles.modalInput}
+                    placeholder="Category name (e.g. Main Course)"
+                    placeholderTextColor={BrandColors.textMuted}
+                    value={inlineCategoryName}
+                    onChangeText={setInlineCategoryName}
+                  />
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {['Main Course', 'Starters', 'Fast Food', 'Beverages'].map((preset) => (
+                      <TouchableOpacity
+                        key={preset}
+                        style={[
+                          styles.catSelectChip,
+                          inlineCategoryName === preset && styles.catSelectChipActive,
+                        ]}
+                        onPress={() => setInlineCategoryName(preset)}
+                      >
+                        <Text
+                          style={[
+                            styles.catSelectChipText,
+                            inlineCategoryName === preset && styles.catSelectChipTextActive,
+                          ]}
+                        >
+                          {preset}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+              )}
 
               <View style={styles.vegToggleRow}>
                 <Text style={styles.inputLabel}>Is Vegetarian?</Text>
@@ -699,6 +784,7 @@ export default function RestaurantMenuManager() {
               </TouchableOpacity>
             </ScrollView>
           </View>
+          <ToastBanner />
         </View>
       </Modal>
 
@@ -721,13 +807,23 @@ export default function RestaurantMenuManager() {
             </View>
 
             <View style={styles.modalBody}>
+              {catModalError && (
+                <View style={styles.modalAlertBanner}>
+                  <Ionicons name="warning" size={18} color={BrandColors.warning} />
+                  <Text style={styles.modalAlertText}>{catModalError}</Text>
+                </View>
+              )}
+
               <Text style={styles.inputLabel}>Category Name *</Text>
               <TextInput
                 style={styles.modalInput}
                 placeholder="e.g. Starters, Desserts, Soups"
                 placeholderTextColor={BrandColors.textMuted}
                 value={catNameInput}
-                onChangeText={setCatNameInput}
+                onChangeText={(t) => {
+                  setCatNameInput(t);
+                  if (catModalError) setCatModalError(null);
+                }}
               />
 
               <TouchableOpacity
@@ -745,6 +841,7 @@ export default function RestaurantMenuManager() {
               </TouchableOpacity>
             </View>
           </View>
+          <ToastBanner />
         </View>
       </Modal>
     </View>
@@ -1025,5 +1122,23 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 10,
     marginLeft: 10,
+  },
+  modalAlertBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+    gap: 8,
+  },
+  modalAlertText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#92400E',
   },
 });

@@ -284,4 +284,8 @@ Test infrastructure fixed (2026-08-29):
 | Customer Notification Center & unread header badge | [x] Verified | `store/notificationStore.ts`, `/(customer)/notifications.tsx`, and Socket.io `notification:new` listener in `home.tsx` |
 | Delivery Partner 5km service zone check | [x] Verified | Haversine distance check vs Sakoli center (`21.0827, 79.9839`) with live zone pill & out-of-range warning |
 | Live API & Database probes (Phase 6) | [x] Verified | `/health`, `/`, `/api/customer/restaurants` returned 200 OK; `/api/notifications` & `/api/auth/me` returned 401 |
+| Auto GPS default delivery address in Checkout | [x] Verified | `locationStore` persists `pincode` & `stateName`; `cart.tsx` auto-saves & selects GPS address when none saved |
+| Branded Ask AI button & structured Assistant UI | [x] Verified | Brand orange floating Ask AI pill in `home.tsx`; default suggestions, functional Add to Cart & guest fallback in `Assistant.tsx` |
+| Pincode-based restaurant discovery & sorting | [x] Verified | `GET /customer/restaurants` sorts by `pincode_tier`/`pincode_distance`; self-registered stores with valid 6-digit pincode auto-activate |
+| Add New Item modal validation & inline banner | [x] Verified | Auto-creates category if empty, displays warning banner & `ToastBanner` inside the active modal window (`npx tsc --noEmit` = 0 errors) |
 

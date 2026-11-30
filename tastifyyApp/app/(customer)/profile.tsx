@@ -7,6 +7,7 @@ import api from '../../api/axios';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
+import { ToastBanner } from '../../components/ui/PopUpMessage';
 
 export default function ProfileScreen() {
   const { user, updateUser, logout } = useAuthStore();
@@ -485,6 +486,7 @@ export default function ProfileScreen() {
               </TouchableOpacity>
             </ScrollView>
           </View>
+          <ToastBanner />
         </View>
       </Modal>
 
@@ -571,6 +573,7 @@ export default function ProfileScreen() {
               </TouchableOpacity>
             </ScrollView>
           </View>
+          <ToastBanner />
         </View>
       </Modal>
     </View>
