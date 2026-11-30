@@ -19,6 +19,8 @@ import api from '../../api/axios';
 import { router } from 'expo-router';
 import { useCartStore } from '../../store/cartStore';
 import { useLocationStore } from '../../store/locationStore';
+import { useNotificationStore } from '../../store/notificationStore';
+import socketService from '../../api/socket';
 import LocationModal from '../../components/LocationModal';
 import { BrandColors } from '../../constants/theme';
 
@@ -74,6 +76,7 @@ export default function CustomerHome() {
   const cartItems = useCartStore(state => state.items);
   const addItem = useCartStore(state => state.addItem);
   const cartCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
+  const { unreadCount, fetchNotifications, addIncoming } = useNotificationStore();
 
   const fetchRestaurants = async () => {
     try {
@@ -91,6 +94,27 @@ export default function CustomerHome() {
     fetchRestaurants();
     detectLiveLocation();
   }, []);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    fetchNotifications();
+
+    const socket = socketService.getSocket();
+    if (!socket) return;
+
+    const handleIncomingNotification = (payload: any) => {
+      if (payload?.id) {
+        addIncoming(payload);
+      } else {
+        fetchNotifications();
+      }
+    };
+
+    socket.on('notification:new', handleIncomingNotification);
+    return () => {
+      socket.off('notification:new', handleIncomingNotification);
+    };
+  }, [user?.id]);
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -158,6 +182,19 @@ export default function CustomerHome() {
           accessibilityLabel="Search"
         >
           <Ionicons name="search-outline" size={20} color={BrandColors.text} />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.iconCircle}
+          onPress={() => router.push('/(customer)/notifications' as any)}
+          accessibilityLabel="Notifications"
+        >
+          <Ionicons name="notifications-outline" size={20} color={BrandColors.text} />
+          {unreadCount > 0 && (
+            <View style={styles.cartBadge}>
+              <Text style={styles.cartBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
+            </View>
+          )}
         </TouchableOpacity>
 
         <TouchableOpacity

@@ -61,7 +61,7 @@ Known Issues:
 | Support ticket creation | COMPLETE |
 | AI recommendation (mock NLP) | PARTIAL — no LLM, regex only |
 | Cuisines/Offers pages | PARTIAL — pages exist, static content |
-| Notification inbox | NOT IMPLEMENTED |
+| Notification inbox | COMPLETE — Website dropdown + Mobile Notification Center & Socket badge |
 
 ---
 
@@ -153,7 +153,7 @@ Known Issues:
 | Live delivery location relay | COMPLETE |
 | BlackSMS OTP (auth + delivery) | COMPLETE |
 | FCM push notifications (backend) | PARTIAL — needs production credential |
-| Notification inbox UI | NOT IMPLEMENTED |
+| Notification inbox UI | COMPLETE — Website dropdown + Mobile Notification Center & Socket badge |
 
 ---
 

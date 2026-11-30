@@ -21,6 +21,22 @@ import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
 
+const SAKOLI_CENTER = { lat: 21.0827, lng: 79.9839 };
+const SERVICE_RADIUS_KM = 5;
+
+function getDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
 export default function DeliveryHomeScreen() {
   const { user } = useAuthStore();
   const [isOnline, setIsOnline] = useState(false);
@@ -79,7 +95,15 @@ export default function DeliveryHomeScreen() {
         longitude,
       });
 
-      toast.success('Live GPS Synced', `${latitude.toFixed(4)}, ${longitude.toFixed(4)} (Sakoli)`);
+      const distKm = getDistanceKm(latitude, longitude, SAKOLI_CENTER.lat, SAKOLI_CENTER.lng);
+      if (distKm > SERVICE_RADIUS_KM) {
+        toast.warning(
+          'Outside Sakoli Service Zone',
+          `You are ${distKm.toFixed(1)} km away. Move within ${SERVICE_RADIUS_KM} km of Sakoli restaurants for auto-assignment.`
+        );
+      } else {
+        toast.success('In Service Zone (Sakoli)', `${latitude.toFixed(4)}, ${longitude.toFixed(4)} • Ready for dispatch`);
+      }
       return true;
     } catch (err: any) {
       console.warn('GPS sync error, using fallback coordinates:', err);
@@ -366,31 +390,43 @@ export default function DeliveryHomeScreen() {
       </View>
 
       {/* Rider Location Bar */}
-      <View style={styles.locationBar}>
-        <View style={styles.locationInfo}>
-          <Ionicons 
-            name={gpsActive ? "navigate-circle" : "navigate-circle-outline"} 
-            size={18} 
-            color={gpsActive ? BrandColors.secondary : BrandColors.textMuted} 
-          />
-          <Text style={styles.locationText} numberOfLines={1}>
-            {riderCoords 
-              ? `Live GPS: ${riderCoords.lat.toFixed(4)}, ${riderCoords.lng.toFixed(4)} (Sakoli)` 
-              : (isSyncingLocation ? 'Acquiring GPS location...' : 'Tap refresh to sync location')}
-          </Text>
-        </View>
-        <TouchableOpacity 
-          style={styles.refreshLocBtn} 
-          onPress={syncCurrentLocation} 
-          disabled={isSyncingLocation}
-        >
-          {isSyncingLocation ? (
-            <ActivityIndicator size="small" color={BrandColors.primary} />
-          ) : (
-            <Ionicons name="refresh" size={16} color={BrandColors.primary} />
-          )}
-        </TouchableOpacity>
-      </View>
+      {(() => {
+        const distKm = riderCoords
+          ? getDistanceKm(riderCoords.lat, riderCoords.lng, SAKOLI_CENTER.lat, SAKOLI_CENTER.lng)
+          : 0;
+        const inZone = riderCoords ? distKm <= SERVICE_RADIUS_KM : true;
+        return (
+          <View style={styles.locationBar}>
+            <View style={styles.locationInfo}>
+              <Ionicons
+                name={gpsActive ? (inZone ? 'navigate-circle' : 'warning') : 'navigate-circle-outline'}
+                size={18}
+                color={gpsActive ? (inZone ? BrandColors.secondary : BrandColors.warning) : BrandColors.textMuted}
+              />
+              <Text style={[styles.locationText, !inZone && { color: BrandColors.warning }]} numberOfLines={1}>
+                {riderCoords
+                  ? inZone
+                    ? `In Service Zone • ${riderCoords.lat.toFixed(4)}, ${riderCoords.lng.toFixed(4)} (Sakoli)`
+                    : `Outside ${SERVICE_RADIUS_KM}km Zone (${distKm.toFixed(1)} km from Sakoli)`
+                  : isSyncingLocation
+                  ? 'Acquiring GPS location...'
+                  : 'Tap refresh to sync location'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.refreshLocBtn}
+              onPress={syncCurrentLocation}
+              disabled={isSyncingLocation}
+            >
+              {isSyncingLocation ? (
+                <ActivityIndicator size="small" color={BrandColors.primary} />
+              ) : (
+                <Ionicons name="refresh" size={16} color={BrandColors.primary} />
+              )}
+            </TouchableOpacity>
+          </View>
+        );
+      })()}
 
       {/* ACTIVE ORDER VIEW */}
       {activeOrder ? (

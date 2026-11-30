@@ -280,4 +280,8 @@ Test infrastructure fixed (2026-08-29):
 | Website Pop-up Provider build verification | [x] Verified | Full production TypeScript build (`npm run build`) passed with 0 errors |
 | Elimination of Maximum update depth exceeded & 429 loop | [x] Verified | Replaced mutable `[user]` dependencies with `[userId, userRole]` and `hasLoadedRef` in `profile.tsx`, `cart.tsx`, and `_layout.tsx` |
 | Order placement error handling & COD fallback | [x] Verified | Structured error code parsing (`ONLINE_PAYMENT_DISABLED`, `OUT_OF_RANGE`, `NO_ADDRESS`) and Expo Go native checkout guidance |
+| Post-auth role redirection & registration selector | [x] Verified | Explicit `redirectForRole` in `(auth)/login.tsx` and `(auth)/register-restaurant.tsx`; fixed `(delivery)/home` in `onboarding/status.tsx` |
+| Customer Notification Center & unread header badge | [x] Verified | `store/notificationStore.ts`, `/(customer)/notifications.tsx`, and Socket.io `notification:new` listener in `home.tsx` |
+| Delivery Partner 5km service zone check | [x] Verified | Haversine distance check vs Sakoli center (`21.0827, 79.9839`) with live zone pill & out-of-range warning |
+| Live API & Database probes (Phase 6) | [x] Verified | `/health`, `/`, `/api/customer/restaurants` returned 200 OK; `/api/notifications` & `/api/auth/me` returned 401 |
 

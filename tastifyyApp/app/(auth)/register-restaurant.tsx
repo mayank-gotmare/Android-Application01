@@ -6,8 +6,11 @@ import {
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
+import { useAuthStore } from '../../store/authStore';
+import { popup, toast } from '../../store/popupStore';
 
 export default function RegisterRestaurantScreen() {
+  const { setAuth } = useAuthStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
@@ -16,7 +19,7 @@ export default function RegisterRestaurantScreen() {
 
   const handleSubmit = async () => {
     if (!email.trim() || !password.trim() || !restaurantName.trim() || !phone.trim()) {
-      Alert.alert('Missing Fields', 'Please fill out all fields.');
+      toast.warning('Missing Fields', 'Please fill out all fields.');
       return;
     }
 
@@ -24,29 +27,37 @@ export default function RegisterRestaurantScreen() {
     try {
       // 1. Create a user account with role 'restaurant_partner'
       const res = await api.post('/auth/register', { 
-        email, 
+        email: email.trim(), 
         password, 
-        name: restaurantName + ' Admin', 
-        phone, 
+        name: restaurantName.trim() + ' Admin', 
+        phone: phone.trim(), 
         role: 'restaurant_partner' 
       });
 
-      if (!res.data.user) throw new Error('Registration failed');
+      const token = res.data.session?.access_token;
+      if (!res.data.user || !token) throw new Error('Registration failed');
 
-      // Note: We're simply registering the user here. 
-      // The user would then need to log in, and the backend might require additional 
-      // setup to create the actual Restaurant entity linked to this user.
-      // Or they can complete the onboarding from the dashboard.
-      
-      Alert.alert('Success', 'Partner account created! Please log in to complete your setup.');
-      router.replace('/(auth)/login');
-      
+      await setAuth(res.data.user, token);
+
+      // 2. Seed initial restaurant record so dashboard loads cleanly
+      try {
+        await api.post('/onboarding/restaurant', {
+          name: restaurantName.trim(),
+          type: 'restaurant',
+          owner_name: restaurantName.trim() + ' Admin',
+          phone: phone.trim(),
+          email: email.trim(),
+        });
+      } catch (_) {}
+
+      toast.success('Partner Account Created! 🏪', 'Redirecting to your restaurant portal...');
+      router.replace('/(restaurant)/dashboard');
     } catch (err: any) {
       const msg = err.response?.data?.error?.message
         || err.response?.data?.error
         || err.message
         || 'Authentication failed. Please try again.';
-      Alert.alert('Error', msg);
+      popup.error('Registration Error', msg);
     } finally {
       setLoading(false);
     }

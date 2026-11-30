@@ -59,9 +59,11 @@ function getGoogleSignin(): any {
 }
 
 type AuthMode = 'login' | 'register';
+type RegisterRole = 'customer' | 'restaurant_partner' | 'delivery_partner';
 
 export default function LoginScreen() {
   const [mode, setMode] = useState<AuthMode>('login');
+  const [registerRole, setRegisterRole] = useState<RegisterRole>('customer');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -70,6 +72,18 @@ export default function LoginScreen() {
   const [profilePhoto, setProfilePhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [loading, setLoading] = useState(false);
   const { setAuth } = useAuthStore();
+
+  const redirectForRole = (role: string, isNewRegistration = false) => {
+    if (role === 'restaurant_partner') {
+      router.replace(isNewRegistration ? '/onboarding/restaurant' : '/(restaurant)/dashboard');
+    } else if (role === 'delivery_partner') {
+      router.replace(isNewRegistration ? '/onboarding/delivery' : '/(delivery)/home');
+    } else if (role === 'admin') {
+      router.replace('/(admin)/dashboard');
+    } else {
+      router.replace('/(customer)/home');
+    }
+  };
 
   const handleSubmit = async () => {
     if (!email.trim() || !password.trim()) {
@@ -86,11 +100,11 @@ export default function LoginScreen() {
       let res;
       if (mode === 'register') {
         const formData = new FormData();
-        formData.append('email', email);
+        formData.append('email', email.trim());
         formData.append('password', password);
-        formData.append('name', name);
-        formData.append('phone', phone);
-        formData.append('role', 'customer');
+        formData.append('name', name.trim());
+        formData.append('phone', phone.trim());
+        formData.append('role', registerRole);
         if (dob) formData.append('dob', dob);
         if (profilePhoto) {
           const fileExtension = profilePhoto.uri.split('.').pop();
@@ -107,15 +121,15 @@ export default function LoginScreen() {
           headers: { 'Content-Type': 'multipart/form-data' },
         });
       } else {
-        res = await api.post('/auth/login', { email, password });
+        res = await api.post('/auth/login', { email: email.trim(), password });
       }
 
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid server response');
 
-      toast.success(mode === 'register' ? 'Account Created! 🎉' : 'Welcome Back! 👋', 'Signed in successfully');
+      toast.success(mode === 'register' ? 'Account Created! 🎉' : 'Welcome Back! 👋', 'Redirecting to your workspace...');
       await setAuth(res.data.user, token);
-      // Root layout's useEffect will handle the navigation
+      redirectForRole(res.data.user.role, mode === 'register');
     } catch (err: any) {
       const msg = err.response?.data?.error?.message
         || err.response?.data?.error
@@ -168,15 +182,16 @@ export default function LoginScreen() {
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid server response');
 
+      toast.success('Welcome Back! 👋', 'Signed in with Google');
       await setAuth(res.data.user, token);
-      // Root layout's useEffect will handle the navigation
+      redirectForRole(res.data.user.role, false);
     } catch (err: any) {
       console.error(err);
       const msg = err.response?.data?.error?.message
         || err.response?.data?.error
         || err.message
         || 'Google Authentication failed. Please try again.';
-      Alert.alert('Google Sign-In Error', msg);
+      popup.error('Google Sign-In Error', msg);
     } finally {
       setLoading(false);
     }
@@ -223,6 +238,33 @@ export default function LoginScreen() {
         <View style={styles.form}>
           {mode === 'register' && (
             <>
+              <Text style={styles.label}>Account Type</Text>
+              <View style={styles.roleRow}>
+                {([
+                  { key: 'customer', label: 'Customer' },
+                  { key: 'restaurant_partner', label: 'Restaurant' },
+                  { key: 'delivery_partner', label: 'Delivery' },
+                ] as const).map((opt) => (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[
+                      styles.rolePill,
+                      registerRole === opt.key && styles.rolePillActive,
+                    ]}
+                    onPress={() => setRegisterRole(opt.key)}
+                  >
+                    <Text
+                      style={[
+                        styles.rolePillText,
+                        registerRole === opt.key && styles.rolePillTextActive,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
               <View style={styles.imagePickerContainer}>
                 <TouchableOpacity style={styles.imagePicker} onPress={pickImage}>
                   {profilePhoto ? (
@@ -424,6 +466,33 @@ const styles = StyleSheet.create({
   partnerLink: { alignItems: 'center', paddingVertical: 16, borderTopWidth: 1, borderTopColor: BrandColors.border },
   partnerLinkText: { color: BrandColors.textSecondary, fontSize: 14, fontWeight: '600' },
   partnerLinkHighlight: { color: BrandColors.text, fontWeight: '800' },
+
+  roleRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+  },
+  rolePill: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: BrandColors.border,
+    backgroundColor: BrandColors.surface,
+    alignItems: 'center',
+  },
+  rolePillActive: {
+    borderColor: BrandColors.primary,
+    backgroundColor: BrandColors.primaryLight,
+  },
+  rolePillText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BrandColors.textMuted,
+  },
+  rolePillTextActive: {
+    color: BrandColors.primary,
+  },
 
   footer: { textAlign: 'center', color: BrandColors.textMuted, fontSize: 13, lineHeight: 18, marginTop: 'auto' }
 });

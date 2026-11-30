@@ -708,7 +708,7 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
 // ─── SHARED PARTNER ROUTES ───────────────────────────────────────────────────
 
 // PUT /api/orders/:id/status
-router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner', 'admin']), async (req: Request, res: Response) => {
+router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner', 'admin', 'customer']), async (req: Request, res: Response) => {
   const { id } = req.params;
   const { status, cancellation_reason } = req.body;
   const user = req.user as any;
@@ -717,7 +717,9 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
     // BUG-001 Fix: Database-level ownership authorization
     let whereClause: any = { id: id as string };
     
-    if (user.role === 'restaurant_partner') {
+    if (user.role === 'customer') {
+      whereClause.customer_id = user.id;
+    } else if (user.role === 'restaurant_partner') {
       const partner = await findRestaurantPartner(user);
       if (!partner) {
         res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a valid restaurant partner' } });

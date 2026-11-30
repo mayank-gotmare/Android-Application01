@@ -198,8 +198,8 @@ Status: Current (describes implemented design)
 | Mobile Cart | IMPLEMENTED | Cart + checkout flow |
 | Mobile Orders | IMPLEMENTED | Order history + detail |
 | Mobile Profile | IMPLEMENTED | Profile edit + address management |
-| Mobile Delivery Dashboard | IMPLEMENTED | Assignment, OTP confirmation |
-| Notification inbox UI | NOT IMPLEMENTED | Table exists in DB |
+| Mobile Delivery Dashboard | IMPLEMENTED | Assignment, OTP confirmation, Sakoli 5km service zone check |
+| Notification inbox UI | IMPLEMENTED | Website bell dropdown + Mobile Notification Center (`/(customer)/notifications`) & header unread badge |
 | Dark mode | NOT IMPLEMENTED | Not in current design system |
 | Restaurant owner mobile dashboard | PARTIAL | Basic dashboard, limited features |
 | AI Assistant UI (mobile) | PARTIAL | Input + response display only |

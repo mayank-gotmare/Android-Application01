@@ -40,8 +40,8 @@ export default function CustomerOrders() {
     if (!socket) return;
 
     const statusEvents = [
-      'order:restaurant_confirmed', 'order:preparing', 'order:ready', 
-      'order:rider_assigned', 'order:picked_up', 'order:out_for_delivery', 
+      'order:restaurant_confirmed', 'order:preparing', 'order:ready',
+      'order:rider_assigned', 'order:picked_up', 'order:out_for_delivery',
       'order:delivered', 'order:cancelled', 'order:rejected', 'order_status_update'
     ];
 
@@ -192,7 +192,7 @@ export default function CustomerOrders() {
         <View style={styles.modalBg}>
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>Rate your experience</Text>
-            
+
             <View style={styles.ratingRow}>
               <Text style={styles.ratingLabel}>Food Quality</Text>
               <TextInput style={styles.ratingInput} keyboardType="numeric" maxLength={1} value={String(foodRating)} onChangeText={t => setFoodRating(Number(t) || 1)} />
@@ -211,7 +211,7 @@ export default function CustomerOrders() {
               <Text style={styles.ratingMax}>/ 5</Text>
             </View>
 
-            <TextInput 
+            <TextInput
               style={styles.reviewInput}
               placeholder="Tell us what you liked or what went wrong..."
               multiline
@@ -240,9 +240,9 @@ const styles = StyleSheet.create({
   header: { padding: 24, paddingTop: 60, paddingBottom: 20, backgroundColor: BrandColors.surface, borderBottomWidth: 1, borderBottomColor: BrandColors.border },
   title: { fontSize: 28, fontWeight: '900', color: BrandColors.text },
   subtitle: { fontSize: 14, color: BrandColors.textMuted, marginTop: 4 },
-  
+
   list: { padding: 16, paddingBottom: 40 },
-  
+
   card: { backgroundColor: BrandColors.surface, borderRadius: 20, padding: 16, marginBottom: 16, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', borderBottomWidth: 1, borderBottomColor: BrandColors.background, paddingBottom: 12, marginBottom: 12 },
   restInfo: { flex: 1 },
@@ -250,10 +250,10 @@ const styles = StyleSheet.create({
   date: { fontSize: 12, color: BrandColors.textMuted, fontWeight: '500' },
   statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, marginLeft: 8 },
   statusText: { fontSize: 10, fontWeight: '800' },
-  
+
   itemsList: { marginBottom: 12 },
   itemText: { fontSize: 14, color: BrandColors.textSecondary, marginBottom: 4 },
-  
+
   cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: BrandColors.background, padding: 12, borderRadius: 12 },
   totalText: { fontSize: 14, fontWeight: '600', color: BrandColors.textSecondary },
   totalValue: { fontSize: 16, fontWeight: '900', color: BrandColors.text },

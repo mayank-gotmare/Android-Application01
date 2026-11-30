@@ -20,7 +20,11 @@ export default function StatusScreen() {
         if (res.data.data) {
           setStatus(res.data.data.status);
           if (res.data.data.status === 'active') {
-            router.replace(`/${user?.role === 'restaurant_partner' ? '(restaurant)' : '(delivery)'}/dashboard`);
+            router.replace(
+              user?.role === 'restaurant_partner'
+                ? '/(restaurant)/dashboard'
+                : '/(delivery)/home'
+            );
           }
         } else {
           setStatus('error');
@@ -30,7 +34,7 @@ export default function StatusScreen() {
       }
     };
     fetchStatus();
-  }, [user]);
+  }, [user?.id, user?.role]);
 
   const handleLogout = async () => {
     await logout();
