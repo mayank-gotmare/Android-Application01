@@ -273,4 +273,5 @@ Test infrastructure fixed (2026-08-29):
 | Customer order details Delivery OTP display & call actions | [x] Verified | Prominent 4-digit OTP cards, rider/restaurant direct phone dialers |
 | Order cancellation with refund notice for pending status | [x] Verified | Cancel modal with status transition and refund notification |
 | Standalone Android APK build configuration | [x] Verified | Configured `app.json` package `com.tastifyy.app` and `eas.json` preview APK |
+| Dependency security audit (`npm audit`) | [x] Verified | 0 vulnerabilities (28 down to 0) with Expo SDK 57 intact |
 
