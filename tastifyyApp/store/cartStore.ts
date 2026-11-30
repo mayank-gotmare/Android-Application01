@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Alert } from 'react-native';
+import { popup, toast } from './popupStore';
 
 export interface CartItem {
   menu_item_id: string;
@@ -40,23 +40,21 @@ export const useCartStore = create<CartState>()(
       addItem: (newRestaurantId, item) =>
         set((state) => {
           if (state.restaurantId && state.restaurantId !== newRestaurantId) {
-            Alert.alert(
-              'Replace Cart?',
-              'You can only order from one restaurant at a time. Would you like to clear your current cart?',
-              [
-                { text: 'Cancel', style: 'cancel' },
-                {
-                  text: 'Clear & Add',
-                  style: 'destructive',
-                  onPress: () => {
-                    useCartStore.getState().clearCart();
-                    useCartStore.getState().addItem(newRestaurantId, item);
-                  },
-                },
-              ]
-            );
+            popup.confirm({
+              title: 'Replace Cart Items?',
+              message: 'Your cart contains items from another restaurant. Do you want to clear your current cart and add items from here?',
+              confirmText: 'Clear & Add',
+              cancelText: 'Cancel',
+              destructive: true,
+              onConfirm: () => {
+                useCartStore.getState().clearCart();
+                useCartStore.getState().addItem(newRestaurantId, item);
+              },
+            });
             return state;
           }
+
+          toast.success(`Added ${item.name}`, 'Item added to your order');
 
           const existingIndex = state.items.findIndex(
             (i) =>

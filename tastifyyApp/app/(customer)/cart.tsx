@@ -7,6 +7,7 @@ import { useCartStore } from '../../store/cartStore';
 import { useAuthStore } from '../../store/authStore';
 import { RAZORPAY_KEY_ID } from '../../constants/config';
 import { BrandColors } from '../../constants/theme';
+import { toast, popup } from '../../store/popupStore';
 
 function getRazorpayCheckout() {
   try {
@@ -55,12 +56,17 @@ export default function CartScreen() {
       if (res.data.success) {
         setDiscountAmount(res.data.data.discount_amount);
         setAppliedCouponCode(res.data.data.code);
-        Alert.alert('Success', `Coupon applied! You saved ₹${res.data.data.discount_amount.toFixed(2)}`);
+        toast.success(
+          'Coupon Applied! 🎉',
+          `You saved ₹${res.data.data.discount_amount.toFixed(2)} with ${res.data.data.code}`
+        );
       }
     } catch (err: any) {
-      setCouponError(err.response?.data?.error?.message || 'Invalid coupon');
+      const msg = err.response?.data?.error?.message || 'Invalid coupon code';
+      setCouponError(msg);
       setDiscountAmount(0);
       setAppliedCouponCode(null);
+      toast.error('Coupon Error', msg);
     } finally {
       setApplyingCoupon(false);
     }
@@ -71,6 +77,7 @@ export default function CartScreen() {
     setAppliedCouponCode(null);
     setDiscountAmount(0);
     setCouponError('');
+    toast.info('Coupon Removed', 'Standard pricing restored');
   };
 
   useEffect(() => {
@@ -102,18 +109,26 @@ export default function CartScreen() {
     if (cartItems.length === 0) return;
 
     if (!user) {
-      Alert.alert('Sign In Required', 'Please sign in or create an account to proceed with checkout.', [
-        { text: 'Sign In', onPress: () => router.push('/(auth)/login') },
-        { text: 'Cancel', style: 'cancel' }
-      ]);
+      popup.confirm({
+        title: 'Sign In Required',
+        message: 'Please sign in or create an account to proceed with checkout.',
+        confirmText: 'Sign In',
+        cancelText: 'Cancel',
+        type: 'brand',
+        onConfirm: () => router.push('/(auth)/login'),
+      });
       return;
     }
 
     if (!selectedAddressId) {
-      Alert.alert('Address Required', 'Please set a delivery address in your profile.', [
-        { text: 'Add Address', onPress: () => router.push('/(customer)/profile') },
-        { text: 'Cancel', style: 'cancel' }
-      ]);
+      popup.confirm({
+        title: 'Address Required',
+        message: 'Please set a delivery address in your profile to complete your order.',
+        confirmText: 'Add Address',
+        cancelText: 'Cancel',
+        type: 'brand',
+        onConfirm: () => router.push('/(customer)/profile'),
+      });
       return;
     }
 
@@ -133,9 +148,11 @@ export default function CartScreen() {
       if (res.data.success) {
         if (paymentMethod === 'cod') {
           clearCart();
-          Alert.alert('Order Placed', 'Your order has been placed successfully.', [
-            { text: 'View Orders', onPress: () => router.replace('/(customer)/orders') }
-          ]);
+          popup.success(
+            'Order Placed! 🎉',
+            'Your delicious order has been placed successfully and is being prepared.',
+            () => router.replace('/(customer)/orders')
+          );
         } else if (res.data.data.razorpay_order_id) {
           const orderData = res.data.data;
           const options = {
@@ -150,9 +167,10 @@ export default function CartScreen() {
 
           const razorpay = getRazorpayCheckout();
           if (!razorpay) {
-            Alert.alert(
+            popup.alert(
               'Online Payment in Expo Go',
-              'Online payment via Razorpay requires a native build. Please select Cash on Delivery in Expo Go.'
+              'Online payment via Razorpay requires a native build. Please select Cash on Delivery in Expo Go.',
+              'warning'
             );
             setLoading(false);
             return;
@@ -168,26 +186,39 @@ export default function CartScreen() {
               });
               if (verifyRes.data.success) {
                 clearCart();
-                Alert.alert('Order Placed', 'Your payment was successful and your order is confirmed.', [
-                  { text: 'View Orders', onPress: () => router.replace('/(customer)/orders') }
-                ]);
+                popup.success(
+                  'Order Confirmed! 🎉',
+                  'Your payment was verified and your order is confirmed.',
+                  () => router.replace('/(customer)/orders')
+                );
               }
             } catch (verifyErr) {
-              Alert.alert('Payment Error', 'Payment verification failed on server.');
+              popup.error('Payment Error', 'Payment verification failed on server.');
             } finally {
               setLoading(false);
             }
           }).catch((error: any) => {
-            Alert.alert('Payment Failed', `${error.code} | ${error.description}`);
+            popup.error(
+              'Payment Failed',
+              `${error.code || 'Cancelled'} | ${error.description || 'Transaction was not completed'}`
+            );
             setLoading(false);
           });
         }
       }
     } catch (error: any) {
       if (error.response?.data?.error?.code === 'NO_ADDRESS') {
-        Alert.alert('Address Required', 'Please set a delivery address in your profile.');
+        popup.confirm({
+          title: 'Address Required',
+          message: 'Please set a delivery address in your profile.',
+          confirmText: 'Add Address',
+          onConfirm: () => router.push('/(customer)/profile'),
+        });
       } else {
-        Alert.alert('Order Failed', error.response?.data?.error?.message || 'Something went wrong. Please try again.');
+        popup.error(
+          'Order Failed',
+          error.response?.data?.error?.message || 'Something went wrong. Please try again.'
+        );
       }
       setLoading(false);
     }

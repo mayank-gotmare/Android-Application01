@@ -6,6 +6,7 @@ import { router } from 'expo-router';
 import api from '../../api/axios';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 export default function ProfileScreen() {
   const { user, updateUser, logout } = useAuthStore();
@@ -77,7 +78,7 @@ export default function ProfileScreen() {
     try {
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Camera roll permissions are required to upload a profile photo.');
+        popup.alert('Permission Required', 'Camera roll permissions are needed to select and upload a profile photo.', 'warning');
         return;
       }
 
@@ -105,11 +106,11 @@ export default function ProfileScreen() {
 
         if (res.data?.data?.profile_photo_url) {
           updateUser({ profile_photo_url: res.data.data.profile_photo_url });
-          Alert.alert('Success', 'Profile photo updated successfully!');
+          toast.success('Photo Updated! 📸', 'Your profile photo has been refreshed.');
         }
       }
     } catch (err: any) {
-      Alert.alert('Upload Failed', err?.response?.data?.error?.message || 'Failed to upload photo');
+      popup.error('Upload Failed', err?.response?.data?.error?.message || 'Failed to upload photo');
     } finally {
       setUploadingPhoto(false);
     }
@@ -117,25 +118,25 @@ export default function ProfileScreen() {
 
   const handleDeletePhoto = async () => {
     if (!user?.profile_photo_url) return;
-    Alert.alert('Remove Photo', 'Are you sure you want to remove your profile photo?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            setUploadingPhoto(true);
-            await api.delete('/customer/profile/photo');
-            updateUser({ profile_photo_url: undefined });
-            Alert.alert('Success', 'Profile photo removed');
-          } catch (err: any) {
-            Alert.alert('Error', err?.response?.data?.error?.message || 'Failed to remove photo');
-          } finally {
-            setUploadingPhoto(false);
-          }
-        },
+    popup.confirm({
+      title: 'Remove Photo?',
+      message: 'Are you sure you want to remove your profile photo and reset to default?',
+      confirmText: 'Remove Photo',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          setUploadingPhoto(true);
+          await api.delete('/customer/profile/photo');
+          updateUser({ profile_photo_url: undefined });
+          toast.info('Photo Removed', 'Default avatar restored');
+        } catch (err: any) {
+          popup.error('Error', err?.response?.data?.error?.message || 'Failed to remove photo');
+        } finally {
+          setUploadingPhoto(false);
+        }
       },
-    ]);
+    });
   };
 
   const handleOpenEditModal = () => {
@@ -154,7 +155,7 @@ export default function ProfileScreen() {
 
   const handleSaveProfile = async () => {
     if (!editForm.name.trim()) {
-      Alert.alert('Validation Error', 'Name is required');
+      toast.warning('Name Required', 'Please enter your full name');
       return;
     }
 
@@ -174,49 +175,63 @@ export default function ProfileScreen() {
       });
 
       setIsEditProfileVisible(false);
-      Alert.alert('Success', 'Profile updated successfully!');
+      toast.success('Profile Updated! ✨', 'Your personal details have been saved.');
     } catch (err: any) {
-      Alert.alert('Error', err?.response?.data?.error?.message || 'Failed to update profile');
+      popup.error('Update Failed', err?.response?.data?.error?.message || 'Failed to update profile');
     } finally {
       setSavingProfile(false);
     }
   };
 
   const handleLogout = async () => {
-    if (user) {
-      await logout();
-    }
-    router.replace('/(auth)/login');
+    popup.confirm({
+      title: 'Log Out of Tastifyy?',
+      message: 'Are you sure you want to log out of your account on this device?',
+      confirmText: 'Log Out',
+      cancelText: 'Stay Logged In',
+      destructive: true,
+      onConfirm: async () => {
+        if (user) {
+          await logout();
+        }
+        toast.info('Logged Out', 'Hope to see you again soon!');
+        router.replace('/(auth)/login');
+      },
+    });
   };
 
   const handleDeleteAddress = async (id: string) => {
-    Alert.alert('Delete Address', 'Are you sure?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete', style: 'destructive', onPress: async () => {
-          try {
-            await api.delete(`/customer/addresses/${id}`);
-            fetchAddresses();
-          } catch (err) {
-            Alert.alert('Error', 'Failed to delete address');
-          }
+    popup.confirm({
+      title: 'Delete Address?',
+      message: 'Are you sure you want to remove this delivery address?',
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/customer/addresses/${id}`);
+          toast.success('Address Deleted', 'Delivery address has been removed');
+          fetchAddresses();
+        } catch (err) {
+          popup.error('Error', 'Failed to delete address');
         }
-      }
-    ]);
+      },
+    });
   };
 
   const handleSetDefault = async (id: string) => {
     try {
       await api.patch(`/customer/addresses/${id}/default`);
+      toast.success('Default Address', 'Updated primary delivery destination');
       fetchAddresses();
     } catch (err) {
-      Alert.alert('Error', 'Failed to set default address');
+      popup.error('Error', 'Failed to set default address');
     }
   };
 
   const handleAddAddress = async () => {
     if (!newAddress.address_line || !newAddress.city || !newAddress.pincode) {
-      Alert.alert('Error', 'Please fill in all required fields');
+      toast.warning('Missing Fields', 'Please fill in address line, city, and pincode');
       return;
     }
     setSubmitting(true);
@@ -224,9 +239,10 @@ export default function ProfileScreen() {
       await api.post('/customer/addresses', newAddress);
       setIsModalVisible(false);
       setNewAddress({ label: 'Home', address_line: '', city: '', state: '', pincode: '' });
+      toast.success('Address Added! 📍', 'New address is ready for delivery');
       fetchAddresses();
     } catch (err) {
-      Alert.alert('Error', 'Failed to add address');
+      popup.error('Error', 'Failed to add address');
     } finally {
       setSubmitting(false);
     }

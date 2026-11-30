@@ -6,6 +6,7 @@ import { useAuthStore } from '../../store/authStore';
 import api from '../../api/axios';
 import socketService from '../../api/socket';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 export default function RestaurantDashboard() {
   const { user, token } = useAuthStore();
@@ -88,18 +89,40 @@ export default function RestaurantDashboard() {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch (_) {}
 
-    try {
-      // Optimistic update
-      setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status } : o));
-      if (incomingOrder?.id === orderId || incomingOrder?.orderId === orderId) {
-        setIncomingOrder(null);
+    const executeUpdate = async () => {
+      try {
+        // Optimistic update
+        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status } : o));
+        if (incomingOrder?.id === orderId || incomingOrder?.orderId === orderId) {
+          setIncomingOrder(null);
+        }
+        await api.put(`/orders/${orderId}/status`, { status });
+        toast.success(
+          status === 'restaurant_confirmed' ? 'Order Accepted! 🍳' :
+          status === 'ready' ? 'Marked Ready for Pickup! 📦' :
+          status === 'rejected' ? 'Order Rejected' : 'Order Updated',
+          `Order is now ${status.replace('_', ' ')}`
+        );
+        fetchActiveOrders();
+      } catch (error) {
+        popup.error('Update Failed', 'Failed to update order status');
+        fetchActiveOrders(); // Revert
       }
-      await api.put(`/orders/${orderId}/status`, { status });
-      fetchActiveOrders();
-    } catch (error) {
-      Alert.alert('Error', 'Failed to update order status');
-      fetchActiveOrders(); // Revert
+    };
+
+    if (status === 'rejected') {
+      popup.confirm({
+        title: 'Reject Order?',
+        message: 'Are you sure you want to decline this order?',
+        confirmText: 'Reject',
+        cancelText: 'Keep',
+        destructive: true,
+        onConfirm: executeUpdate,
+      });
+      return;
     }
+
+    await executeUpdate();
   };
 
   if (loading) return <View style={styles.center}><ActivityIndicator size="large" color={BrandColors.primary} /></View>;

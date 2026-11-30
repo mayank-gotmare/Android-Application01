@@ -276,4 +276,6 @@ Test infrastructure fixed (2026-08-29):
 | Dependency security audit (`npm audit`) | [x] Verified | 0 vulnerabilities (28 down to 0) with Expo SDK 57 intact |
 | Delivery Partner initial location sync & online broadcast | [x] Verified | `syncCurrentLocation` updates coordinates on mount & online toggle to satisfy proximity matching |
 | Customer location retry resilience | [x] Verified | Unblocked `detectLiveLocation` when coordinates are null so GPS detection retries cleanly |
+| Pop-up Message & Toast Notification System | [x] Verified | Spring-animated dialogs (`PopUpDialog`) and top toasts (`ToastBanner`) across cart, checkout, profile, orders, restaurant menu, delivery console, and admin |
+| Website Pop-up Provider build verification | [x] Verified | Full production TypeScript build (`npm run build`) passed with 0 errors |
 

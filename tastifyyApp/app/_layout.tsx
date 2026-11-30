@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { View, ActivityIndicator, Image, StyleSheet } from 'react-native';
 import { useAuthStore } from '../store/authStore';
 import { BrandColors } from '../constants/theme';
+import { PopUpProvider } from '../components/ui/PopUpMessage';
 
 export default function RootLayout() {
   const { initAuth, initialized, user, loading } = useAuthStore();
@@ -69,6 +70,7 @@ export default function RootLayout() {
         <Stack.Screen name="onboarding" />
       </Stack>
       <StatusBar style="auto" />
+      <PopUpProvider />
     </>
   );
 }

@@ -9,6 +9,7 @@ import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import * as ImagePicker from 'expo-image-picker';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 let cachedGoogleSignin: any = undefined;
 
@@ -72,11 +73,11 @@ export default function LoginScreen() {
 
   const handleSubmit = async () => {
     if (!email.trim() || !password.trim()) {
-      Alert.alert('Missing Fields', 'Please enter your email and password.');
+      toast.warning('Missing Fields', 'Please enter your email and password.');
       return;
     }
     if (mode === 'register' && (!name.trim() || !phone.trim())) {
-      Alert.alert('Missing Fields', 'Please enter your name and phone number.');
+      toast.warning('Missing Fields', 'Please enter your name and phone number.');
       return;
     }
 
@@ -112,14 +113,15 @@ export default function LoginScreen() {
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid server response');
 
+      toast.success(mode === 'register' ? 'Account Created! 🎉' : 'Welcome Back! 👋', 'Signed in successfully');
       await setAuth(res.data.user, token);
       // Root layout's useEffect will handle the navigation
     } catch (err: any) {
       const msg = err.response?.data?.error?.message
         || err.response?.data?.error
         || err.message
-        || 'Authentication failed. Please try again.';
-      Alert.alert('Error', msg);
+        || 'Authentication failed. Please check credentials.';
+      popup.error('Authentication Error', msg);
     } finally {
       setLoading(false);
     }
@@ -146,9 +148,10 @@ export default function LoginScreen() {
   const handleGoogleSignIn = async () => {
     const googleSignin = getGoogleSignin();
     if (!googleSignin) {
-      Alert.alert(
-        'Google Sign-In Unavailable in Expo Go',
-        'Google Sign-In requires a custom native build (EAS Build or "npx expo run:android"). In Expo Go, please sign in with email and password or tap "Browse as Guest".'
+      popup.alert(
+        'Google Sign-In in Expo Go',
+        'Google Sign-In requires a custom native build (EAS Build). In Expo Go, please sign in with email/password or tap "Browse as Guest".',
+        'info'
       );
       return;
     }

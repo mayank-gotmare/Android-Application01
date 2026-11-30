@@ -16,6 +16,7 @@ import { router } from 'expo-router';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 type AdminTab = 'overview' | 'restaurants' | 'delivery' | 'orders';
 
@@ -114,56 +115,60 @@ export default function AdminDashboardScreen() {
   }, [activeTab, restaurantFilter, deliveryFilter]);
 
   const handleRestaurantAction = async (id: string, action: 'approve' | 'reject' | 'suspend') => {
-    Alert.alert(
-      'Confirm Action',
-      `Are you sure you want to ${action} this restaurant?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: action.toUpperCase(),
-          style: action === 'reject' ? 'destructive' : 'default',
-          onPress: async () => {
-            try {
-              const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
-              await api.patch(`/admin/restaurants/${id}/${action}`, payload);
-              Alert.alert('Success', `Restaurant ${action}d successfully`);
-              fetchRestaurants();
-            } catch (err: any) {
-              Alert.alert('Error', err.response?.data?.error?.message || `Failed to ${action}`);
-            }
-          },
-        },
-      ]
-    );
+    popup.confirm({
+      title: `${action.toUpperCase()} Restaurant?`,
+      message: `Are you sure you want to ${action} this restaurant on Tastifyy?`,
+      confirmText: action.toUpperCase(),
+      cancelText: 'Cancel',
+      destructive: action === 'reject' || action === 'suspend',
+      type: action === 'approve' ? 'success' : 'danger',
+      onConfirm: async () => {
+        try {
+          const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
+          await api.patch(`/admin/restaurants/${id}/${action}`, payload);
+          toast.success(`Restaurant ${action}d! 🏪`, 'Platform records updated');
+          fetchRestaurants();
+        } catch (err: any) {
+          popup.error('Action Failed', err.response?.data?.error?.message || `Failed to ${action}`);
+        }
+      },
+    });
   };
 
   const handleDeliveryAction = async (id: string, action: 'approve' | 'reject') => {
-    Alert.alert(
-      'Confirm Action',
-      `Are you sure you want to ${action} this partner?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: action.toUpperCase(),
-          style: action === 'reject' ? 'destructive' : 'default',
-          onPress: async () => {
-            try {
-              const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
-              await api.patch(`/admin/delivery-partners/${id}/${action}`, payload);
-              Alert.alert('Success', `Delivery partner ${action}d successfully`);
-              fetchDeliveryPartners();
-            } catch (err: any) {
-              Alert.alert('Error', err.response?.data?.error?.message || `Failed to ${action}`);
-            }
-          },
-        },
-      ]
-    );
+    popup.confirm({
+      title: `${action.toUpperCase()} Rider?`,
+      message: `Are you sure you want to ${action} this delivery partner?`,
+      confirmText: action.toUpperCase(),
+      cancelText: 'Cancel',
+      destructive: action === 'reject',
+      type: action === 'approve' ? 'success' : 'danger',
+      onConfirm: async () => {
+        try {
+          const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
+          await api.patch(`/admin/delivery-partners/${id}/${action}`, payload);
+          toast.success(`Delivery partner ${action}d! 🛵`, 'Fleet status updated');
+          fetchDeliveryPartners();
+        } catch (err: any) {
+          popup.error('Action Failed', err.response?.data?.error?.message || `Failed to ${action}`);
+        }
+      },
+    });
   };
 
   const handleLogout = async () => {
-    await logout();
-    router.replace('/(auth)/login');
+    popup.confirm({
+      title: 'Admin Logout',
+      message: 'Exit admin console and log out of this session?',
+      confirmText: 'Log Out',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        await logout();
+        toast.info('Logged Out', 'Admin session ended');
+        router.replace('/(auth)/login');
+      },
+    });
   };
 
   return (

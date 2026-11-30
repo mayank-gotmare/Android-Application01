@@ -19,6 +19,7 @@ import api from '../../api/axios';
 import { socketService } from '../../api/socket';
 import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 export default function DeliveryHomeScreen() {
   const { user } = useAuthStore();
@@ -44,9 +45,10 @@ export default function DeliveryHomeScreen() {
         status = req.status;
       }
       if (status !== 'granted') {
-        Alert.alert(
+        popup.alert(
           'Location Permission Required',
-          'Tastifyy needs location access to receive nearby delivery orders and calculate route distance.'
+          'Tastifyy needs location access to receive nearby delivery orders and calculate route distance.',
+          'warning'
         );
         setIsSyncingLocation(false);
         return false;
@@ -56,7 +58,7 @@ export default function DeliveryHomeScreen() {
       try {
         const servicesEnabled = await Location.hasServicesEnabledAsync();
         if (!servicesEnabled) {
-          Alert.alert(
+          toast.warning(
             'Device GPS Disabled',
             'Please turn on GPS/Location in your phone settings to receive delivery orders.'
           );
@@ -77,6 +79,7 @@ export default function DeliveryHomeScreen() {
         longitude,
       });
 
+      toast.success('Live GPS Synced', `${latitude.toFixed(4)}, ${longitude.toFixed(4)} (Sakoli)`);
       return true;
     } catch (err: any) {
       console.warn('GPS sync error, using fallback coordinates:', err);
@@ -270,24 +273,26 @@ export default function DeliveryHomeScreen() {
     try {
       await api.patch('/delivery/status', { is_online: newState });
       if (newState) {
+        toast.success('You are Online 🟢', 'Ready to receive nearby delivery dispatches');
         syncCurrentLocation();
         fetchOrders();
       } else {
+        toast.info('You are Offline ⚪', 'No longer receiving order dispatches');
         setGpsActive(false);
       }
     } catch (err) {
       setIsOnline(!newState); // revert
-      Alert.alert('Error', 'Failed to update online status');
+      toast.error('Status Error', 'Failed to update online status');
     }
   };
 
   const handleAccept = async (orderId: string) => {
     try {
       await api.post(`/delivery/orders/${orderId}/accept`);
-      Alert.alert('Order Accepted', 'Head to the restaurant for food pickup!');
+      toast.success('Order Accepted! 🛵', 'Head to the restaurant for food pickup!');
       fetchOrders();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to accept order.');
+      popup.error('Accept Failed', err.response?.data?.error?.message || 'Failed to accept order.');
       fetchOrders();
     }
   };
@@ -299,15 +304,22 @@ export default function DeliveryHomeScreen() {
         ...(deliveryOtp ? { otp: deliveryOtp } : {}),
       });
       setOtp('');
+      if (status === 'delivered') {
+        popup.success('Delivery Completed! 🎉', 'Order has been delivered and earnings credited to your wallet.');
+      } else if (status === 'picked_up') {
+        toast.success('Food Picked Up! 🍔', 'Navigate to customer delivery location.');
+      } else {
+        toast.info('Status Updated', `Order status is now ${status}`);
+      }
       fetchOrders();
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to update order status');
+      popup.error('Status Update Failed', err.response?.data?.error?.message || 'Failed to update order status');
     }
   };
 
   const handleCall = (phoneNumber?: string) => {
     if (!phoneNumber) {
-      Alert.alert('Unavailable', 'Phone number not available');
+      toast.warning('Phone Unavailable', 'Phone number not provided');
       return;
     }
     Linking.openURL(`tel:${phoneNumber}`);

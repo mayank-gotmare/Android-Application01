@@ -6,6 +6,7 @@ import socketService from '../../../api/socket';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../../../store/authStore';
 import { BrandColors } from '../../../constants/theme';
+import { popup, toast } from '../../../store/popupStore';
 
 export default function OrderDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -62,33 +63,29 @@ export default function OrderDetailsScreen() {
   }, [id, user]);
 
   const handleCancelOrder = () => {
-    Alert.alert(
-      'Cancel Order',
-      'Are you sure you want to cancel this order? Any prepaid amount will be refunded automatically.',
-      [
-        { text: 'Keep Order', style: 'cancel' },
-        {
-          text: 'Yes, Cancel',
-          style: 'destructive',
-          onPress: async () => {
-            setCancelling(true);
-            try {
-              await api.put(`/orders/${id}/status`, {
-                status: 'cancelled',
-                cancellation_reason: 'Cancelled by customer',
-              });
-              setOrder((prev: any) => ({ ...prev, status: 'cancelled' }));
-              Alert.alert('Order Cancelled', 'Your order has been cancelled.');
-              fetchOrder();
-            } catch (err: any) {
-              Alert.alert('Error', err?.response?.data?.error?.message || 'Failed to cancel order');
-            } finally {
-              setCancelling(false);
-            }
-          },
-        },
-      ]
-    );
+    popup.confirm({
+      title: 'Cancel Order?',
+      message: 'Are you sure you want to cancel this order? Any prepaid amount will be refunded automatically to your payment source.',
+      confirmText: 'Yes, Cancel',
+      cancelText: 'Keep Order',
+      destructive: true,
+      onConfirm: async () => {
+        setCancelling(true);
+        try {
+          await api.put(`/orders/${id}/status`, {
+            status: 'cancelled',
+            cancellation_reason: 'Cancelled by customer',
+          });
+          setOrder((prev: any) => ({ ...prev, status: 'cancelled' }));
+          toast.warning('Order Cancelled', 'Your order was cancelled and refund initiated.');
+          fetchOrder();
+        } catch (err: any) {
+          popup.error('Error', err?.response?.data?.error?.message || 'Failed to cancel order');
+        } finally {
+          setCancelling(false);
+        }
+      },
+    });
   };
 
   if (loading) return <View style={styles.center}><ActivityIndicator size="large" color={BrandColors.primary} /></View>;

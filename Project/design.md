@@ -129,6 +129,38 @@ Status: Current (describes implemented design)
 - Background: `#FFF8F5`, `#FFFFFF`
 - Text: `#171717`
 
+### Pop-up Message & Toast Notification System (Mobile & Web)
+- **Design Philosophy:** Replaces static, unbranded OS dialogs (`Alert.alert`) and static labels with animated, on-brand micro-interactions.
+- **Visual Palette:**
+  - `primary` / `brand`: `#FF7900` / `#E86A22` (vibrant warm orange) with `#FFF5E8` badge background
+  - `success`: `#269B24` (food-fresh green) with `#EAF7E8` badge background
+  - `danger` / `error`: `#DC2626` (crimson red) with `#FFF1F2` badge background
+  - `warning`: `#D97706` (warm amber) with `#FEF3C7` badge background
+  - `info`: `#2563EB` (vibrant blue) with `#EFF6FF` badge background
+  - `surface`: `#FFFFFF` with layered elevation shadow and `border: #EFE4D7`
+- **Component Variants:**
+  1. **Branded Modal Pop-up Dialog (`PopUpDialog`):**
+     - Centered modal with semi-transparent backdrop overlay (`rgba(0,0,0,0.55)`).
+     - Spring scale & fade entrance animation.
+     - Large 64px circular badge icon matching variant color with subtle pulse.
+     - Title (bold 18-20px `#171717`), description (14px `#555555`), and formatted action CTAs.
+     - Primary button: full-bleed rounded-xl brand orange (`#FF7900`) or danger (`#DC2626`) button with white text and haptic tap.
+     - Secondary button: outlined/ghost rounded-xl button with `#555555` text for dismiss/cancel.
+  2. **Top-Floating Toast Notification (`ToastBanner`):**
+     - Floats smoothly right below device status bar (`safeAreaInsets.top + 10`).
+     - Spring slide-down animation with light haptic feedback.
+     - Left icon pill, message title + subtitle, right dismiss cross, auto-dismiss timer (3000ms default).
+     - Swipe-up or tap to dismiss.
+- **Required Sections & Integration:**
+  - **Customer Cart & Checkout:** Item added/quantity update toast, coupon applied/invalid toast, clear cart confirm dialog, missing address prompt dialog, order placed celebratory modal.
+  - **Customer Restaurant Menu:** Cart conflict modal ("Clear cart and switch restaurant?"), dish added toast.
+  - **Customer Orders:** Confirm order cancellation modal with refund details, order cancelled toast, review submitted toast.
+  - **Customer Profile:** Profile update toast, photo upload toast, delete address confirm modal, logout confirm modal.
+  - **Delivery Partner Console:** Live GPS synced toast, Online/Offline status toast, invalid delivery OTP alert modal, order delivered celebration modal.
+  - **Restaurant Partner Dashboard:** New order alert modal with haptics, order accepted/rejected toast, dish stock toggle toast.
+  - **Admin Console:** Store approve/suspend toast, driver verification toast.
+  - **Auth & Login:** OTP sent toast, invalid credentials modal, welcome back toast.
+
 ---
 
 ## Design Principles

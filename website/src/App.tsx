@@ -5,6 +5,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 
 import Landing from './pages/Landing';
 import SplashScreen from './components/ui/SplashScreen';
+import { PopUpProvider } from './components/ui/PopUpMessage';
 import CustomerHome from './pages/customer/Home';
 import About from './pages/customer/About';
 import RestaurantDetails from './pages/customer/RestaurantDetails';
@@ -266,6 +267,7 @@ function App() {
             <AppRoutes />
           </Suspense>
           <SplashScreen />
+          <PopUpProvider />
         </div>
       </Router>
     </GoogleOAuthProvider>

@@ -18,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 interface Category {
   id: string;
@@ -98,32 +99,37 @@ export default function RestaurantMenuManager() {
     );
     try {
       await api.patch(`/menu/items/${itemId}/availability`, { is_available: nextStatus });
+      toast.success(
+        nextStatus ? 'Marked Available 🟢' : 'Marked Out of Stock ⚪',
+        'Customer menu updated immediately'
+      );
     } catch (err) {
       // Revert on error
       setItems((prev) =>
         prev.map((i) => (i.id === itemId ? { ...i, is_available: currentStatus } : i))
       );
-      Alert.alert('Error', 'Failed to update item availability');
+      popup.error('Update Failed', 'Failed to update item availability');
     }
   };
 
   // Delete item
   const handleDeleteItem = (itemId: string, name: string) => {
-    Alert.alert('Delete Item', `Are you sure you want to delete "${name}"?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await api.delete(`/menu/items/${itemId}`);
-            setItems((prev) => prev.filter((i) => i.id !== itemId));
-          } catch {
-            Alert.alert('Error', 'Failed to delete item');
-          }
-        },
+    popup.confirm({
+      title: 'Delete Menu Item?',
+      message: `Are you sure you want to permanently delete "${name}"?`,
+      confirmText: 'Delete Dish',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/menu/items/${itemId}`);
+          setItems((prev) => prev.filter((i) => i.id !== itemId));
+          toast.success('Dish Deleted', `"${name}" removed from menu`);
+        } catch {
+          popup.error('Delete Failed', 'Failed to delete item from server');
+        }
       },
-    ]);
+    });
   };
 
   const pickItemImage = async () => {
@@ -170,7 +176,7 @@ export default function RestaurantMenuManager() {
   // Save Item
   const handleSaveItem = async () => {
     if (!itemName.trim() || !itemPrice.trim() || !itemCategory) {
-      Alert.alert('Required Fields', 'Please fill in Name, Price, and Category.');
+      toast.warning('Required Fields', 'Please fill in Name, Price, and Category.');
       return;
     }
 
@@ -206,14 +212,16 @@ export default function RestaurantMenuManager() {
           is_veg: itemIsVeg,
         };
         setItems((prev) => prev.map((i) => (i.id === editingItem.id ? updated : i)));
+        toast.success('Dish Updated! 🍲', `"${itemName}" updated`);
       } else {
         const res = await api.post('/menu/items', formData, { headers });
         const created = res.data?.data;
         if (created) setItems((prev) => [...prev, created]);
+        toast.success('Dish Added! 🎉', `"${itemName}" added to menu`);
       }
       setItemModalOpen(false);
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to save item');
+      popup.error('Save Failed', err.response?.data?.error?.message || 'Failed to save item');
     } finally {
       setSavingItem(false);
     }
@@ -234,7 +242,7 @@ export default function RestaurantMenuManager() {
   // Save Category
   const handleSaveCategory = async () => {
     if (!catNameInput.trim()) {
-      Alert.alert('Required', 'Please enter category name.');
+      toast.warning('Category Name Required', 'Please enter category name');
       return;
     }
 
@@ -246,16 +254,18 @@ export default function RestaurantMenuManager() {
         });
         const updated = res.data?.data || { ...editingCategory, name: catNameInput.trim() };
         setCategories((prev) => prev.map((c) => (c.id === editingCategory.id ? updated : c)));
+        toast.success('Category Updated', `Renamed to "${catNameInput.trim()}"`);
       } else {
         const res = await api.post('/menu/categories', {
           name: catNameInput.trim(),
         });
         const created = res.data?.data;
         if (created) setCategories((prev) => [...prev, created]);
+        toast.success('Category Created! 📑', `"${catNameInput.trim()}" ready`);
       }
       setCategoryModalOpen(false);
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to save category');
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to save category');
     } finally {
       setSavingCat(false);
     }
@@ -263,25 +273,22 @@ export default function RestaurantMenuManager() {
 
   // Delete Category
   const handleDeleteCategory = (catId: string, name: string) => {
-    Alert.alert(
-      'Delete Category',
-      `Delete category "${name}"? Items in this category might be affected.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await api.delete(`/menu/categories/${catId}`);
-              setCategories((prev) => prev.filter((c) => c.id !== catId));
-            } catch {
-              Alert.alert('Error', 'Failed to delete category');
-            }
-          },
-        },
-      ]
-    );
+    popup.confirm({
+      title: 'Delete Category?',
+      message: `Delete category "${name}"? Dishes in this category may need to be recategorized.`,
+      confirmText: 'Delete Category',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/menu/categories/${catId}`);
+          setCategories((prev) => prev.filter((c) => c.id !== catId));
+          toast.success('Category Deleted', `"${name}" removed`);
+        } catch {
+          popup.error('Error', 'Failed to delete category');
+        }
+      },
+    });
   };
 
   const filteredItems = items.filter((item) => {
