@@ -24,8 +24,8 @@ export default function RootLayout() {
     if (!hasNavigatedRef.current) {
       hasNavigatedRef.current = true;
       if (!user) {
-        // Not authenticated — send to customer home to allow guest browsing
-        router.replace('/(customer)/home');
+        // Always start unauthenticated users on Login / Signup flow
+        router.replace('/(auth)/login');
         return;
       }
 

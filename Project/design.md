@@ -114,11 +114,12 @@ Status: Current (describes implemented design)
 - **Dynamic Restaurant Card with Menu Items Preview Carousel:**
   - Header Row: Circular restaurant logo/monogram, Restaurant name, cuisine tags, star rating with reviews count (`★ 4.5 (1.2k+)`), delivery time (`🛵 30-40 min`), "Open" status badge, and chevron.
   - Preview Dish Carousel: Horizontal scroll of real menu items belonging to that restaurant, showing dish photo with rounded corners, dish title, and bold brand orange price (`₹${price}`).
-- **Bottom Navigation Bar (Mobile):** 4 clean tabs matching reference mockup:
+- **Bottom Navigation Bar (Mobile Customer):** 5 aligned items in `(customer)/_layout.tsx`:
   - 1. Home (active brand orange)
-  - 2. Restaurants
-  - 3. Offers
-  - 4. Account
+  - 2. Search
+  - 3. Center Circular AI Stars Button (`46x46` `#FF7900` circle with white `sparkles` icon, no text label, routes to `/(customer)/Assistant`)
+  - 4. Orders
+  - 5. Account
 
 ### Navigation (Mobile)
 - Tab-based navigation (expo-router layout groups)
@@ -202,5 +203,5 @@ Status: Current (describes implemented design)
 | Notification inbox UI | IMPLEMENTED | Website bell dropdown + Mobile Notification Center (`/(customer)/notifications`) & header unread badge |
 | Dark mode | NOT IMPLEMENTED | Not in current design system |
 | Restaurant owner mobile dashboard | IMPLEMENTED | Live orders, menu/category CRUD with modal-scoped warnings, analytics, coupons |
-| AI Assistant UI (mobile) | IMPLEMENTED | Branded `#FF7900` FoodieBot floating pill + structured layout with 6 default suggestion chips, cart add CTA & guest fallback |
+| AI Assistant UI (mobile) | IMPLEMENTED | Center circular `#FF7900` stars icon button (`sparkles`, no text) in customer bottom tab bar; structured FoodieBot layout with 6 default suggestion chips, cart add CTA & guest fallback |
 | Cuisines / Offers pages | PARTIAL | Pages exist, limited backend data |

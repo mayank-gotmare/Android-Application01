@@ -288,4 +288,8 @@ Test infrastructure fixed (2026-08-29):
 | Branded Ask AI button & structured Assistant UI | [x] Verified | Brand orange floating Ask AI pill in `home.tsx`; default suggestions, functional Add to Cart & guest fallback in `Assistant.tsx` |
 | Pincode-based restaurant discovery & sorting | [x] Verified | `GET /customer/restaurants` sorts by `pincode_tier`/`pincode_distance`; self-registered stores with valid 6-digit pincode auto-activate |
 | Add New Item modal validation & inline banner | [x] Verified | Auto-creates category if empty, displays warning banner & `ToastBanner` inside the active modal window (`npx tsc --noEmit` = 0 errors) |
+| Auth-first launch routing (`/(auth)/login`) | [x] Verified | `app/index.tsx` and `app/_layout.tsx` route unauthenticated launches to `/(auth)/login` before role-specific portal redirection |
+| Order cancellation error clarity & Razorpay pre-check | [x] Verified | `cart.tsx` validates `NativeModules.RNRazorpayCheckout`, receives live key ID via `config.ts`/`/orders/checkout-config`, passes integer paise; `order/[id].tsx` surfaces server error messages |
+| Circular AI stars tab bar navigation | [x] Verified | Center `#FF7900` circular `sparkles` tab icon integrated into `(customer)/_layout.tsx` (`npx tsc --noEmit` = 0 errors) |
+| Full backend API live probe (`https://tastifyyps.onrender.com`) | [x] Verified | 19-route HTTPS probe returned 200 OK on `/`, `/health`, `/api/customer/restaurants`, `/api/restaurants`, `/api/seo/sitemap.xml` and 401 on all 14 protected routers; headers show Render deployment still runs legacy `100`/`20` rate-limit build until redeployed |
 

@@ -80,7 +80,12 @@ export default function OrderDetailsScreen() {
           toast.warning('Order Cancelled', 'Your order was cancelled and refund initiated.');
           fetchOrder();
         } catch (err: any) {
-          popup.error('Error', err?.response?.data?.error?.message || 'Failed to cancel order');
+          const msg =
+            err?.response?.data?.error?.message ||
+            (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null) ||
+            err?.response?.data?.message ||
+            'Failed to cancel order';
+          popup.error('Cancel Failed', msg);
         } finally {
           setCancelling(false);
         }

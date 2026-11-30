@@ -20,7 +20,13 @@ router.use(authenticate);
 router.get('/checkout-config', authorizeRole(['customer']), async (_req, res) => {
     try {
         const settings = await getLaunchDaySettings();
-        res.json({ success: true, data: settings });
+        res.json({
+            success: true,
+            data: {
+                ...settings,
+                razorpayKeyId: process.env.RAZORPAY_KEY_ID || null,
+            },
+        });
     }
     catch {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load checkout settings' } });
@@ -405,7 +411,13 @@ router.post('/', authorizeRole(['customer']), async (req, res) => {
         }
         const timeoutMins = parseInt(configMap['ORDER_ACCEPT_TIMEOUT_MINS'] || '5');
         await scheduleOrderTimeout(order.id, timeoutMins * 60 * 1000);
-        res.status(201).json({ success: true, data: order });
+        res.status(201).json({
+            success: true,
+            data: {
+                ...order,
+                razorpay_key_id: razorpay_order_id ? (process.env.RAZORPAY_KEY_ID || null) : null,
+            },
+        });
     }
     catch (error) {
         console.error('Order Creation Error:', error);

@@ -33,11 +33,11 @@ export default function RestaurantOnboarding() {
     }
     setLoading(true);
     try {
-      await api.post('/onboarding/restaurant', { 
-        ...formData, 
+      await api.post('/onboarding/restaurant', {
+        ...formData,
         service_radius_km: parseInt(formData.service_radius_km) || 5,
         avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins) || 30,
-        onboarding_step: step + 1 
+        onboarding_step: step + 1
       });
       setStep(step + 1);
     } catch (err: any) {
@@ -54,14 +54,14 @@ export default function RestaurantOnboarding() {
     }
     setLoading(true);
     try {
-      await api.post('/onboarding/restaurant', { 
-        ...formData, 
+      await api.post('/onboarding/restaurant', {
+        ...formData,
         pincode: formData.pincode.trim(),
         latitude: 21.0827,
         longitude: 79.9839,
         service_radius_km: parseInt(formData.service_radius_km) || 5,
         avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins) || 30,
-        onboarding_step: 'complete' 
+        onboarding_step: 'complete'
       });
       const subRes = await api.post('/onboarding/restaurant/submit');
       if (subRes.data?.data?.status === 'active') {
@@ -89,7 +89,7 @@ export default function RestaurantOnboarding() {
       {step === 1 ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Basic Information</Text>
-          
+
           <Text style={styles.label}>Restaurant Name</Text>
           <TextInput
             style={styles.input}

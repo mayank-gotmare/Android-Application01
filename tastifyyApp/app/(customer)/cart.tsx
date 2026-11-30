@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, TextInput, StatusBar, Image } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, TextInput, StatusBar, Image, NativeModules } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import api from '../../api/axios';
@@ -12,9 +12,14 @@ import { toast, popup } from '../../store/popupStore';
 
 function getRazorpayCheckout() {
   try {
+    // Check native binary registration first to avoid crashes/false opens in Expo Go
+    if (!NativeModules || !NativeModules.RNRazorpayCheckout) {
+      return null;
+    }
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const rz = require('react-native-razorpay');
-    return rz?.default || rz;
+    const mod = rz?.default || rz;
+    return typeof mod?.open === 'function' ? mod : null;
   } catch (e) {
     return null;
   }
@@ -27,12 +32,12 @@ export default function CartScreen() {
   const [launchSettings, setLaunchSettings] = useState<any>(null);
   const [addresses, setAddresses] = useState<any[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
-  
+
   const cartItems = useCartStore(state => state.items);
   const restaurantId = useCartStore(state => state.restaurantId);
   const updateQuantity = useCartStore(state => state.updateQuantity);
   const clearCart = useCartStore(state => state.clearCart);
-  
+
   const itemTotal = useCartStore(state => state.getTotal());
   const deliveryFee = launchSettings?.freeDeliveryEnabled === false ? 20 : 0;
   const platformFee = 5;
@@ -116,7 +121,7 @@ export default function CartScreen() {
         setSelectedAddressId(created.id);
         return created.id;
       }
-    } catch (_) {}
+    } catch (_) { }
     return null;
   };
 
@@ -124,7 +129,7 @@ export default function CartScreen() {
     api.get('/orders/checkout-config')
       .then(res => setLaunchSettings(res.data.data))
       .catch(() => undefined);
-    
+
     if (userId && userRole === 'customer') {
       if (!hasLoadedRef.current) {
         hasLoadedRef.current = true;
@@ -168,6 +173,24 @@ export default function CartScreen() {
       return;
     }
 
+    if (paymentMethod !== 'cod') {
+      const razorpayAvailable = getRazorpayCheckout();
+      if (!razorpayAvailable) {
+        popup.confirm({
+          title: 'Online Payment Requires APK Build',
+          message: 'Native Razorpay checkout is not supported inside Expo Go. Switch to Cash on Delivery to place your order immediately?',
+          confirmText: 'Use Cash on Delivery',
+          cancelText: 'Cancel',
+          type: 'warning',
+          onConfirm: () => {
+            setPaymentMethod('cod');
+            toast.info('Payment Method Updated', 'Selected Cash on Delivery');
+          },
+        });
+        return;
+      }
+    }
+
     setLoading(true);
     let activeAddressId = selectedAddressId;
 
@@ -199,7 +222,7 @@ export default function CartScreen() {
         confirm_address: true,
         coupon_code: appliedCouponCode
       });
-      
+
       if (res.data.success) {
         if (paymentMethod === 'cod') {
           clearCart();
@@ -210,21 +233,27 @@ export default function CartScreen() {
           );
         } else if (res.data.data.razorpay_order_id) {
           const orderData = res.data.data;
+          const razorpayKey = orderData.razorpay_key_id || launchSettings?.razorpayKeyId || RAZORPAY_KEY_ID;
           const options = {
-            description: 'Food Order',
+            description: 'Tastifyy Food Order',
             currency: 'INR',
-            key: RAZORPAY_KEY_ID,
-            amount: Math.round(orderData.total_amount * 100).toString(),
+            key: razorpayKey,
+            amount: Math.round(Number(orderData.total_amount) * 100),
             name: 'Tastifyy',
             order_id: orderData.razorpay_order_id,
+            prefill: {
+              email: user.email || '',
+              contact: user.phone || '',
+              name: user.name || '',
+            },
             theme: { color: BrandColors.primary }
           };
 
           const razorpay = getRazorpayCheckout();
           if (!razorpay) {
             popup.alert(
-              'Online Payment in Expo Go',
-              'Online payment via Razorpay requires a custom native build (EAS Build). Please select Cash on Delivery in Expo Go.',
+              'Online Payment Requires APK Build',
+              'Native Razorpay checkout is not available inside Expo Go. Please select Cash on Delivery.',
               'warning'
             );
             setLoading(false);
@@ -253,9 +282,10 @@ export default function CartScreen() {
               setLoading(false);
             }
           }).catch((error: any) => {
+            const desc = error?.description || error?.reason || error?.message || 'Transaction was not completed';
             popup.error(
               'Payment Failed',
-              `${error.code || 'Cancelled'} | ${error.description || 'Transaction was not completed'}`
+              `${error?.code || 'Cancelled'} | ${desc}`
             );
             setLoading(false);
           });
@@ -442,8 +472,8 @@ export default function CartScreen() {
                   autoCapitalize="characters"
                   placeholderTextColor={BrandColors.textMuted}
                 />
-                <TouchableOpacity 
-                  style={[styles.applyCouponBtn, applyingCoupon && styles.disabledBtn]} 
+                <TouchableOpacity
+                  style={[styles.applyCouponBtn, applyingCoupon && styles.disabledBtn]}
                   onPress={handleApplyCoupon}
                   disabled={applyingCoupon || !couponCode}
                 >
@@ -466,12 +496,12 @@ export default function CartScreen() {
               <Text style={styles.launchOfferText}>Available Payment: Cash on Delivery</Text>
             </View>
           )}
-          
+
           <View style={styles.billRow}>
             <Text style={styles.billLabel}>Item Total</Text>
             <Text style={styles.billValue}>₹{itemTotal.toFixed(2)}</Text>
           </View>
-          
+
           <View style={styles.billRow}>
             <Text style={styles.billLabel}>Delivery Fee</Text>
             <Text style={styles.billValue}>₹{deliveryFee.toFixed(2)}</Text>
@@ -497,8 +527,8 @@ export default function CartScreen() {
 
         <View style={styles.paymentCard}>
           <Text style={styles.billTitle}>Payment Method</Text>
-          {launchSettings?.onlinePaymentEnabled !== false && <TouchableOpacity 
-            style={[styles.codRow, paymentMethod === 'card' && styles.radioSelected]} 
+          {launchSettings?.onlinePaymentEnabled !== false && <TouchableOpacity
+            style={[styles.codRow, paymentMethod === 'card' && styles.radioSelected]}
             onPress={() => setPaymentMethod('card')}
             activeOpacity={0.9}
           >
@@ -514,8 +544,8 @@ export default function CartScreen() {
             </View>
           </TouchableOpacity>}
           <View style={{ height: 16 }} />
-          <TouchableOpacity 
-            style={[styles.codRow, paymentMethod === 'cod' && styles.radioSelected]} 
+          <TouchableOpacity
+            style={[styles.codRow, paymentMethod === 'cod' && styles.radioSelected]}
             onPress={() => setPaymentMethod('cod')}
             activeOpacity={0.9}
           >
@@ -534,8 +564,8 @@ export default function CartScreen() {
       </ScrollView>
 
       <View style={styles.footer}>
-        <TouchableOpacity 
-          style={[styles.checkoutBtn, loading && styles.disabledBtn]} 
+        <TouchableOpacity
+          style={[styles.checkoutBtn, loading && styles.disabledBtn]}
           onPress={handleCheckout}
           disabled={loading}
           activeOpacity={0.8}
@@ -560,7 +590,7 @@ export default function CartScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: BrandColors.background },
   center: { justifyContent: 'center', alignItems: 'center' },
-  
+
   emptyIconWrap: { width: 140, height: 140, borderRadius: 70, backgroundColor: BrandColors.primaryLight, alignItems: 'center', justifyContent: 'center', marginBottom: 32 },
   emptyIconImage: { width: 70, height: 70, opacity: 0.8 },
   emptyTitle: { fontSize: 24, fontWeight: '900', color: BrandColors.text, marginBottom: 8 },
@@ -573,10 +603,10 @@ const styles = StyleSheet.create({
   title: { fontSize: 20, fontWeight: '900', color: BrandColors.text },
 
   scroll: { padding: 16, paddingBottom: 120 },
-  
+
   cardHeaderRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
   billTitle: { fontSize: 18, fontWeight: '900', color: BrandColors.text, marginLeft: 8 },
-  
+
   addressCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, marginBottom: 16, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
   addressBox: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', backgroundColor: BrandColors.background, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: BrandColors.border },
   addressTextWrap: { flex: 1, marginRight: 16 },
@@ -592,12 +622,12 @@ const styles = StyleSheet.create({
   itemInfo: { flex: 1, paddingRight: 16 },
   itemName: { fontSize: 16, fontWeight: '800', color: BrandColors.text, marginBottom: 6 },
   itemPrice: { fontSize: 16, fontWeight: '800', color: BrandColors.text },
-  
+
   qtyControl: { flexDirection: 'row', alignItems: 'center', backgroundColor: BrandColors.surface, borderRadius: 12, borderWidth: 1, borderColor: BrandColors.border },
   qtyBtn: { paddingHorizontal: 14, paddingVertical: 8 },
   qtyBtnText: { color: BrandColors.primary, fontSize: 18, fontWeight: '900' },
   qtyText: { color: BrandColors.text, fontSize: 15, fontWeight: '900', paddingHorizontal: 4 },
-  
+
   addMoreBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 16, paddingTop: 16, borderTopWidth: 1, borderTopColor: BrandColors.border },
   addMoreText: { color: BrandColors.primary, fontWeight: '800', fontSize: 14, marginLeft: 4 },
 

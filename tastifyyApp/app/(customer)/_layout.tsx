@@ -61,6 +61,20 @@ export default function CustomerLayout() {
           }}
         />
         <Tabs.Screen
+          name="Assistant"
+          options={{
+            title: 'AI',
+            tabBarShowLabel: false,
+            tabBarIconStyle: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+            tabBarStyle: { display: 'none' },
+            tabBarIcon: ({ focused }) => (
+              <View style={[styles.aiTabCircle, focused && styles.aiTabCircleActive]}>
+                <Ionicons name="sparkles" size={22} color={BrandColors.surface} />
+              </View>
+            ),
+          }}
+        />
+        <Tabs.Screen
           name="orders"
           options={{
             title: 'Orders',
@@ -116,13 +130,6 @@ export default function CustomerLayout() {
           }}
         />
         <Tabs.Screen
-          name="Assistant"
-          options={{
-            href: null,
-            tabBarStyle: { display: 'none' },
-          }}
-        />
-        <Tabs.Screen
           name="cuisines"
           options={{
             href: null,
@@ -155,4 +162,23 @@ const styles = StyleSheet.create({
   },
   iconWrap: { width: 36, height: 28, alignItems: 'center', justifyContent: 'center' },
   iconWrapActive: {},
+  aiTabCircle: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: BrandColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: BrandColors.surface,
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6,
+  },
+  aiTabCircleActive: {
+    backgroundColor: BrandColors.primaryDark,
+    transform: [{ scale: 1.04 }],
+  },
 });
