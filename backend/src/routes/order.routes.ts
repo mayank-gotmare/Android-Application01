@@ -72,7 +72,7 @@ router.post('/validate-coupon', authorizeRole(['customer']), async (req: Request
     if (coupon.max_uses_per_user && usageCount >= coupon.max_uses_per_user) {
       return res.status(400).json({ success: false, error: { code: 'MAX_USES_REACHED', message: 'You have reached the maximum usage limit for this coupon' } });
     }
-    
+
     if (coupon.max_uses_total) {
       const totalUsage = await prisma.order.count({ where: { coupon_id: coupon.id, status: { notIn: ['cancelled', 'rejected'] } } });
       if (totalUsage >= coupon.max_uses_total) {
@@ -161,12 +161,12 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
       return;
     }
 
-      if (
-        restaurant.status !== 'active' ||
-        restaurant.approval_status !== 'approved' ||
-        restaurant.account_status !== 'active' ||
-        restaurant.visibility_status !== 'visible'
-      ) {
+    if (
+      restaurant.status !== 'active' ||
+      restaurant.approval_status !== 'approved' ||
+      restaurant.account_status !== 'active' ||
+      restaurant.visibility_status !== 'visible'
+    ) {
       res.status(400).json({ success: false, error: { code: 'RESTAURANT_INACTIVE', message: 'This restaurant is not currently available.' } });
       return;
     }
@@ -199,11 +199,11 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
       const R = 6371; // Earth radius in km
       const dLat = (restaurantLatitude - addressLatitude) * Math.PI / 180;
       const dLon = (restaurantLongitude - addressLongitude) * Math.PI / 180;
-      const a = 
-        Math.sin(dLat/2) * Math.sin(dLat/2) +
-        Math.cos(addressLatitude * Math.PI / 180) * Math.cos(restaurantLatitude * Math.PI / 180) * 
-        Math.sin(dLon/2) * Math.sin(dLon/2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(addressLatitude * Math.PI / 180) * Math.cos(restaurantLatitude * Math.PI / 180) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
       distanceKm = R * c;
 
       if (distanceKm > Number(restaurant.service_radius_km || 5)) {
@@ -218,21 +218,21 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         res.status(400).json({ success: false, error: { code: 'ITEM_UNAVAILABLE', message: `Item ${item.name} is unavailable` } });
         return;
       }
-      
+
       if (dbItem.stock_quantity !== null && dbItem.stock_quantity < item.quantity) {
         res.status(400).json({ success: false, error: { code: 'INSUFFICIENT_STOCK', message: `Not enough stock for ${dbItem.name}. Only ${dbItem.stock_quantity} left.` } });
         return;
       }
-      
+
       let customizationsCost = 0;
       let customizationsSnapshot = null;
-      
+
       if (item.customizations && Array.isArray(item.customizations) && item.customizations.length > 0) {
         const optionIds = item.customizations.map((c: any) => typeof c === 'string' ? c : c.option_id);
         const options = await prisma.menuItemCustomizationOption.findMany({
           where: { id: { in: optionIds } }
         });
-        
+
         customizationsCost = options.reduce((sum, opt) => sum + Number(opt.additional_price || 0), 0);
         customizationsSnapshot = options.map(opt => ({
           name: opt.label,
@@ -257,9 +257,9 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
       where: { key: { in: ['PLATFORM_FEE', 'DELIVERY_BASE_FEE', 'DELIVERY_PER_KM_FEE'] } }
     });
     const configMap = configs.reduce((acc: any, c: any) => ({ ...acc, [c.key]: Number(c.value) }), {});
-    
+
     const platform_fee = Math.min(configMap['PLATFORM_FEE'] || 5.0, 5.0);
-    
+
     const launchSettings = await getLaunchDaySettings();
     let calculated_delivery_fee = 20;
     if (distanceKm > 2 && distanceKm <= 5) {
@@ -286,7 +286,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         } else {
           discount_amount = Number(coupon.discount_value);
         }
-        
+
         if (coupon.funded_by === 'platform') {
           platform_discount_share = discount_amount;
         } else if (coupon.funded_by === 'restaurant') {
@@ -371,7 +371,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         const dbItem = await tx.menuItem.findUnique({ where: { id: item.menu_item_id } });
         if (dbItem?.stock_quantity !== null) {
           const updateRes = await tx.menuItem.updateMany({
-            where: { 
+            where: {
               id: item.menu_item_id,
               stock_quantity: { gte: item.quantity }
             },
@@ -379,7 +379,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
               stock_quantity: { decrement: item.quantity }
             }
           });
-          
+
           if (updateRes.count === 0) {
             throw new Error(`Insufficient stock for ${dbItem?.name || 'an item'} during checkout.`);
           }
@@ -472,7 +472,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     });
   } catch (error: any) {
     console.error('Order Creation Error:', error);
-    if (error.code === 'P2002') { 
+    if (error.code === 'P2002') {
       res.status(409).json({ success: false, error: { code: 'DUPLICATE_ORDER', message: 'Order already exists' } });
       return;
     }
@@ -488,9 +488,9 @@ router.post('/verify-payment', authorizeRole(['customer']), async (req: Request,
 
   try {
     let isValid = false;
-    
+
     if (!process.env.RAZORPAY_KEY_SECRET) {
-      res.status(500).json({ success: false, error: { message: "Payment configuration error on server" }});
+      res.status(500).json({ success: false, error: { message: "Payment configuration error on server" } });
       return;
     }
 
@@ -502,22 +502,22 @@ router.post('/verify-payment', authorizeRole(['customer']), async (req: Request,
     isValid = (razorpay_signature === expectedSign);
 
     if (isValid) {
-      const order = await prisma.order.findFirst({ 
+      const order = await prisma.order.findFirst({
         where: { razorpay_order_id, customer_id: user.id },
         include: { restaurant: true, order_items: true, customer: true }
       });
-      
+
       if (!order) {
-        res.status(404).json({ success: false, error: { message: "Order not found" }});
+        res.status(404).json({ success: false, error: { message: "Order not found" } });
         return;
       }
 
       await prisma.order.update({
         where: { id: order.id },
-        data: { 
-          payment_status: 'success', 
-          razorpay_payment_id, 
-          status: 'restaurant_confirmed' 
+        data: {
+          payment_status: 'success',
+          razorpay_payment_id,
+          status: 'restaurant_confirmed'
         }
       });
 
@@ -527,16 +527,16 @@ router.post('/verify-payment', authorizeRole(['customer']), async (req: Request,
         orderId: order.id,
         status: 'restaurant_confirmed'
       };
-      
+
       io.to(`restaurant_${order.restaurant_id}`).emit('order:restaurant_confirmed', payload);
       io.to('admin').emit('order:restaurant_confirmed', payload);
 
       res.json({ success: true, message: "Payment verified successfully" });
     } else {
-      res.status(400).json({ success: false, error: { message: "Invalid signature" }});
+      res.status(400).json({ success: false, error: { message: "Invalid signature" } });
     }
   } catch (error) {
-    res.status(500).json({ success: false, error: { message: 'Internal server error' }});
+    res.status(500).json({ success: false, error: { message: 'Internal server error' } });
   }
 });
 
@@ -583,7 +583,7 @@ router.post('/:id/rate', authorizeRole(['customer']), async (req: Request, res: 
   const user = req.user as any;
   const { id } = req.params;
   const { food_rating, restaurant_rating, delivery_rating, review_text } = req.body;
-  
+
   try {
     const order = await prisma.order.findFirst({
       where: { id: id as string, customer_id: user.id },
@@ -639,7 +639,7 @@ router.get('/restaurant/active', authorizeRole(['restaurant_partner']), async (r
     }
 
     const orders = await prisma.order.findMany({
-      where: { 
+      where: {
         restaurant_id: partner.restaurant_id,
         status: { in: ['pending', 'restaurant_confirmed', 'preparing', 'ready'] as any[] }
       },
@@ -664,11 +664,11 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
     }
 
     const orders = await prisma.order.findMany({
-      where: { 
+      where: {
         restaurant_id: partner.restaurant_id,
         status: 'delivered'
       },
-      include: { 
+      include: {
         customer: { select: { name: true } },
         restaurant: { select: { commission_rate: true } }
       },
@@ -678,16 +678,16 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
     let total_earnings = 0;
     let pending_payout = 0;
     const now = new Date();
-    
+
     const transactions = orders.map(order => {
       // Mock payout logic: paid if older than 7 days
       const daysOld = (now.getTime() - order.created_at.getTime()) / (1000 * 3600 * 24);
       const is_paid_to_restaurant = daysOld > 7;
-      
+
       const commissionRate = Number(order.restaurant?.commission_rate || 0);
       const subtotal = Number(order.item_subtotal || 0);
       const earnings = subtotal * (1 - commissionRate / 100);
-      
+
       total_earnings += earnings;
       if (!is_paid_to_restaurant) {
         pending_payout += earnings;
@@ -703,8 +703,8 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
       };
     });
 
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       data: {
         total_earnings,
         pending_payout,
@@ -724,11 +724,11 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
   const { id } = req.params;
   const { status, cancellation_reason } = req.body;
   const user = req.user as any;
-  
+
   try {
     // BUG-001 Fix: Database-level ownership authorization
     let whereClause: any = { id: id as string };
-    
+
     if (user.role === 'customer') {
       whereClause.customer_id = user.id;
     } else if (user.role === 'restaurant_partner') {
@@ -747,7 +747,7 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       whereClause.delivery_partner_id = partner.id;
     }
 
-    const order = await prisma.order.findFirst({ 
+    const order = await prisma.order.findFirst({
       where: whereClause,
       include: { customer: true, order_items: true }
     });
@@ -804,8 +804,8 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
 
     const updated = await prisma.order.update({
       where: { id: id as string },
-      data: { 
-        status, 
+      data: {
+        status,
         cancellation_reason: cancellation_reason || null,
         cancelled_by: status === 'cancelled' ? (user.role === 'restaurant_partner' ? 'restaurant' : user.role === 'admin' ? 'admin' : 'customer') : null
       }
@@ -872,7 +872,7 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
     if ((status === 'cancelled' || status === 'rejected') && !['cancelled', 'rejected'].includes(order.status)) {
       for (const item of order.order_items) {
         await prisma.menuItem.updateMany({
-          where: { 
+          where: {
             id: item.menu_item_id,
             stock_quantity: { not: null }
           },
@@ -918,7 +918,7 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       status: updated.status,
       cancellation_reason: updated.cancellation_reason
     };
-    
+
     io.to(`customer_${order.customer_id}`).emit(customerEventName, payload);
     io.to(`restaurant_${order.restaurant_id}`).emit(`order:${updated.status}`, payload);
     if (updated.delivery_partner_id) {

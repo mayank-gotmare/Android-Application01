@@ -6,13 +6,14 @@ import {
   ScrollView,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
   Switch,
   TextInput,
   Modal,
   RefreshControl,
   StatusBar,
   Image,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -149,7 +150,7 @@ export default function RestaurantMenuManager() {
         setSelectedPhoto(result.assets[0]);
       }
     } catch {
-      Alert.alert('Error', 'Failed to open image gallery');
+      setItemModalError('Failed to open image gallery. Check media permissions.');
     }
   };
 
@@ -361,33 +362,37 @@ export default function RestaurantMenuManager() {
       </View>
 
       {/* Mode Tabs */}
-      <View style={styles.tabBar}>
-        <TouchableOpacity
-          style={[styles.tabBtn, activeTab === 'items' && styles.tabBtnActive]}
-          onPress={() => setActiveTab('items')}
-        >
-          <Ionicons
-            name="fast-food"
-            size={16}
-            color={activeTab === 'items' ? BrandColors.primary : BrandColors.textMuted}
-          />
-          <Text style={[styles.tabBtnText, activeTab === 'items' && styles.tabBtnTextActive]}>
-            Menu Items ({items.length})
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tabBtn, activeTab === 'categories' && styles.tabBtnActive]}
-          onPress={() => setActiveTab('categories')}
-        >
-          <Ionicons
-            name="list"
-            size={16}
-            color={activeTab === 'categories' ? BrandColors.primary : BrandColors.textMuted}
-          />
-          <Text style={[styles.tabBtnText, activeTab === 'categories' && styles.tabBtnTextActive]}>
-            Categories ({categories.length})
-          </Text>
-        </TouchableOpacity>
+      <View style={styles.tabTrackWrap}>
+        <View style={styles.tabBar}>
+          <TouchableOpacity
+            style={[styles.tabBtn, activeTab === 'items' && styles.tabBtnActive]}
+            onPress={() => setActiveTab('items')}
+            activeOpacity={0.85}
+          >
+            <Ionicons
+              name="fast-food"
+              size={16}
+              color={activeTab === 'items' ? BrandColors.surface : BrandColors.textMuted}
+            />
+            <Text style={[styles.tabBtnText, activeTab === 'items' && styles.tabBtnTextActive]}>
+              Menu Items ({items.length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabBtn, activeTab === 'categories' && styles.tabBtnActive]}
+            onPress={() => setActiveTab('categories')}
+            activeOpacity={0.85}
+          >
+            <Ionicons
+              name="grid"
+              size={16}
+              color={activeTab === 'categories' ? BrandColors.surface : BrandColors.textMuted}
+            />
+            <Text style={[styles.tabBtnText, activeTab === 'categories' && styles.tabBtnTextActive]}>
+              Categories ({categories.length})
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {loading ? (
@@ -401,58 +406,61 @@ export default function RestaurantMenuManager() {
             <Ionicons name="search" size={18} color={BrandColors.textMuted} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Search dishes..."
+              placeholder="Search dishes by name or description..."
               placeholderTextColor={BrandColors.textMuted}
               value={searchQuery}
               onChangeText={setSearchQuery}
             />
             {searchQuery.length > 0 && (
               <TouchableOpacity onPress={() => setSearchQuery('')}>
-                <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
+                <Ionicons name="close-circle" size={18} color={BrandColors.textMuted} />
               </TouchableOpacity>
             )}
           </View>
 
           {/* Category filter pills */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.catPillScroll}
-          >
-            <TouchableOpacity
-              style={[styles.catPill, selectedCategoryId === 'all' && styles.catPillActive]}
-              onPress={() => setSelectedCategoryId('all')}
+          <View style={styles.catFilterWrap}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.catPillScroll}
             >
-              <Text
-                style={[
-                  styles.catPillText,
-                  selectedCategoryId === 'all' && styles.catPillTextActive,
-                ]}
-              >
-                All
-              </Text>
-            </TouchableOpacity>
-            {categories.map((c) => (
               <TouchableOpacity
-                key={c.id}
-                style={[styles.catPill, selectedCategoryId === c.id && styles.catPillActive]}
-                onPress={() => setSelectedCategoryId(c.id)}
+                style={[styles.catPill, selectedCategoryId === 'all' && styles.catPillActive]}
+                onPress={() => setSelectedCategoryId('all')}
               >
                 <Text
                   style={[
                     styles.catPillText,
-                    selectedCategoryId === c.id && styles.catPillTextActive,
+                    selectedCategoryId === 'all' && styles.catPillTextActive,
                   ]}
                 >
-                  {c.name}
+                  All ({items.length})
                 </Text>
               </TouchableOpacity>
-            ))}
-          </ScrollView>
+              {categories.map((c) => (
+                <TouchableOpacity
+                  key={c.id}
+                  style={[styles.catPill, selectedCategoryId === c.id && styles.catPillActive]}
+                  onPress={() => setSelectedCategoryId(c.id)}
+                >
+                  <Text
+                    style={[
+                      styles.catPillText,
+                      selectedCategoryId === c.id && styles.catPillTextActive,
+                    ]}
+                  >
+                    {c.name}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
 
           {/* Items list */}
           <ScrollView
             contentContainerStyle={styles.scroll}
+            showsVerticalScrollIndicator={false}
             refreshControl={
               <RefreshControl
                 refreshing={refreshing}
@@ -463,95 +471,138 @@ export default function RestaurantMenuManager() {
           >
             {filteredItems.length === 0 ? (
               <View style={styles.emptyWrap}>
-                <Ionicons name="restaurant-outline" size={48} color={BrandColors.border} />
+                <View style={styles.emptyIconCircle}>
+                  <Ionicons name="restaurant-outline" size={34} color={BrandColors.primary} />
+                </View>
                 <Text style={styles.emptyTitle}>No menu items found</Text>
-                <Text style={styles.emptySub}>Tap "+ Add Item" to add a new dish to your menu.</Text>
+                <Text style={styles.emptySub}>Tap "+ Add Item" above to add a dish to your menu.</Text>
               </View>
             ) : (
               filteredItems.map((item) => {
                 const catName = categories.find((c) => c.id === item.category_id)?.name;
                 return (
                   <View key={item.id} style={styles.itemCard}>
-                    <View style={styles.itemHeader}>
-                      <View style={styles.itemVegAndName}>
+                    <View style={styles.itemTopRow}>
+                      <View style={styles.itemInfoCol}>
+                        <View style={styles.itemMetaRow}>
+                          <View
+                            style={[
+                              styles.vegBox,
+                              {
+                                borderColor: item.is_veg
+                                  ? BrandColors.secondary
+                                  : BrandColors.danger,
+                              },
+                            ]}
+                          >
+                            <View
+                              style={[
+                                styles.vegDot,
+                                {
+                                  backgroundColor: item.is_veg
+                                    ? BrandColors.secondary
+                                    : BrandColors.danger,
+                                },
+                              ]}
+                            />
+                          </View>
+                          {catName ? (
+                            <View style={styles.catTag}>
+                              <Text style={styles.catTagText} numberOfLines={1}>
+                                {catName}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+
+                        <Text style={styles.itemName} numberOfLines={2}>
+                          {item.name}
+                        </Text>
+
+                        <Text style={styles.itemPrice}>₹{Number(item.price).toFixed(2)}</Text>
+
+                        {item.description ? (
+                          <Text style={styles.itemDesc} numberOfLines={2}>
+                            {item.description}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      {item.image_url ? (
+                        <Image source={{ uri: item.image_url }} style={styles.itemThumbnail} />
+                      ) : (
+                        <View style={styles.itemThumbPlaceholder}>
+                          <Ionicons name="fast-food-outline" size={24} color={BrandColors.primary} />
+                        </View>
+                      )}
+                    </View>
+
+                    <View style={styles.itemFooter}>
+                      <View style={styles.availWrap}>
                         <View
                           style={[
-                            styles.vegBox,
+                            styles.availBadge,
                             {
-                              borderColor: item.is_veg
-                                ? BrandColors.secondary
-                                : BrandColors.danger,
+                              backgroundColor: item.is_available
+                                ? BrandColors.secondaryLight
+                                : BrandColors.dangerLight,
                             },
                           ]}
                         >
                           <View
                             style={[
-                              styles.vegDot,
+                              styles.availDot,
                               {
-                                backgroundColor: item.is_veg
+                                backgroundColor: item.is_available
                                   ? BrandColors.secondary
                                   : BrandColors.danger,
                               },
                             ]}
                           />
+                          <Text
+                            style={[
+                              styles.availText,
+                              {
+                                color: item.is_available
+                                  ? BrandColors.secondaryDark
+                                  : BrandColors.danger,
+                              },
+                            ]}
+                          >
+                            {item.is_available ? 'In Stock' : 'Out of Stock'}
+                          </Text>
                         </View>
-                        <Text style={styles.itemName} numberOfLines={1}>
-                          {item.name}
-                        </Text>
+                        <Switch
+                          value={item.is_available}
+                          onValueChange={() =>
+                            handleToggleAvailability(item.id, item.is_available)
+                          }
+                          trackColor={{
+                            false: BrandColors.border,
+                            true: BrandColors.primaryLight,
+                          }}
+                          thumbColor={
+                            item.is_available ? BrandColors.primary : BrandColors.textMuted
+                          }
+                        />
                       </View>
-                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <Text style={styles.itemPrice}>₹{Number(item.price).toFixed(2)}</Text>
-                        {item.image_url ? (
-                          <Image source={{ uri: item.image_url }} style={styles.itemThumbnail} />
-                        ) : null}
-                      </View>
-                    </View>
-
-                    {item.description ? (
-                      <Text style={styles.itemDesc} numberOfLines={2}>
-                        {item.description}
-                      </Text>
-                    ) : null}
-
-                    <View style={styles.itemFooter}>
-                      {catName && (
-                        <View style={styles.catTag}>
-                          <Text style={styles.catTagText}>{catName}</Text>
-                        </View>
-                      )}
 
                       <View style={styles.itemActions}>
-                        <View style={styles.availWrap}>
-                          <Text style={styles.availText}>
-                            {item.is_available ? 'Available' : 'Out of Stock'}
-                          </Text>
-                          <Switch
-                            value={item.is_available}
-                            onValueChange={() =>
-                              handleToggleAvailability(item.id, item.is_available)
-                            }
-                            trackColor={{
-                              false: BrandColors.border,
-                              true: BrandColors.primaryLight,
-                            }}
-                            thumbColor={
-                              item.is_available ? BrandColors.primary : BrandColors.textMuted
-                            }
-                          />
-                        </View>
-
                         <TouchableOpacity
-                          style={styles.actionIconBtn}
+                          style={styles.editPillBtn}
                           onPress={() => openItemModal(item)}
+                          activeOpacity={0.8}
                         >
-                          <Ionicons name="pencil" size={16} color={BrandColors.primary} />
+                          <Ionicons name="pencil" size={14} color={BrandColors.primaryDark} />
+                          <Text style={styles.editPillText}>Edit</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                          style={styles.actionIconBtn}
+                          style={styles.deleteIconBtn}
                           onPress={() => handleDeleteItem(item.id, item.name)}
+                          activeOpacity={0.8}
                         >
-                          <Ionicons name="trash" size={16} color={BrandColors.danger} />
+                          <Ionicons name="trash-outline" size={16} color={BrandColors.danger} />
                         </TouchableOpacity>
                       </View>
                     </View>
@@ -565,6 +616,7 @@ export default function RestaurantMenuManager() {
         /* Categories List */
         <ScrollView
           contentContainerStyle={styles.scroll}
+          showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -575,7 +627,9 @@ export default function RestaurantMenuManager() {
         >
           {categories.length === 0 ? (
             <View style={styles.emptyWrap}>
-              <Ionicons name="list-outline" size={48} color={BrandColors.border} />
+              <View style={styles.emptyIconCircle}>
+                <Ionicons name="list-outline" size={34} color={BrandColors.primary} />
+              </View>
               <Text style={styles.emptyTitle}>No categories yet</Text>
               <Text style={styles.emptySub}>Add categories like Starters, Main Course, Drinks.</Text>
             </View>
@@ -584,22 +638,26 @@ export default function RestaurantMenuManager() {
               const itemCount = items.filter((i) => i.category_id === c.id).length;
               return (
                 <View key={c.id} style={styles.catCard}>
+                  <View style={styles.catIconBox}>
+                    <Ionicons name="restaurant" size={18} color={BrandColors.primary} />
+                  </View>
                   <View style={styles.catCardInfo}>
                     <Text style={styles.catCardName}>{c.name}</Text>
-                    <Text style={styles.catCardCount}>{itemCount} items</Text>
+                    <Text style={styles.catCardCount}>{itemCount} dishes</Text>
                   </View>
                   <View style={styles.catCardActions}>
                     <TouchableOpacity
-                      style={styles.actionIconBtn}
+                      style={styles.editPillBtn}
                       onPress={() => openCategoryModal(c)}
                     >
-                      <Ionicons name="pencil" size={16} color={BrandColors.primary} />
+                      <Ionicons name="pencil" size={14} color={BrandColors.primaryDark} />
+                      <Text style={styles.editPillText}>Edit</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={styles.actionIconBtn}
+                      style={styles.deleteIconBtn}
                       onPress={() => handleDeleteCategory(c.id, c.name)}
                     >
-                      <Ionicons name="trash" size={16} color={BrandColors.danger} />
+                      <Ionicons name="trash-outline" size={16} color={BrandColors.danger} />
                     </TouchableOpacity>
                   </View>
                 </View>
@@ -616,56 +674,133 @@ export default function RestaurantMenuManager() {
         animationType="slide"
         onRequestClose={() => setItemModalOpen(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
           <View style={styles.modalContainer}>
+            <View style={styles.modalHandle} />
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {editingItem ? 'Edit Item' : 'Add New Item'}
-              </Text>
-              <TouchableOpacity onPress={() => setItemModalOpen(false)}>
-                <Ionicons name="close" size={22} color={BrandColors.textMuted} />
+              <View>
+                <Text style={styles.modalTitle}>
+                  {editingItem ? 'Edit Dish' : 'Add New Dish'}
+                </Text>
+                <Text style={styles.modalSubtitle}>
+                  Set dish photo, pricing, dietary type & category
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.modalCloseBtn}
+                onPress={() => setItemModalOpen(false)}
+              >
+                <Ionicons name="close" size={20} color={BrandColors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={styles.modalBody} keyboardShouldPersistTaps="handled">
-              {itemModalError && (
-                <View style={styles.modalAlertBanner}>
-                  <Ionicons name="warning" size={18} color={BrandColors.warning} />
-                  <Text style={styles.modalAlertText}>{itemModalError}</Text>
+            {itemModalError && (
+              <View style={styles.modalAlertBanner}>
+                <Ionicons name="warning" size={18} color={BrandColors.warning} />
+                <Text style={styles.modalAlertText}>{itemModalError}</Text>
+              </View>
+            )}
+
+            <ScrollView
+              style={styles.modalBody}
+              contentContainerStyle={styles.modalBodyContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              {/* Photo + Veg/Non-Veg Row */}
+              <View style={styles.photoDietRow}>
+                <TouchableOpacity
+                  style={styles.imagePickerSquare}
+                  onPress={pickItemImage}
+                  activeOpacity={0.85}
+                >
+                  {selectedPhoto || existingPhotoUrl ? (
+                    <View style={styles.imagePreviewWrap}>
+                      <Image
+                        source={{ uri: selectedPhoto?.uri || existingPhotoUrl || '' }}
+                        style={styles.previewImage}
+                      />
+                      <View style={styles.imageChangeBadge}>
+                        <Ionicons name="camera" size={12} color={BrandColors.surface} />
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.imagePlaceholder}>
+                      <Ionicons name="camera-outline" size={24} color={BrandColors.primary} />
+                      <Text style={styles.imagePlaceholderText}>Photo</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+
+                <View style={styles.dietCol}>
+                  <Text style={styles.inputLabelFirst}>Dietary Type *</Text>
+                  <View style={styles.dietPillsRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.dietPill,
+                        itemIsVeg && styles.dietPillVegActive,
+                      ]}
+                      onPress={() => setItemIsVeg(true)}
+                      activeOpacity={0.8}
+                    >
+                      <View
+                        style={[
+                          styles.vegBox,
+                          { borderColor: BrandColors.secondary, marginRight: 6 },
+                        ]}
+                      >
+                        <View
+                          style={[styles.vegDot, { backgroundColor: BrandColors.secondary }]}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.dietPillText,
+                          itemIsVeg && { color: BrandColors.secondaryDark },
+                        ]}
+                      >
+                        Pure Veg
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.dietPill,
+                        !itemIsVeg && styles.dietPillNonVegActive,
+                      ]}
+                      onPress={() => setItemIsVeg(false)}
+                      activeOpacity={0.8}
+                    >
+                      <View
+                        style={[
+                          styles.vegBox,
+                          { borderColor: BrandColors.danger, marginRight: 6 },
+                        ]}
+                      >
+                        <View
+                          style={[styles.vegDot, { backgroundColor: BrandColors.danger }]}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.dietPillText,
+                          !itemIsVeg && { color: BrandColors.danger },
+                        ]}
+                      >
+                        Non-Veg
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={styles.photoHintText}>
+                    Tap camera square to attach dish photo (optional)
+                  </Text>
                 </View>
-              )}
+              </View>
 
-              <Text style={styles.inputLabel}>Food Photo (Optional)</Text>
-              <TouchableOpacity
-                style={styles.imagePickerBtn}
-                onPress={pickItemImage}
-                activeOpacity={0.8}
-              >
-                {selectedPhoto ? (
-                  <View style={styles.imagePreviewWrap}>
-                    <Image source={{ uri: selectedPhoto.uri }} style={styles.previewImage} />
-                    <View style={styles.imageChangeOverlay}>
-                      <Ionicons name="camera" size={14} color={BrandColors.surface} />
-                      <Text style={styles.imageChangeText}>Change</Text>
-                    </View>
-                  </View>
-                ) : existingPhotoUrl ? (
-                  <View style={styles.imagePreviewWrap}>
-                    <Image source={{ uri: existingPhotoUrl }} style={styles.previewImage} />
-                    <View style={styles.imageChangeOverlay}>
-                      <Ionicons name="camera" size={14} color={BrandColors.surface} />
-                      <Text style={styles.imageChangeText}>Change</Text>
-                    </View>
-                  </View>
-                ) : (
-                  <View style={styles.imagePlaceholder}>
-                    <Ionicons name="image-outline" size={26} color={BrandColors.primary} />
-                    <Text style={styles.imagePlaceholderText}>+ Pick Dish Photo from Gallery</Text>
-                  </View>
-                )}
-              </TouchableOpacity>
-
-              <Text style={styles.inputLabel}>Item Name *</Text>
+              <Text style={styles.inputLabel}>Dish Name *</Text>
               <TextInput
                 style={styles.modalInput}
                 placeholder="e.g. Butter Paneer Masala"
@@ -677,7 +812,7 @@ export default function RestaurantMenuManager() {
                 }}
               />
 
-              <Text style={styles.inputLabel}>Price (₹) *</Text>
+              <Text style={styles.inputLabel}>Selling Price (₹) *</Text>
               <TextInput
                 style={styles.modalInput}
                 placeholder="e.g. 240"
@@ -692,7 +827,11 @@ export default function RestaurantMenuManager() {
 
               <Text style={styles.inputLabel}>Category *</Text>
               {categories.length > 0 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.modalCatRow}
+                >
                   {categories.map((cat) => (
                     <TouchableOpacity
                       key={cat.id}
@@ -717,7 +856,7 @@ export default function RestaurantMenuManager() {
                   ))}
                 </ScrollView>
               ) : (
-                <View style={{ marginBottom: 12 }}>
+                <View style={{ marginBottom: 4 }}>
                   <TextInput
                     style={styles.modalInput}
                     placeholder="Category name (e.g. Main Course)"
@@ -725,7 +864,11 @@ export default function RestaurantMenuManager() {
                     value={inlineCategoryName}
                     onChangeText={setInlineCategoryName}
                   />
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.modalCatRow}
+                  >
                     {['Main Course', 'Starters', 'Fast Food', 'Beverages'].map((preset) => (
                       <TouchableOpacity
                         key={preset}
@@ -749,30 +892,32 @@ export default function RestaurantMenuManager() {
                 </View>
               )}
 
-              <View style={styles.vegToggleRow}>
-                <Text style={styles.inputLabel}>Is Vegetarian?</Text>
-                <Switch
-                  value={itemIsVeg}
-                  onValueChange={setItemIsVeg}
-                  trackColor={{ false: '#EF4444', true: BrandColors.secondaryLight }}
-                  thumbColor={itemIsVeg ? BrandColors.secondaryDark : '#EF4444'}
-                />
-              </View>
-
-              <Text style={styles.inputLabel}>Description</Text>
+              <Text style={styles.inputLabel}>Description (Optional)</Text>
               <TextInput
-                style={[styles.modalInput, { height: 70 }]}
-                placeholder="Rich creamy gravy with fresh paneer..."
+                style={[styles.modalInput, styles.modalTextArea]}
+                placeholder="Rich creamy gravy with fresh cottage cheese & spices..."
                 placeholderTextColor={BrandColors.textMuted}
                 multiline
+                textAlignVertical="top"
                 value={itemDesc}
                 onChangeText={setItemDesc}
               />
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setItemModalOpen(false)}
+                disabled={savingItem}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
 
               <TouchableOpacity
                 style={[styles.saveBtn, savingItem && styles.saveBtnDisabled]}
                 onPress={handleSaveItem}
                 disabled={savingItem}
+                activeOpacity={0.85}
               >
                 {savingItem ? (
                   <ActivityIndicator color={BrandColors.surface} />
@@ -782,10 +927,10 @@ export default function RestaurantMenuManager() {
                   </Text>
                 )}
               </TouchableOpacity>
-            </ScrollView>
+            </View>
           </View>
           <ToastBanner />
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Category Modal */}
@@ -795,26 +940,36 @@ export default function RestaurantMenuManager() {
         animationType="slide"
         onRequestClose={() => setCategoryModalOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContainer}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.modalContainerCompact}>
+            <View style={styles.modalHandle} />
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {editingCategory ? 'Edit Category' : 'Add Category'}
-              </Text>
-              <TouchableOpacity onPress={() => setCategoryModalOpen(false)}>
-                <Ionicons name="close" size={22} color={BrandColors.textMuted} />
+              <View>
+                <Text style={styles.modalTitle}>
+                  {editingCategory ? 'Edit Category' : 'Add Category'}
+                </Text>
+                <Text style={styles.modalSubtitle}>Organize dishes into clear menu sections</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.modalCloseBtn}
+                onPress={() => setCategoryModalOpen(false)}
+              >
+                <Ionicons name="close" size={20} color={BrandColors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <View style={styles.modalBody}>
-              {catModalError && (
-                <View style={styles.modalAlertBanner}>
-                  <Ionicons name="warning" size={18} color={BrandColors.warning} />
-                  <Text style={styles.modalAlertText}>{catModalError}</Text>
-                </View>
-              )}
+            {catModalError && (
+              <View style={styles.modalAlertBanner}>
+                <Ionicons name="warning" size={18} color={BrandColors.warning} />
+                <Text style={styles.modalAlertText}>{catModalError}</Text>
+              </View>
+            )}
 
-              <Text style={styles.inputLabel}>Category Name *</Text>
+            <View style={styles.catModalBody}>
+              <Text style={styles.inputLabelFirst}>Category Name *</Text>
               <TextInput
                 style={styles.modalInput}
                 placeholder="e.g. Starters, Desserts, Soups"
@@ -825,7 +980,16 @@ export default function RestaurantMenuManager() {
                   if (catModalError) setCatModalError(null);
                 }}
               />
+            </View>
 
+            <View style={styles.modalFooter}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setCategoryModalOpen(false)}
+                disabled={savingCat}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.saveBtn, savingCat && styles.saveBtnDisabled]}
                 onPress={handleSaveCategory}
@@ -842,7 +1006,7 @@ export default function RestaurantMenuManager() {
             </View>
           </View>
           <ToastBanner />
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -869,35 +1033,48 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 10,
     borderRadius: 14,
-    gap: 4,
+    gap: 5,
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 3,
   },
   addMainBtnText: { color: BrandColors.surface, fontSize: 13, fontWeight: '800' },
-  tabBar: {
-    flexDirection: 'row',
+
+  tabTrackWrap: {
     backgroundColor: BrandColors.surface,
     paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: BrandColors.border,
-    gap: 10,
+  },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: BrandColors.backgroundMuted,
+    padding: 4,
+    borderRadius: 14,
+    gap: 6,
   },
   tabBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 8,
-    borderRadius: 12,
+    paddingVertical: 9,
+    borderRadius: 11,
     gap: 6,
-    backgroundColor: BrandColors.backgroundMuted,
   },
   tabBtnActive: {
-    backgroundColor: BrandColors.primaryLight,
+    backgroundColor: BrandColors.primary,
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 2,
   },
   tabBtnText: { fontSize: 13, fontWeight: '700', color: BrandColors.textMuted },
-  tabBtnTextActive: { color: BrandColors.primaryDark, fontWeight: '800' },
+  tabBtnTextActive: { color: BrandColors.surface, fontWeight: '800' },
 
   searchBar: {
     flexDirection: 'row',
@@ -906,19 +1083,20 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     marginHorizontal: 16,
     marginTop: 12,
-    marginBottom: 8,
-    paddingHorizontal: 12,
-    height: 42,
+    marginBottom: 10,
+    paddingHorizontal: 14,
+    height: 44,
     borderWidth: 1,
     borderColor: BrandColors.border,
   },
   searchInput: { flex: 1, fontSize: 14, color: BrandColors.text, marginLeft: 8 },
 
-  catPillScroll: { paddingHorizontal: 16, paddingBottom: 10, gap: 8 },
+  catFilterWrap: { height: 42, justifyContent: 'center', marginBottom: 4 },
+  catPillScroll: { paddingHorizontal: 16, alignItems: 'center', gap: 8 },
   catPill: {
     paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 16,
+    paddingVertical: 7,
+    borderRadius: 20,
     backgroundColor: BrandColors.surface,
     borderWidth: 1,
     borderColor: BrandColors.border,
@@ -928,27 +1106,41 @@ const styles = StyleSheet.create({
     borderColor: BrandColors.primary,
   },
   catPillText: { fontSize: 12, fontWeight: '700', color: BrandColors.textSecondary },
-  catPillTextActive: { color: BrandColors.surface },
+  catPillTextActive: { color: BrandColors.surface, fontWeight: '800' },
 
-  scroll: { padding: 16, paddingBottom: 80 },
+  scroll: { padding: 16, paddingBottom: 88 },
   emptyWrap: { padding: 40, alignItems: 'center' },
-  emptyTitle: { fontSize: 17, fontWeight: '800', color: BrandColors.text, marginTop: 12 },
+  emptyIconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: BrandColors.backgroundMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyTitle: { fontSize: 17, fontWeight: '800', color: BrandColors.text },
   emptySub: { fontSize: 13, color: BrandColors.textMuted, textAlign: 'center', marginTop: 4 },
 
   itemCard: {
     backgroundColor: BrandColors.surface,
     borderRadius: 18,
-    padding: 16,
+    padding: 15,
     marginBottom: 12,
     borderWidth: 1,
     borderColor: BrandColors.border,
     shadowColor: '#000',
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
     elevation: 2,
   },
-  itemHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  itemVegAndName: { flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 10 },
+  itemTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+  },
+  itemInfoCol: { flex: 1, paddingRight: 12 },
+  itemMetaRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6, gap: 8 },
   vegBox: {
     width: 14,
     height: 14,
@@ -956,12 +1148,27 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 8,
   },
   vegDot: { width: 6, height: 6, borderRadius: 3 },
-  itemName: { fontSize: 16, fontWeight: '800', color: BrandColors.text, flex: 1 },
-  itemPrice: { fontSize: 16, fontWeight: '900', color: BrandColors.text },
-  itemDesc: { fontSize: 12, color: BrandColors.textMuted, marginTop: 6, lineHeight: 18 },
+  itemName: { fontSize: 16, fontWeight: '800', color: BrandColors.text, lineHeight: 21 },
+  itemPrice: { fontSize: 15, fontWeight: '900', color: BrandColors.primaryDark, marginTop: 4 },
+  itemDesc: { fontSize: 12, color: BrandColors.textMuted, marginTop: 4, lineHeight: 17 },
+  itemThumbnail: {
+    width: 78,
+    height: 78,
+    borderRadius: 14,
+    backgroundColor: BrandColors.backgroundMuted,
+  },
+  itemThumbPlaceholder: {
+    width: 78,
+    height: 78,
+    borderRadius: 14,
+    backgroundColor: BrandColors.backgroundMuted,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 
   itemFooter: {
     flexDirection: 'row',
@@ -975,18 +1182,38 @@ const styles = StyleSheet.create({
   catTag: {
     backgroundColor: BrandColors.backgroundMuted,
     paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    maxWidth: 150,
   },
-  catTagText: { fontSize: 11, color: BrandColors.textSecondary, fontWeight: '700' },
-  itemActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  availWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  availText: { fontSize: 11, fontWeight: '600', color: BrandColors.textMuted },
-  actionIconBtn: {
+  catTagText: { fontSize: 11, color: BrandColors.primaryDark, fontWeight: '700' },
+  availWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  availBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 10,
+    gap: 5,
+  },
+  availDot: { width: 6, height: 6, borderRadius: 3 },
+  availText: { fontSize: 11, fontWeight: '700' },
+  itemActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  editPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.backgroundMuted,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    gap: 5,
+  },
+  editPillText: { fontSize: 12, fontWeight: '700', color: BrandColors.primaryDark },
+  deleteIconBtn: {
     width: 32,
     height: 32,
-    borderRadius: 16,
-    backgroundColor: BrandColors.backgroundMuted,
+    borderRadius: 10,
+    backgroundColor: BrandColors.dangerLight,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -994,89 +1221,191 @@ const styles = StyleSheet.create({
   catCard: {
     backgroundColor: BrandColors.surface,
     borderRadius: 16,
-    padding: 16,
+    padding: 14,
     marginBottom: 10,
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
     borderWidth: 1,
     borderColor: BrandColors.border,
   },
+  catIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: BrandColors.backgroundMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
   catCardInfo: { flex: 1 },
   catCardName: { fontSize: 16, fontWeight: '800', color: BrandColors.text },
   catCardCount: { fontSize: 12, color: BrandColors.textMuted, marginTop: 2, fontWeight: '600' },
-  catCardActions: { flexDirection: 'row', gap: 8 },
+  catCardActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
 
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(0,0,0,0.52)',
     justifyContent: 'flex-end',
   },
   modalContainer: {
     backgroundColor: BrandColors.surface,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    padding: 20,
-    maxHeight: '85%',
+    paddingTop: 10,
+    paddingHorizontal: 20,
+    paddingBottom: 20,
+    maxHeight: '90%',
+  },
+  modalContainerCompact: {
+    backgroundColor: BrandColors.surface,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingTop: 10,
+    paddingHorizontal: 20,
+    paddingBottom: 24,
+  },
+  modalHandle: {
+    width: 42,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: BrandColors.border,
+    alignSelf: 'center',
+    marginBottom: 12,
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: BrandColors.backgroundMuted,
   },
-  modalTitle: { fontSize: 18, fontWeight: '900', color: BrandColors.text },
-  modalBody: { marginBottom: 16 },
+  modalTitle: { fontSize: 19, fontWeight: '900', color: BrandColors.text },
+  modalSubtitle: { fontSize: 12, color: BrandColors.textMuted, marginTop: 2 },
+  modalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: BrandColors.backgroundMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBody: { marginTop: 12 },
+  modalBodyContent: { paddingBottom: 14 },
+  catModalBody: { paddingVertical: 14 },
+  photoDietRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 8,
+  },
+  dietCol: { flex: 1 },
+  dietPillsRow: { flexDirection: 'row', gap: 8, marginTop: 6 },
+  dietPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+  },
+  dietPillVegActive: {
+    backgroundColor: BrandColors.secondaryLight,
+    borderColor: BrandColors.secondary,
+  },
+  dietPillNonVegActive: {
+    backgroundColor: BrandColors.dangerLight,
+    borderColor: BrandColors.danger,
+  },
+  dietPillText: { fontSize: 12, fontWeight: '700', color: BrandColors.textSecondary },
+  photoHintText: {
+    fontSize: 11,
+    color: BrandColors.textMuted,
+    marginTop: 6,
+    lineHeight: 15,
+  },
+  inputLabelFirst: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BrandColors.text,
+  },
   inputLabel: {
     fontSize: 13,
     fontWeight: '700',
     color: BrandColors.text,
     marginBottom: 6,
-    marginTop: 10,
+    marginTop: 12,
   },
   modalInput: {
-    backgroundColor: BrandColors.backgroundMuted,
+    backgroundColor: BrandColors.background,
     borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 11,
     fontSize: 14,
     color: BrandColors.text,
   },
-  catSelectChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 12,
-    backgroundColor: BrandColors.backgroundMuted,
-    marginRight: 8,
+  modalTextArea: {
+    height: 78,
+    paddingTop: 10,
   },
-  catSelectChipActive: { backgroundColor: BrandColors.primary },
+  modalCatRow: { paddingVertical: 4, gap: 8 },
+  catSelectChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+  },
+  catSelectChipActive: {
+    backgroundColor: BrandColors.primary,
+    borderColor: BrandColors.primary,
+  },
   catSelectChipText: { fontSize: 12, fontWeight: '700', color: BrandColors.textSecondary },
   catSelectChipTextActive: { color: BrandColors.surface },
-  vegToggleRow: {
+  modalFooter: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 8,
+    gap: 10,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: BrandColors.backgroundMuted,
   },
-  saveBtn: {
-    backgroundColor: BrandColors.primary,
-    borderRadius: 16,
+  cancelBtn: {
+    flex: 1,
+    backgroundColor: BrandColors.backgroundMuted,
+    borderRadius: 14,
     paddingVertical: 14,
     alignItems: 'center',
-    marginTop: 20,
-    marginBottom: 10,
+  },
+  cancelBtnText: { fontSize: 14, fontWeight: '700', color: BrandColors.textSecondary },
+  saveBtn: {
+    flex: 1.6,
+    backgroundColor: BrandColors.primary,
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 3,
   },
   saveBtnDisabled: { opacity: 0.7 },
   saveBtnText: { color: BrandColors.surface, fontSize: 15, fontWeight: '800' },
-  imagePickerBtn: {
+  imagePickerSquare: {
+    width: 88,
+    height: 88,
     backgroundColor: BrandColors.backgroundMuted,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1.5,
-    borderColor: BrandColors.border,
+    borderColor: BrandColors.primaryLight,
     borderStyle: 'dashed',
     overflow: 'hidden',
-    marginBottom: 10,
-    height: 120,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1085,10 +1414,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   imagePlaceholderText: {
-    fontSize: 13,
+    fontSize: 11,
     fontWeight: '700',
     color: BrandColors.primary,
-    marginTop: 6,
+    marginTop: 3,
   },
   imagePreviewWrap: {
     width: '100%',
@@ -1100,28 +1429,16 @@ const styles = StyleSheet.create({
     height: '100%',
     resizeMode: 'cover',
   },
-  imageChangeOverlay: {
+  imageChangeBadge: {
     position: 'absolute',
-    bottom: 6,
-    right: 6,
-    backgroundColor: 'rgba(0,0,0,0.65)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    flexDirection: 'row',
+    bottom: 5,
+    right: 5,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     alignItems: 'center',
-    gap: 4,
-  },
-  imageChangeText: {
-    color: BrandColors.surface,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  itemThumbnail: {
-    width: 44,
-    height: 44,
-    borderRadius: 10,
-    marginLeft: 10,
+    justifyContent: 'center',
   },
   modalAlertBanner: {
     flexDirection: 'row',
@@ -1132,7 +1449,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    marginBottom: 14,
+    marginTop: 10,
     gap: 8,
   },
   modalAlertText: {

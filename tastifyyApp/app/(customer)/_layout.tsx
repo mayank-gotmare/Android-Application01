@@ -1,5 +1,5 @@
 import { Tabs } from 'expo-router';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
 import ActiveOrderBar from '../../components/ActiveOrderBar';
@@ -63,15 +63,26 @@ export default function CustomerLayout() {
         <Tabs.Screen
           name="Assistant"
           options={{
-            title: 'AI',
+            title: '',
             tabBarShowLabel: false,
-            tabBarIconStyle: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+            tabBarLabel: () => null,
             tabBarStyle: { display: 'none' },
-            tabBarIcon: ({ focused }) => (
-              <View style={[styles.aiTabCircle, focused && styles.aiTabCircleActive]}>
-                <Ionicons name="sparkles" size={22} color={BrandColors.surface} />
-              </View>
-            ),
+            tabBarButton: ({ onPress, accessibilityState }) => {
+              const focused = Boolean(accessibilityState?.selected);
+              return (
+                <TouchableOpacity
+                  onPress={onPress}
+                  activeOpacity={0.85}
+                  accessibilityRole="tab"
+                  accessibilityLabel="AI Assistant"
+                  style={styles.aiTabSlot}
+                >
+                  <View style={[styles.aiTabCircle, focused && styles.aiTabCircleActive]}>
+                    <Ionicons name="sparkles" size={21} color={BrandColors.surface} />
+                  </View>
+                </TouchableOpacity>
+              );
+            },
           }}
         />
         <Tabs.Screen
@@ -162,10 +173,16 @@ const styles = StyleSheet.create({
   },
   iconWrap: { width: 36, height: 28, alignItems: 'center', justifyContent: 'center' },
   iconWrapActive: {},
+  aiTabSlot: {
+    flex: 1,
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   aiTabCircle: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: BrandColors.primary,
     alignItems: 'center',
     justifyContent: 'center',

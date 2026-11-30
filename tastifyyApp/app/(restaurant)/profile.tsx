@@ -7,15 +7,17 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
   Switch,
   StatusBar,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import { router } from 'expo-router';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 export default function RestaurantProfileScreen() {
   const { logout } = useAuthStore();
@@ -66,15 +68,19 @@ export default function RestaurantProfileScreen() {
     setIsOpen(newVal);
     try {
       await api.patch('/profile/accepting-orders', { is_open: newVal });
+      toast.success(
+        newVal ? 'Store Opened 🟢' : 'Store Closed 🔴',
+        newVal ? 'Your kitchen is now receiving orders' : 'Orders temporarily paused'
+      );
     } catch {
       setIsOpen(!newVal);
-      Alert.alert('Error', 'Failed to update store status');
+      popup.error('Update Failed', 'Failed to update store availability status.');
     }
   };
 
   const handleSaveProfile = async () => {
     if (!name.trim()) {
-      Alert.alert('Required', 'Please enter restaurant name.');
+      popup.alert('Required Field', 'Please enter your Restaurant Name before saving.');
       return;
     }
 
@@ -99,26 +105,27 @@ export default function RestaurantProfileScreen() {
       };
 
       await api.put('/profile', payload);
-      Alert.alert('Success', 'Restaurant profile updated successfully!');
+      toast.success('Profile Saved! ✨', 'Your restaurant profile has been updated.');
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to update profile');
+      popup.error('Save Failed', err.response?.data?.error?.message || 'Failed to update profile');
     } finally {
       setSaving(false);
     }
   };
 
   const handleLogout = async () => {
-    Alert.alert('Sign Out', 'Are you sure you want to log out?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign Out',
-        style: 'destructive',
-        onPress: async () => {
-          await logout();
-          router.replace('/(auth)/login');
-        },
+    popup.confirm({
+      title: 'Sign Out?',
+      message: 'Are you sure you want to sign out of your Restaurant Partner account?',
+      confirmText: 'Sign Out',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        await logout();
+        toast.info('Signed Out', 'You have been signed out safely.');
+        router.replace('/(auth)/login');
       },
-    ]);
+    });
   };
 
   if (loading) {
@@ -130,96 +137,176 @@ export default function RestaurantProfileScreen() {
   }
 
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.title}>Restaurant Profile</Text>
-        <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+        <View>
+          <Text style={styles.title}>Restaurant Profile</Text>
+          <Text style={styles.subtitle}>Store details, service area & partner tools</Text>
+        </View>
+        <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
           <Ionicons name="log-out-outline" size={20} color={BrandColors.danger} />
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Store Open/Closed Card */}
-        <View style={styles.statusCard}>
-          <View style={styles.statusLeft}>
-            <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: isOpen ? BrandColors.secondary : BrandColors.danger },
-              ]}
-            />
-            <View>
-              <Text style={styles.statusTitle}>
-                {isOpen ? 'Store is Open' : 'Store is Closed'}
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Restaurant Hero + Open/Closed Status Card */}
+        <View style={styles.heroCard}>
+          <View style={styles.heroTopRow}>
+            <View style={styles.heroAvatar}>
+              <Ionicons name="storefront" size={26} color={BrandColors.surface} />
+            </View>
+            <View style={styles.heroInfo}>
+              <Text style={styles.heroName} numberOfLines={1}>
+                {name.trim() || 'Partner Kitchen'}
               </Text>
-              <Text style={styles.statusSub}>
-                {isOpen ? 'Accepting customer orders' : 'Not accepting orders right now'}
-              </Text>
+              <View style={styles.heroMetaRow}>
+                {(city.trim() || pincode.trim()) ? (
+                  <View style={styles.heroBadge}>
+                    <Ionicons name="location-outline" size={12} color={BrandColors.primaryDark} />
+                    <Text style={styles.heroBadgeText}>
+                      {[city.trim(), pincode.trim()].filter(Boolean).join(' • ')}
+                    </Text>
+                  </View>
+                ) : null}
+                {isPureVeg && (
+                  <View style={[styles.heroBadge, { backgroundColor: BrandColors.secondaryLight }]}>
+                    <View style={[styles.vegDot, { backgroundColor: BrandColors.secondary }]} />
+                    <Text style={[styles.heroBadgeText, { color: BrandColors.secondaryDark }]}>
+                      Pure Veg
+                    </Text>
+                  </View>
+                )}
+              </View>
             </View>
           </View>
-          <Switch
-            value={isOpen}
-            onValueChange={handleToggleAcceptingOrders}
-            trackColor={{ false: BrandColors.border, true: BrandColors.secondaryLight }}
-            thumbColor={isOpen ? BrandColors.secondaryDark : BrandColors.textMuted}
-          />
+
+          <View
+            style={[
+              styles.statusStrip,
+              {
+                backgroundColor: isOpen ? BrandColors.secondaryLight : BrandColors.dangerLight,
+                borderColor: isOpen ? '#A7F3D0' : '#FECACA',
+              },
+            ]}
+          >
+            <View style={styles.statusLeft}>
+              <View
+                style={[
+                  styles.statusDot,
+                  { backgroundColor: isOpen ? BrandColors.secondary : BrandColors.danger },
+                ]}
+              />
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.statusTitle,
+                    { color: isOpen ? BrandColors.secondaryDark : BrandColors.danger },
+                  ]}
+                >
+                  {isOpen ? 'Store is Live & Open' : 'Store is Currently Closed'}
+                </Text>
+                <Text style={styles.statusSub}>
+                  {isOpen ? 'Customers nearby can place orders' : 'Toggle switch to accept orders'}
+                </Text>
+              </View>
+            </View>
+            <Switch
+              value={isOpen}
+              onValueChange={handleToggleAcceptingOrders}
+              trackColor={{ false: '#FCA5A5', true: '#86EFAC' }}
+              thumbColor={isOpen ? BrandColors.secondaryDark : BrandColors.danger}
+            />
+          </View>
         </View>
 
-        {/* Quick Tools */}
+        {/* Quick Tools 2x2 Grid */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Tools & Insights</Text>
+          <View style={styles.cardHeaderRow}>
+            <View style={styles.sectionIconBadge}>
+              <Ionicons name="apps-outline" size={16} color={BrandColors.primary} />
+            </View>
+            <Text style={styles.cardTitle}>Partner Tools & Insights</Text>
+          </View>
           <View style={styles.toolsGrid}>
             <TouchableOpacity
-              style={styles.toolBtn}
+              style={styles.toolTile}
               onPress={() => router.push('/(restaurant)/analytics')}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
             >
               <View style={[styles.toolIconBox, { backgroundColor: '#EFF6FF' }]}>
                 <Ionicons name="bar-chart" size={20} color="#2563EB" />
               </View>
-              <Text style={styles.toolLabel}>Analytics</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.toolLabel}>Analytics</Text>
+                <Text style={styles.toolSub}>Sales & trends</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.toolBtn}
+              style={styles.toolTile}
               onPress={() => router.push('/(restaurant)/reviews')}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
             >
               <View style={[styles.toolIconBox, { backgroundColor: '#FEF3C7' }]}>
                 <Ionicons name="star" size={20} color="#D97706" />
               </View>
-              <Text style={styles.toolLabel}>Reviews</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.toolLabel}>Reviews</Text>
+                <Text style={styles.toolSub}>Customer ratings</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.toolBtn}
+              style={styles.toolTile}
               onPress={() => router.push('/(restaurant)/coupons')}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
             >
               <View style={[styles.toolIconBox, { backgroundColor: BrandColors.backgroundMuted }]}>
                 <Ionicons name="pricetag" size={20} color={BrandColors.primary} />
               </View>
-              <Text style={styles.toolLabel}>Coupons</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.toolLabel}>Coupons</Text>
+                <Text style={styles.toolSub}>Offers & codes</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={styles.toolBtn}
+              style={styles.toolTile}
               onPress={() => router.push('/(restaurant)/transactions')}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
             >
               <View style={[styles.toolIconBox, { backgroundColor: BrandColors.secondaryLight }]}>
                 <Ionicons name="wallet" size={20} color={BrandColors.secondary} />
               </View>
-              <Text style={styles.toolLabel}>Earnings</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.toolLabel}>Earnings</Text>
+                <Text style={styles.toolSub}>Payout ledger</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
             </TouchableOpacity>
           </View>
         </View>
 
         {/* Basic Information */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Basic Information</Text>
+          <View style={styles.cardHeaderRow}>
+            <View style={styles.sectionIconBadge}>
+              <Ionicons name="information-circle-outline" size={16} color={BrandColors.primary} />
+            </View>
+            <Text style={styles.cardTitle}>Basic Information</Text>
+          </View>
 
           <Text style={styles.label}>Restaurant Name *</Text>
           <TextInput
@@ -230,15 +317,30 @@ export default function RestaurantProfileScreen() {
             placeholderTextColor={BrandColors.textMuted}
           />
 
-          <Text style={styles.label}>Phone Number</Text>
-          <TextInput
-            style={styles.input}
-            value={phone}
-            onChangeText={setPhone}
-            placeholder="+91 98765 43210"
-            placeholderTextColor={BrandColors.textMuted}
-            keyboardType="phone-pad"
-          />
+          <View style={styles.twoCol}>
+            <View style={styles.colHalf}>
+              <Text style={styles.label}>Phone Number</Text>
+              <TextInput
+                style={styles.input}
+                value={phone}
+                onChangeText={setPhone}
+                placeholder="+91 98765 43210"
+                placeholderTextColor={BrandColors.textMuted}
+                keyboardType="phone-pad"
+              />
+            </View>
+            <View style={styles.colHalf}>
+              <Text style={styles.label}>Prep Time (mins)</Text>
+              <TextInput
+                style={styles.input}
+                value={prepTime}
+                onChangeText={setPrepTime}
+                placeholder="25"
+                placeholderTextColor={BrandColors.textMuted}
+                keyboardType="numeric"
+              />
+            </View>
+          </View>
 
           <Text style={styles.label}>Email Address</Text>
           <TextInput
@@ -252,7 +354,10 @@ export default function RestaurantProfileScreen() {
           />
 
           <View style={styles.pureVegRow}>
-            <Text style={styles.label}>Pure Vegetarian Restaurant</Text>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={styles.vegToggleTitle}>Pure Vegetarian Kitchen</Text>
+              <Text style={styles.vegToggleSub}>Shows a green Pure Veg badge on discovery cards</Text>
+            </View>
             <Switch
               value={isPureVeg}
               onValueChange={setIsPureVeg}
@@ -264,9 +369,14 @@ export default function RestaurantProfileScreen() {
 
         {/* Location & Delivery */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Location & Service</Text>
+          <View style={styles.cardHeaderRow}>
+            <View style={styles.sectionIconBadge}>
+              <Ionicons name="location-outline" size={16} color={BrandColors.primary} />
+            </View>
+            <Text style={styles.cardTitle}>Location & Delivery Service</Text>
+          </View>
 
-          <Text style={styles.label}>Address Line</Text>
+          <Text style={styles.label}>Street / Area Address</Text>
           <TextInput
             style={styles.input}
             value={addressLine}
@@ -276,7 +386,7 @@ export default function RestaurantProfileScreen() {
           />
 
           <View style={styles.twoCol}>
-            <View style={{ flex: 1, marginRight: 8 }}>
+            <View style={styles.colHalf}>
               <Text style={styles.label}>City</Text>
               <TextInput
                 style={styles.input}
@@ -286,7 +396,7 @@ export default function RestaurantProfileScreen() {
                 placeholderTextColor={BrandColors.textMuted}
               />
             </View>
-            <View style={{ flex: 1, marginLeft: 8 }}>
+            <View style={styles.colHalf}>
               <Text style={styles.label}>Pincode</Text>
               <TextInput
                 style={styles.input}
@@ -295,9 +405,20 @@ export default function RestaurantProfileScreen() {
                 placeholder="441802"
                 placeholderTextColor={BrandColors.textMuted}
                 keyboardType="numeric"
+                maxLength={6}
               />
             </View>
           </View>
+
+          <Text style={styles.label}>Service Radius (km)</Text>
+          <TextInput
+            style={styles.input}
+            value={serviceRadius}
+            onChangeText={setServiceRadius}
+            placeholder="7"
+            placeholderTextColor={BrandColors.textMuted}
+            keyboardType="numeric"
+          />
 
           <Text style={styles.label}>Cuisine Tags (comma separated)</Text>
           <TextInput
@@ -307,31 +428,6 @@ export default function RestaurantProfileScreen() {
             placeholder="North Indian, Chinese, Fast Food"
             placeholderTextColor={BrandColors.textMuted}
           />
-
-          <View style={styles.twoCol}>
-            <View style={{ flex: 1, marginRight: 8 }}>
-              <Text style={styles.label}>Prep Time (mins)</Text>
-              <TextInput
-                style={styles.input}
-                value={prepTime}
-                onChangeText={setPrepTime}
-                placeholder="25"
-                placeholderTextColor={BrandColors.textMuted}
-                keyboardType="numeric"
-              />
-            </View>
-            <View style={{ flex: 1, marginLeft: 8 }}>
-              <Text style={styles.label}>Service Radius (km)</Text>
-              <TextInput
-                style={styles.input}
-                value={serviceRadius}
-                onChangeText={setServiceRadius}
-                placeholder="7"
-                placeholderTextColor={BrandColors.textMuted}
-                keyboardType="numeric"
-              />
-            </View>
-          </View>
         </View>
 
         {/* Save Button */}
@@ -344,11 +440,14 @@ export default function RestaurantProfileScreen() {
           {saving ? (
             <ActivityIndicator color={BrandColors.surface} />
           ) : (
-            <Text style={styles.saveBtnText}>Save Profile Changes</Text>
+            <>
+              <Ionicons name="checkmark-circle" size={20} color={BrandColors.surface} />
+              <Text style={styles.saveBtnText}>Save Profile Changes</Text>
+            </>
           )}
         </TouchableOpacity>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -359,95 +458,177 @@ const styles = StyleSheet.create({
     backgroundColor: BrandColors.surface,
     paddingHorizontal: 20,
     paddingTop: 56,
-    paddingBottom: 16,
+    paddingBottom: 14,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     borderBottomWidth: 1,
-    borderBottomColor: BrandColors.backgroundMuted,
+    borderBottomColor: BrandColors.border,
   },
   title: { fontSize: 22, fontWeight: '900', color: BrandColors.text },
+  subtitle: { fontSize: 12, color: BrandColors.textMuted, fontWeight: '600', marginTop: 2 },
   logoutBtn: {
-    padding: 8,
+    width: 40,
+    height: 40,
     borderRadius: 12,
     backgroundColor: BrandColors.dangerLight,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  scroll: { padding: 16, paddingBottom: 60 },
-  statusCard: {
+  scroll: { padding: 16, paddingBottom: 92 },
+
+  heroCard: {
     backgroundColor: BrandColors.surface,
     borderRadius: 20,
     padding: 16,
-    marginBottom: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginBottom: 14,
+  },
+  heroAvatar: {
+    width: 54,
+    height: 54,
+    borderRadius: 16,
+    backgroundColor: BrandColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.28,
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  heroInfo: { flex: 1 },
+  heroName: { fontSize: 18, fontWeight: '900', color: BrandColors.text },
+  heroMetaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  heroBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.backgroundMuted,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    gap: 4,
+  },
+  heroBadgeText: { fontSize: 11, fontWeight: '700', color: BrandColors.primaryDark },
+  vegDot: { width: 6, height: 6, borderRadius: 3 },
+
+  statusStrip: {
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderWidth: 1,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: BrandColors.border,
   },
-  statusLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  statusDot: { width: 12, height: 12, borderRadius: 6, marginRight: 12 },
-  statusTitle: { fontSize: 16, fontWeight: '800', color: BrandColors.text },
-  statusSub: { fontSize: 12, color: BrandColors.textMuted, marginTop: 2 },
+  statusLeft: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingRight: 10 },
+  statusDot: { width: 10, height: 10, borderRadius: 5, marginRight: 10 },
+  statusTitle: { fontSize: 14, fontWeight: '800' },
+  statusSub: { fontSize: 11, color: BrandColors.textMuted, marginTop: 1 },
 
   card: {
     backgroundColor: BrandColors.surface,
     borderRadius: 20,
-    padding: 18,
-    marginBottom: 16,
+    padding: 16,
+    marginBottom: 14,
     borderWidth: 1,
     borderColor: BrandColors.border,
   },
-  cardTitle: { fontSize: 17, fontWeight: '800', color: BrandColors.text, marginBottom: 12 },
-  toolsGrid: {
+  cardHeaderRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginTop: 4,
-  },
-  toolBtn: {
-    flex: 1,
     alignItems: 'center',
-    paddingVertical: 8,
+    gap: 8,
+    marginBottom: 8,
   },
-  toolIconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+  sectionIconBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: BrandColors.backgroundMuted,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 6,
   },
-  toolLabel: {
+  cardTitle: { fontSize: 16, fontWeight: '800', color: BrandColors.text },
+  toolsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 6,
+  },
+  toolTile: {
+    width: '48%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 14,
+    padding: 10,
+    gap: 10,
+  },
+  toolIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolLabel: { fontSize: 13, fontWeight: '800', color: BrandColors.text },
+  toolSub: { fontSize: 10, color: BrandColors.textMuted, fontWeight: '600', marginTop: 1 },
+
+  label: {
     fontSize: 12,
     fontWeight: '700',
     color: BrandColors.textSecondary,
+    marginBottom: 6,
+    marginTop: 12,
   },
-  label: { fontSize: 13, fontWeight: '700', color: BrandColors.textSecondary, marginBottom: 6, marginTop: 10 },
   input: {
-    backgroundColor: BrandColors.backgroundMuted,
-    borderRadius: 14,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 12,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 11,
     fontSize: 14,
     color: BrandColors.text,
   },
-  twoCol: { flexDirection: 'row', alignItems: 'center' },
+  twoCol: { flexDirection: 'row', gap: 12 },
+  colHalf: { flex: 1 },
   pureVegRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: BrandColors.backgroundMuted,
+    marginTop: 14,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
   },
+  vegToggleTitle: { fontSize: 13, fontWeight: '800', color: BrandColors.text },
+  vegToggleSub: { fontSize: 11, color: BrandColors.textMuted, marginTop: 2 },
   saveBtn: {
     backgroundColor: BrandColors.primary,
     borderRadius: 16,
-    paddingVertical: 16,
+    paddingVertical: 15,
+    flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 10,
-    marginBottom: 20,
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+    marginBottom: 12,
     shadowColor: BrandColors.primary,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
@@ -455,5 +636,5 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   saveBtnDisabled: { opacity: 0.7 },
-  saveBtnText: { color: BrandColors.surface, fontSize: 16, fontWeight: '800' },
+  saveBtnText: { color: BrandColors.surface, fontSize: 15, fontWeight: '800' },
 });

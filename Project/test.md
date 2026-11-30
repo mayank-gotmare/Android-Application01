@@ -292,4 +292,5 @@ Test infrastructure fixed (2026-08-29):
 | Order cancellation error clarity & Razorpay pre-check | [x] Verified | `cart.tsx` validates `NativeModules.RNRazorpayCheckout`, receives live key ID via `config.ts`/`/orders/checkout-config`, passes integer paise; `order/[id].tsx` surfaces server error messages |
 | Circular AI stars tab bar navigation | [x] Verified | Center `#FF7900` circular `sparkles` tab icon integrated into `(customer)/_layout.tsx` (`npx tsc --noEmit` = 0 errors) |
 | Full backend API live probe (`https://tastifyyps.onrender.com`) | [x] Verified | 19-route HTTPS probe returned 200 OK on `/`, `/health`, `/api/customer/restaurants`, `/api/restaurants`, `/api/seo/sitemap.xml` and 401 on all 14 protected routers; headers show Render deployment still runs legacy `100`/`20` rate-limit build until redeployed |
+| Restaurant Menu Manager, Add Item modal & Profile layout redesign | [x] Verified | Upgraded `(restaurant)/menu.tsx` cards + `KeyboardAvoidingView` Add/Edit modal, `(restaurant)/profile.tsx` hero/2x2 tools/`popup` alerts, and custom `tabBarButton` centered `44x44` AI circle in `(customer)/_layout.tsx` (`npx tsc --noEmit` = 0 errors) |
 

@@ -117,9 +117,12 @@ Status: Current (describes implemented design)
 - **Bottom Navigation Bar (Mobile Customer):** 5 aligned items in `(customer)/_layout.tsx`:
   - 1. Home (active brand orange)
   - 2. Search
-  - 3. Center Circular AI Stars Button (`46x46` `#FF7900` circle with white `sparkles` icon, no text label, routes to `/(customer)/Assistant`)
+  - 3. Center Circular AI Stars Button (custom `tabBarButton` rendering a `44x44` `#FF7900` circle with white `sparkles` icon, centered vertically/horizontally with zero text label, routes to `/(customer)/Assistant`)
   - 4. Orders
   - 5. Account
+- **Mobile Restaurant Partner Portal:**
+  - **Menu Manager (`(restaurant)/menu.tsx`):** Segmented pill switcher (`Menu Items` / `Categories`), uniform horizontal filter pills, structured dish cards (left veg/category meta, title, bold price, description; right `78x78` dish image/placeholder; bottom stock status pill + switch, Edit pill & Delete button), and `KeyboardAvoidingView` bottom-sheet Add/Edit Item modal with sticky inline validation banner, compact photo + `Pure Veg`/`Non-Veg` dietary pills row, bordered inputs, and pinned `Cancel` / `Add to Menu` footer.
+  - **Restaurant Profile (`(restaurant)/profile.tsx`):** Identity hero card with live open/closed toggle strip, 2x2 Partner Tools grid (`Analytics`, `Reviews`, `Coupons`, `Earnings`), uniform 2-column form sections with `popup`/`toast` feedback and `KeyboardAvoidingView`.
 
 ### Navigation (Mobile)
 - Tab-based navigation (expo-router layout groups)
