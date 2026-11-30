@@ -69,7 +69,7 @@ export default function CustomerOrders() {
       });
       socket.off('rider_location_update', handleRiderLocation);
     };
-  }, [user]);
+  }, [user?.id]);
 
   const onRefresh = () => {
     setRefreshing(true);

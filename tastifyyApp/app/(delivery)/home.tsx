@@ -159,7 +159,7 @@ export default function DeliveryHomeScreen() {
         socket.off('delivery:assigned', onDeliveryAssigned);
       };
     }
-  }, [user]);
+  }, [user?.id]);
 
   // Refetch when online toggle changes
   useEffect(() => {

@@ -77,21 +77,58 @@ app.use(helmet({
   crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" }
 }));
 
+// Health check (Root & Deep Check - unthrottled for monitoring)
+app.get('/', (_req, res) => {
+  res.json({ message: 'Tastifyy API is running!', version: '2.0.0' });
+});
+
+app.get('/health', async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.status(200).json({ 
+      status: 'healthy', 
+      database: 'connected', 
+      timestamp: new Date().toISOString() 
+    });
+  } catch (error) {
+    console.error('Health check failed:', error);
+    res.status(503).json({ 
+      status: 'unhealthy', 
+      database: 'disconnected', 
+      timestamp: new Date().toISOString() 
+    });
+  }
+});
+
 // Global Rate Limiting
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per `window` (here, per 15 minutes)
+  max: 1000, // Limit each IP to 1000 requests per 15 minutes (allows rich SPA/mobile browsing)
   standardHeaders: true, 
   legacyHeaders: false,
+  message: {
+    success: false,
+    error: {
+      code: 'RATE_LIMIT_EXCEEDED',
+      message: 'Too many requests from this IP. Please wait a few moments and try again.',
+    },
+  },
 });
 app.use(limiter);
 
 // Auth Specific Rate Limiting (Stricter)
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // Limit each IP to 20 auth requests per window
+  max: 60, // Limit each IP to 60 auth requests per window
   standardHeaders: true, 
   legacyHeaders: false,
+  message: {
+    success: false,
+    error: {
+      code: 'AUTH_RATE_LIMIT_EXCEEDED',
+      message: 'Too many login/auth attempts. Please wait 15 minutes before trying again.',
+    },
+  },
 });
 
 app.use(passport.initialize());
@@ -114,30 +151,6 @@ app.use('/api/profile', profileRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/coupons', couponRoutes);
 app.use('/api/notifications', notificationRoutes);
-
-// Health check (Root)
-app.get('/', (_req, res) => {
-  res.json({ message: 'Tastifyy API is running!', version: '2.0.0' });
-});
-
-// Deep Health Check
-app.get('/health', async (_req, res) => {
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    res.status(200).json({ 
-      status: 'healthy', 
-      database: 'connected', 
-      timestamp: new Date().toISOString() 
-    });
-  } catch (error) {
-    console.error('Health check failed:', error);
-    res.status(503).json({ 
-      status: 'unhealthy', 
-      database: 'disconnected', 
-      timestamp: new Date().toISOString() 
-    });
-  }
-});
 
 if (process.env.NODE_ENV !== 'test') {
   const PORT = process.env.PORT ? parseInt(process.env.PORT) : 5000;

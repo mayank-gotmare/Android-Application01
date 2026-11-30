@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, TextInput, StatusBar, Image } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -80,30 +80,39 @@ export default function CartScreen() {
     toast.info('Coupon Removed', 'Standard pricing restored');
   };
 
+  const hasLoadedRef = useRef(false);
+  const userId = user?.id;
+  const userRole = user?.role;
+
   useEffect(() => {
-    api.get('/orders/checkout-config').then(res => setLaunchSettings(res.data.data)).catch(() => undefined);
+    api.get('/orders/checkout-config')
+      .then(res => setLaunchSettings(res.data.data))
+      .catch(() => undefined);
     
-    if (user && user.role === 'customer') {
-      const fetchAddresses = async () => {
-        try {
-          const res = await api.get('/customer/addresses');
-          const data = res.data.data || [];
-          setAddresses(data);
-          const defaultAddr = data.find((a: any) => a.is_default);
-          if (defaultAddr) {
-            setSelectedAddressId(defaultAddr.id);
-          } else if (data.length > 0) {
-            setSelectedAddressId(data[0].id);
+    if (userId && userRole === 'customer') {
+      if (!hasLoadedRef.current) {
+        hasLoadedRef.current = true;
+        const fetchAddresses = async () => {
+          try {
+            const res = await api.get('/customer/addresses');
+            const data = res.data.data || [];
+            setAddresses(data);
+            const defaultAddr = data.find((a: any) => a.is_default);
+            if (defaultAddr) {
+              setSelectedAddressId(defaultAddr.id);
+            } else if (data.length > 0) {
+              setSelectedAddressId(data[0].id);
+            }
+          } catch (err: any) {
+            if (err?.response?.status !== 401 && err?.response?.status !== 403 && err?.response?.status !== 429) {
+              console.warn('Failed to fetch addresses', err);
+            }
           }
-        } catch (err: any) {
-          if (err?.response?.status !== 401 && err?.response?.status !== 403) {
-            console.warn('Failed to fetch addresses', err);
-          }
-        }
-      };
-      fetchAddresses();
+        };
+        fetchAddresses();
+      }
     }
-  }, [user]);
+  }, [userId, userRole]);
 
   const handleCheckout = async () => {
     if (cartItems.length === 0) return;
@@ -150,7 +159,7 @@ export default function CartScreen() {
           clearCart();
           popup.success(
             'Order Placed! 🎉',
-            'Your delicious order has been placed successfully and is being prepared.',
+            'Your delicious order has been placed successfully with Cash on Delivery and is being prepared.',
             () => router.replace('/(customer)/orders')
           );
         } else if (res.data.data.razorpay_order_id) {
@@ -169,7 +178,7 @@ export default function CartScreen() {
           if (!razorpay) {
             popup.alert(
               'Online Payment in Expo Go',
-              'Online payment via Razorpay requires a native build. Please select Cash on Delivery in Expo Go.',
+              'Online payment via Razorpay requires a custom native build (EAS Build). Please select Cash on Delivery in Expo Go.',
               'warning'
             );
             setLoading(false);
@@ -204,21 +213,42 @@ export default function CartScreen() {
             );
             setLoading(false);
           });
+        } else {
+          // Fallback if payment was online but no razorpay order id returned
+          clearCart();
+          popup.success(
+            'Order Placed! 🎉',
+            'Your order has been recorded successfully.',
+            () => router.replace('/(customer)/orders')
+          );
         }
       }
     } catch (error: any) {
-      if (error.response?.data?.error?.code === 'NO_ADDRESS') {
+      const serverCode = error.response?.data?.error?.code;
+      const serverMsg =
+        error.response?.data?.error?.message ||
+        error.response?.data?.message ||
+        (typeof error.response?.data === 'string' ? error.response.data : undefined) ||
+        (error.response?.status === 429
+          ? 'Server rate limit exceeded. Please wait a few moments and try again.'
+          : 'Something went wrong. Please try again.');
+
+      if (serverCode === 'NO_ADDRESS' || serverCode === 'ADDRESS_NOT_CONFIRMED') {
         popup.confirm({
           title: 'Address Required',
-          message: 'Please set a delivery address in your profile.',
+          message: 'Please set and confirm your delivery address in your profile.',
           confirmText: 'Add Address',
           onConfirm: () => router.push('/(customer)/profile'),
         });
+      } else if (serverCode === 'ONLINE_PAYMENT_DISABLED') {
+        popup.alert('Online Payment Unavailable', serverMsg, 'warning');
+        setPaymentMethod('cod');
+      } else if (serverCode === 'OUT_OF_RANGE') {
+        popup.alert('Out of Delivery Range', serverMsg, 'warning');
+      } else if (serverCode === 'RESTAURANT_CLOSED') {
+        popup.alert('Restaurant Closed', serverMsg, 'warning');
       } else {
-        popup.error(
-          'Order Failed',
-          error.response?.data?.error?.message || 'Something went wrong. Please try again.'
-        );
+        popup.error('Order Failed', serverMsg);
       }
       setLoading(false);
     }

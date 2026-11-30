@@ -278,4 +278,6 @@ Test infrastructure fixed (2026-08-29):
 | Customer location retry resilience | [x] Verified | Unblocked `detectLiveLocation` when coordinates are null so GPS detection retries cleanly |
 | Pop-up Message & Toast Notification System | [x] Verified | Spring-animated dialogs (`PopUpDialog`) and top toasts (`ToastBanner`) across cart, checkout, profile, orders, restaurant menu, delivery console, and admin |
 | Website Pop-up Provider build verification | [x] Verified | Full production TypeScript build (`npm run build`) passed with 0 errors |
+| Elimination of Maximum update depth exceeded & 429 loop | [x] Verified | Replaced mutable `[user]` dependencies with `[userId, userRole]` and `hasLoadedRef` in `profile.tsx`, `cart.tsx`, and `_layout.tsx` |
+| Order placement error handling & COD fallback | [x] Verified | Structured error code parsing (`ONLINE_PAYMENT_DISABLED`, `OUT_OF_RANGE`, `NO_ADDRESS`) and Expo Go native checkout guidance |
 

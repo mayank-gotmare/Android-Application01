@@ -47,6 +47,18 @@ api.interceptors.response.use(
       return api(config);
     }
 
+    if (error.response?.status === 429) {
+      if (!error.response.data || typeof error.response.data === 'string') {
+        error.response.data = {
+          success: false,
+          error: {
+            code: 'RATE_LIMIT_EXCEEDED',
+            message: 'Server rate limit exceeded. Please wait a moment before trying again.',
+          },
+        };
+      }
+    }
+
     if (error.response?.status === 401) {
       // Clear invalid/expired token and disconnect rejected socket session
       AsyncStorage.removeItem('token').catch(() => {});

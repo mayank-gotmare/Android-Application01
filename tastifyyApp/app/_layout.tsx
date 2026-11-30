@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Stack, router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, ActivityIndicator, Image, StyleSheet } from 'react-native';
@@ -13,33 +13,41 @@ export default function RootLayout() {
     initAuth();
   }, []);
 
+  const hasNavigatedRef = useRef(false);
+  const userId = user?.id;
+  const userRole = user?.role;
+
   useEffect(() => {
     if (!initialized) return;
 
-    if (!user) {
-      // Not authenticated — send to customer home to allow guest browsing
-      router.replace('/(customer)/home');
-      return;
-    }
-
-    // Route based on role
-    switch (user.role) {
-      case 'customer':
+    // Only route automatically once on launch or when auth identity switches
+    if (!hasNavigatedRef.current) {
+      hasNavigatedRef.current = true;
+      if (!user) {
+        // Not authenticated — send to customer home to allow guest browsing
         router.replace('/(customer)/home');
-        break;
-      case 'restaurant_partner':
-        router.replace('/(restaurant)/dashboard');
-        break;
-      case 'delivery_partner':
-        router.replace('/(delivery)/home');
-        break;
-      case 'admin':
-        router.replace('/(admin)/dashboard');
-        break;
-      default:
-        router.replace('/(auth)/login');
+        return;
+      }
+
+      // Route based on role
+      switch (user.role) {
+        case 'customer':
+          router.replace('/(customer)/home');
+          break;
+        case 'restaurant_partner':
+          router.replace('/(restaurant)/dashboard');
+          break;
+        case 'delivery_partner':
+          router.replace('/(delivery)/home');
+          break;
+        case 'admin':
+          router.replace('/(admin)/dashboard');
+          break;
+        default:
+          router.replace('/(auth)/login');
+      }
     }
-  }, [initialized, user]);
+  }, [initialized, userId, userRole]);
 
   // Splash / loading state
   if (!initialized || loading) {

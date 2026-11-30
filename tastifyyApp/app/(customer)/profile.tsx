@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, Alert, ActivityIndicator, StatusBar, ImageBackground, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuthStore } from '../../store/authStore';
@@ -23,15 +23,22 @@ export default function ProfileScreen() {
   const [isEditProfileVisible, setIsEditProfileVisible] = useState(false);
   const [editForm, setEditForm] = useState({ name: '', phone: '', email: '', dob: '' });
   const [savingProfile, setSavingProfile] = useState(false);
+  const hasLoadedRef = useRef(false);
+
+  const userId = user?.id;
+  const userRole = user?.role;
 
   useEffect(() => {
-    if (user && user.role === 'customer') {
-      fetchAddresses();
-      fetchProfileData();
+    if (userId && userRole === 'customer') {
+      if (!hasLoadedRef.current) {
+        hasLoadedRef.current = true;
+        fetchAddresses();
+        fetchProfileData();
+      }
     } else {
       setLoading(false);
     }
-  }, [user]);
+  }, [userId, userRole]);
 
   const fetchProfileData = async () => {
     if (!user || user.role !== 'customer') return;
@@ -39,16 +46,23 @@ export default function ProfileScreen() {
       const res = await api.get('/customer/profile');
       if (res.data?.data) {
         const d = res.data.data;
-        updateUser({
-          name: d.name || user.name,
-          email: d.email || user.email,
-          phone: d.phone || user.phone,
-          profile_photo_url: d.profile_photo_url || user.profile_photo_url,
-        });
+        if (
+          (d.name && d.name !== user.name) ||
+          (d.email && d.email !== user.email) ||
+          (d.phone && d.phone !== user.phone) ||
+          (d.profile_photo_url && d.profile_photo_url !== user.profile_photo_url)
+        ) {
+          updateUser({
+            name: d.name || user.name,
+            email: d.email || user.email,
+            phone: d.phone || user.phone,
+            profile_photo_url: d.profile_photo_url || user.profile_photo_url,
+          });
+        }
         setEditForm({
-          name: d.name || '',
-          phone: d.phone || '',
-          email: d.email || '',
+          name: d.name || user.name || '',
+          phone: d.phone || user.phone || '',
+          email: d.email || user.email || '',
           dob: d.dob ? new Date(d.dob).toISOString().split('T')[0] : '',
         });
       }
