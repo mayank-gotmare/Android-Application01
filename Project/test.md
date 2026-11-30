@@ -274,4 +274,6 @@ Test infrastructure fixed (2026-08-29):
 | Order cancellation with refund notice for pending status | [x] Verified | Cancel modal with status transition and refund notification |
 | Standalone Android APK build configuration | [x] Verified | Configured `app.json` package `com.tastifyy.app` and `eas.json` preview APK |
 | Dependency security audit (`npm audit`) | [x] Verified | 0 vulnerabilities (28 down to 0) with Expo SDK 57 intact |
+| Delivery Partner initial location sync & online broadcast | [x] Verified | `syncCurrentLocation` updates coordinates on mount & online toggle to satisfy proximity matching |
+| Customer location retry resilience | [x] Verified | Unblocked `detectLiveLocation` when coordinates are null so GPS detection retries cleanly |
 

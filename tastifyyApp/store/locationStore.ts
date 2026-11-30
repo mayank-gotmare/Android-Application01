@@ -185,8 +185,7 @@ export const useLocationStore = create<LocationState>()(
         const current = get();
 
         if (current.isLocating) return false;
-        if (!force && (current.coords || current.fullAddress || current.selectedZone)) return true;
-        if (!force && current.locationRequestAttempted) return false;
+        if (!force && (current.coords && (current.fullAddress || current.selectedZone))) return true;
 
         set({ isLocating: true, locationRequestAttempted: true, locationError: null });
 
