@@ -9,6 +9,7 @@ import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import * as ImagePicker from 'expo-image-picker';
 import { BrandColors } from '../../constants/theme';
+import { GOOGLE_CLIENT_ID } from '../../constants/config';
 import { popup, toast } from '../../store/popupStore';
 
 let cachedGoogleSignin: any = undefined;
@@ -46,7 +47,7 @@ function getGoogleSignin(): any {
     const gSignin = googleModule?.GoogleSignin;
     if (gSignin) {
       gSignin.configure({
-        webClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID,
+        webClientId: GOOGLE_CLIENT_ID,
       });
       cachedGoogleSignin = gSignin;
       return cachedGoogleSignin;

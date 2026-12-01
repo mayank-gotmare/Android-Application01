@@ -11,6 +11,11 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://tastifyy-test-backend.onrender.com/api",
+        "EXPO_PUBLIC_SOCKET_URL": "https://tastifyy-test-backend.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_CLIENT_ID": "1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com"
       }
     },
     "production": {}
