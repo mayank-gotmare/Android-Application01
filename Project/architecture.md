@@ -1,8 +1,8 @@
 # Architecture — Tastifyy
 
 ```
-Last Updated: 2026-11-23
-Source of Truth: Current codebase
+Last Updated: 2026-12-01
+Source of Truth: Current codebase + live production probes
 Status: Current
 ```
 
@@ -88,7 +88,7 @@ tastifyy/
 - `app.set('trust proxy', 1)` — Required for Render (single proxy hop)
 - CORS configured from `CORS_ORIGIN` env var, always includes `tastifyy.in` and `www.tastifyy.in`
 - Helmet with `crossOriginOpenerPolicy: same-origin-allow-popups` (for Google OAuth popup)
-- Rate limiting: 100 req/15min global, 20 req/15min on `/api/auth`
+- Rate limiting: 1000 req/15min global, 60 req/15min on `/api/auth` (`/` and `/health` unthrottled)
 - Socket.io initialized on same HTTP server
 
 ### Authentication Flow
@@ -181,10 +181,10 @@ req.user = dbUser
 ## Mobile Architecture (tastifyyApp)
 
 ### Tech Stack
-- Expo SDK 54, React Native
+- Expo SDK 57, React Native 0.86, React 19
 - expo-router (file-based routing)
-- Zustand (`authStore`, `cartStore`)
-- Axios with Bearer token interceptor
+- Zustand (`authStore`, `cartStore`, `locationStore`, `activeOrderStore`, `notificationStore`, `popupStore`)
+- Axios with Bearer token & retry interceptor (`uploadMultipartWithXhr` via `XMLHttpRequest` for React Native file uploads)
 
 ### Route Structure
 ```
@@ -208,8 +208,8 @@ req.user = dbUser
 onboarding/*
 ```
 
-### Guest Browsing
-Unauthenticated users are sent to `/(customer)/home` (not to login), allowing browsing without auth. Auth is required at checkout.
+### Auth-First Routing
+Unauthenticated launches redirect to `/(auth)/login` (with Customer, Restaurant, and Delivery registration modes, Google OAuth, and optional Guest Browse access). Authenticated users redirect directly by role (`customer`, `restaurant_partner`, `delivery_partner`, `admin`).
 
 ---
 
@@ -254,26 +254,34 @@ update_location           — Delivery partner sends GPS coordinates
 
 | Service | Purpose | Status |
 |---|---|---|
-| Supabase Auth | User identity, email/password auth | Active (Supabase creates user, app issues own JWT) |
-| Supabase PostgreSQL | Primary database via Prisma | Active |
-| Supabase Storage | File storage (profile photos, restaurant assets, documents) | Active |
-| Google OAuth | Google sign-in (ID token verified server-side via google-auth-library) | Active |
-| Razorpay | Payment gateway, Route (splits), RazorpayX (payouts) | Active (Live keys) |
+| GitHub | Monorepo source (`mayank-gotmare/Android-Application01.git`, `main` branch) | Active |
+| Vercel | Website hosting (`tastifyy.in` / `www.tastifyy.in`) from `website/` | Active (HTTP 200) |
+| Render (Active API) | Backend Express + Socket.io hosting (`https://tastifyyps.onrender.com`) from `backend/` | Active (HTTP 200 `/health`; needs latest `main` redeploy) |
+| Render (Legacy) | Old backend service (`https://tastifyy-ivyy.onrender.com`) | Suspended (`HTTP 503`, `suspend-by-user`) |
+| Supabase PostgreSQL | Primary database via Prisma 7 (`wattwydmteijzerdvlvn.supabase.co`) | Active (connected from Render) |
+| Supabase Auth | User identity, email/password auth (custom HS256 JWTs + RS256 JWKS) | Active |
+| Supabase Storage | File storage bucket `restaurant-assets` (avatars, dish photos, onboarding docs) | Active |
+| Expo EAS | Standalone Android APK / AAB builds (`eas.json`, `com.tastifyy.app`) | Configured |
+| Google OAuth | Google sign-in (`google-auth-library` server verification) | Active |
+| Razorpay | Payment gateway, Route (splits), RazorpayX (payouts), webhook `/api/payment/webhook` | Active (Live keys) |
 | BlackSMS | OTP and delivery OTP via SMS | Active |
-| Firebase FCM | Push notifications | PARTIAL — sends if FIREBASE_SERVICE_ACCOUNT_KEY set, otherwise logs to console |
-| Render | Backend hosting | Active (Node.js) |
-| Vercel | Website hosting | Active |
-| Expo EAS | Mobile builds | Active |
+| Meta WhatsApp Cloud API | Order alert notifications (`whatsapp.service.ts`) | Configured (optional credentials) |
+| Firebase FCM | Push notifications | PARTIAL — sends if `FIREBASE_SERVICE_ACCOUNT_KEY` set, otherwise logs mock |
 
 ---
 
 ## Deployment Architecture
 
-```
-tastifyy.in / www.tastifyy.in  → Vercel (website/)
-tastifyyps.onrender.com        → Render (backend/dist/index.js)
-Supabase                       → PostgreSQL + Auth + Storage
-```
+### Production Topology Map
+
+| Directory / Layer | Host / Platform | Live URL / Target | Build / Start Mechanism | Status |
+|---|---|---|---|---|
+| `backend/` | Render Web Service | `https://tastifyyps.onrender.com` | `npm run build` (`tsc`) → `npm start` (`node dist/index.js`); `backend/Dockerfile` (`node:20-alpine`, port `5000`) also provided | Live; serving pre-update commit (`ratelimit-limit: 20` on auth) — redeploy from `main` required |
+| `website/` | Vercel | `https://www.tastifyy.in` (`tastifyy.in` redirects 308 → `www`) | Vite SPA (`npm run build` → `tsc -b && vite build`); `vercel.json` sets COOP header & proxies `/sitemap.xml` → Render `/api/seo/sitemap.xml` | Live (HTTP 200 on app & `/sitemap.xml`); `.env.example` still references suspended `tastifyy-ivyy.onrender.com` |
+| `tastifyyApp/` | Expo Go (Dev) & Expo EAS (APK/Production) | Android `com.tastifyy.app` / iOS `com.tastifyy.app` | `tastifyyApp/eas.json`: `preview` (`buildType: "apk"`), `production`, `development`; targets `https://tastifyyps.onrender.com` via `constants/config.ts` & `.env` | Configured; native Google Sign-In & Razorpay require EAS APK/AAB build |
+| Database / Storage / Auth | Supabase | `https://wattwydmteijzerdvlvn.supabase.co` | Prisma 7 schema (`backend/prisma/schema.prisma`), `restaurant-assets` Storage bucket, Auth | Live & connected |
+
+> **Deployment Implementation Plan:** See artifact `deployment-implementation-plan.md` for step-by-step rollout phases, environment checklists, and post-deploy verification.
 
 ### Environment Variables (Backend)
 ```
@@ -299,15 +307,9 @@ REDIS_URL                 — Redis connection (planned, not yet implemented)
 
 ---
 
-## Background Job Architecture (Planned)
+## Background Job Architecture
 
-> **Status: PLANNED — Not yet implemented in codebase**
-
-Queues to be implemented with BullMQ + Redis:
-- `notificationQueue` — SMS OTPs, FCM Push Notifications
-- `assignmentQueue` — Geographic delivery partner matching
-
-Currently these run synchronously on the Express thread or fire-and-forget (`.catch()`).
+> **Current Implementation:** `backend/src/utils/redis.ts` and `backend/src/utils/memoryQueue.ts` provide in-memory `MemoryRedis` and `MemoryQueue` substitutes (`smsQueue`, `notificationQueue`, `assignmentQueue`, `orderTimeoutQueue`, `whatsappQueue`) executed in-process on Express (`backend/src/jobs/workers.ts`) to avoid external Redis free-tier limits. Migrating `REDIS_URL` to a managed Redis instance is planned for persistence across Render restarts.
 
 ---
 

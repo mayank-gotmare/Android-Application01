@@ -1,8 +1,8 @@
 ﻿# Phases — Tastifyy Development Roadmap
 
 ```
-Last Updated: 2026-11-23
-Source of Truth: Current codebase + implementation audit
+Last Updated: 2026-12-01
+Source of Truth: Current codebase + live deployment audit
 Status: Current
 ```
 
@@ -157,16 +157,18 @@ Known Issues:
 
 ---
 
-## Phase H — Infrastructure Enhancements
+## Phase H — Infrastructure & Deployment Rollout
 **Status: IN PROGRESS**
 
 | Feature | Status |
 |---|---|
-| Render deployment | COMPLETE |
-| trust proxy: 1 configuration | COMPLETE |
-| CORS configuration | COMPLETE |
-| Rate limiting | COMPLETE |
-| Redis + BullMQ background jobs | PLANNED — queues for SMS, FCM, assignment |
+| Vercel website deployment (`tastifyy.in` / `www.tastifyy.in`) | COMPLETE (live HTTP 200 + `/sitemap.xml` rewrite) |
+| Render active backend (`tastifyyps.onrender.com`) | IN PROGRESS (healthy HTTP 200; needs redeploy from `main` to serve latest commits) |
+| Legacy Render cleanup (`tastifyy-ivyy.onrender.com`) | PENDING (`website/.env.example` cleanup) |
+| `trust proxy: 1` & Helmet COOP configuration | COMPLETE |
+| CORS & rate limiting (`1000` global / `60` auth) | COMPLETE in code (awaiting Render redeploy) |
+| Expo EAS APK build config (`com.tastifyy.app`, `eas.json`) | COMPLETE (ready for preview/production build) |
+| Managed Redis + BullMQ durability | PLANNED (currently `MemoryRedis` / `MemoryQueue` in-process) |
 
 ---
 
