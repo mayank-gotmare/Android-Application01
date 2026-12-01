@@ -361,7 +361,9 @@ export const logout = async (req, res) => {
 };
 // POST /auth/google
 export const googleLogin = async (req, res) => {
-    const { credential } = req.body;
+    const { credential, role } = req.body;
+    const rawRole = String(role || '').trim();
+    const requestedRole = rawRole === 'restaurant_partner' || rawRole === 'delivery_partner' ? rawRole : 'customer';
     if (!credential) {
         res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Google credential is required' } });
         return;
@@ -446,7 +448,7 @@ export const googleLogin = async (req, res) => {
                         email,
                         name: name || 'Tastifyy User',
                         phone: formattedPhone,
-                        role: 'customer',
+                        role: requestedRole,
                         profile_photo_url: picture || null
                     }
                 });

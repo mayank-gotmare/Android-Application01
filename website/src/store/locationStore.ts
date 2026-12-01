@@ -190,8 +190,10 @@ export const useLocationStore = create<LocationState>()(
       setZone: (zone: LocationZone) =>
         set({
           selectedZone: zone,
+          city: 'Sakoli',
+          coords: SAKOLI_COORDS,
           shortName: zone.name,
-          fullAddress: zone.fullAddress || zone.name,
+          fullAddress: zone.fullAddress || `${zone.name}, Sakoli 441802`,
           locationError: null,
         }),
       setCoords: (coords: Coordinates | null) => set({ coords }),

@@ -63,81 +63,141 @@ interface LocationState {
   setZone: (zone: LocationZone) => void;
   setCoords: (coords: Coordinates | null) => void;
   setDetectedAddress: (addr: DetectedAddress) => void;
+  setManualPincode: (pincode: string) => Promise<boolean>;
   detectLiveLocation: (force?: boolean) => Promise<boolean>;
 }
 
+let hasRefreshedSessionGps = false;
+let hasManualOverrideInSession = false;
+
+function extractSixDigitPin(...candidates: Array<string | null | undefined>): string {
+  for (const val of candidates) {
+    const match = String(val || '').match(/\b(\d{6})\b/);
+    if (match?.[1]) return match[1];
+  }
+  return '';
+}
+
+async function getReliablePositionAsync(): Promise<Location.LocationObject> {
+  try {
+    const servicesEnabled = await Location.hasServicesEnabledAsync();
+    if (!servicesEnabled) {
+      throw new Error('Location services (GPS) are turned off. Please enable GPS or enter your pincode.');
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('turned off')) throw err;
+  }
+
+  try {
+    const fresh = await Promise.race<Location.LocationObject>([
+      Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('GPS fix timed out')), 10000)
+      ),
+    ]);
+    return fresh;
+  } catch (freshErr: any) {
+    try {
+      const lastKnown = await Location.getLastKnownPositionAsync({
+        maxAge: 300000,
+      });
+      if (lastKnown?.coords) return lastKnown;
+    } catch (_) {}
+    throw freshErr;
+  }
+}
+
 async function fetchLiveAddress(latitude: number, longitude: number): Promise<DetectedAddress> {
-  // 1. Try Nominatim reverse geocode
+  let detectedCity = '';
+  let state = '';
+  let pincode = '';
+  let localityPart = '';
+  let displayName = '';
+
+  // 1. Native Android/iOS Geocoder first (reliable postalCode offline & on mobile networks)
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}`,
-      {
-        headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
-        signal: controller.signal,
+    const nativeResults = await Location.reverseGeocodeAsync({ latitude, longitude });
+    const first = nativeResults?.[0];
+    if (first) {
+      detectedCity = first.city || first.subregion || first.district || '';
+      state = first.region || '';
+      pincode = extractSixDigitPin(first.postalCode);
+      localityPart = first.district || first.street || first.name || '';
+      const parts = [first.name, first.street, first.district, detectedCity, state, pincode]
+        .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+      if (parts.length > 0) {
+        displayName = parts.join(', ');
       }
-    );
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
-      const data = await res.json();
-      const addr = data.address || {};
-      const detectedCity =
-        addr.city || addr.town || addr.village || addr.county || addr.state_district || 'Nagpur';
-      const localityPart = addr.suburb || addr.neighbourhood || addr.road || '';
-      const short =
-        localityPart && localityPart !== detectedCity
-          ? `${localityPart}, ${detectedCity}`
-          : detectedCity;
-
-      return {
-        displayName:
-          data.display_name || `${short}, ${addr.state || ''} ${addr.postcode || ''}`.trim(),
-        shortName: short,
-        city: detectedCity,
-        state: addr.state || '',
-        pincode: addr.postcode || '',
-        latitude,
-        longitude,
-      };
     }
   } catch (e) {
-    console.warn('Nominatim reverse geocode error:', e);
+    console.warn('Native reverseGeocodeAsync error:', e);
   }
 
-  // 2. Fallback: BigDataCloud free client reverse geocoding
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(
-      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timeoutId);
+  // 2. Enrich / fallback via Nominatim when any detail or pincode is still missing
+  if (!pincode || !detectedCity || !displayName) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5500);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}`,
+        {
+          headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(timeoutId);
 
-    if (res.ok) {
-      const data = await res.json();
-      const detectedCity = data.city || data.locality || 'Nagpur';
-      const state = data.principalSubdivision || '';
-      return {
-        displayName: `${detectedCity}, ${state}`.trim(),
-        shortName: detectedCity,
-        city: detectedCity,
-        state,
-        pincode: data.postcode || '',
-        latitude,
-        longitude,
-      };
+      if (res.ok) {
+        const data = await res.json();
+        const addr = data.address || {};
+        detectedCity = detectedCity || addr.city || addr.town || addr.village || addr.county || addr.state_district || '';
+        state = state || addr.state || '';
+        pincode = pincode || extractSixDigitPin(addr.postcode, data.display_name);
+        localityPart = localityPart || addr.suburb || addr.neighbourhood || addr.road || '';
+        displayName = displayName || data.display_name || '';
+      }
+    } catch (e) {
+      console.warn('Nominatim reverse geocode error:', e);
     }
-  } catch (e) {
-    console.warn('BigDataCloud reverse geocode error:', e);
   }
+
+  // 3. Secondary fallback: BigDataCloud
+  if (!pincode || !detectedCity) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(
+        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data = await res.json();
+        detectedCity = detectedCity || data.city || data.locality || '';
+        state = state || data.principalSubdivision || '';
+        pincode = pincode || extractSixDigitPin(data.postcode);
+      }
+    } catch (e) {
+      console.warn('BigDataCloud reverse geocode error:', e);
+    }
+  }
+
+  const finalCity = detectedCity || 'Sakoli';
+  const short =
+    localityPart && localityPart.toLowerCase() !== finalCity.toLowerCase()
+      ? `${localityPart}, ${finalCity}`
+      : finalCity;
+  const fallbackDisplay = [short, state, pincode].filter(Boolean).join(', ') || 'Current Location';
 
   return {
-    displayName: 'Current Location',
-    shortName: 'Current Location',
-    city: 'Sakoli',
+    displayName: displayName || fallbackDisplay,
+    shortName: short,
+    city: finalCity,
+    state: state || 'Maharashtra',
+    pincode,
     latitude,
     longitude,
   };
@@ -158,13 +218,19 @@ export const useLocationStore = create<LocationState>()(
       locationError: null,
 
       setCity: (city: City) => set({ city }),
-      setZone: (zone: LocationZone) =>
+      setZone: (zone: LocationZone) => {
+        hasManualOverrideInSession = true;
         set({
           selectedZone: zone,
+          city: 'Sakoli',
+          stateName: 'Maharashtra',
+          pincode: '441802',
+          coords: SAKOLI_COORDS,
           shortName: zone.name,
-          fullAddress: zone.fullAddress || zone.name,
+          fullAddress: zone.fullAddress || `${zone.name}, Sakoli, Maharashtra 441802`,
           locationError: null,
-        }),
+        });
+      },
       setCoords: (coords: Coordinates | null) => set({ coords }),
 
       setDetectedAddress: (addr: DetectedAddress) => {
@@ -175,7 +241,7 @@ export const useLocationStore = create<LocationState>()(
           deliveryTime: '20-30 mins',
           baseFee: 30,
         };
-        const extractedPin = addr.pincode || addr.displayName.match(/\b\d{6}\b/)?.[0] || null;
+        const extractedPin = extractSixDigitPin(addr.pincode, addr.displayName) || null;
         set({
           selectedZone: zone,
           fullAddress: addr.displayName,
@@ -188,12 +254,121 @@ export const useLocationStore = create<LocationState>()(
         });
       },
 
+      setManualPincode: async (rawPin: string) => {
+        const pin = rawPin.replace(/\D/g, '').slice(0, 6);
+        if (!/^\d{6}$/.test(pin)) {
+          set({ locationError: 'Please enter a valid 6-digit pincode.' });
+          return false;
+        }
+
+        hasManualOverrideInSession = true;
+        set({ isLocating: true, locationError: null });
+
+        if (pin === '441802') {
+          const zone: LocationZone = {
+            id: 'manual_pincode',
+            name: 'Sakoli',
+            fullAddress: 'Sakoli, Maharashtra 441802',
+            deliveryTime: '20-30 mins',
+            baseFee: 30,
+          };
+          set({
+            selectedZone: zone,
+            city: 'Sakoli',
+            stateName: 'Maharashtra',
+            pincode: '441802',
+            shortName: 'Sakoli',
+            fullAddress: 'Sakoli, Maharashtra 441802',
+            coords: SAKOLI_COORDS,
+            isLocating: false,
+            locationError: null,
+          });
+          return true;
+        }
+
+        let resolvedCity = get().city || 'India';
+        let resolvedState = get().stateName || '';
+        let resolvedCoords = get().coords;
+        let resolvedArea = '';
+
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const postalRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
+            signal: controller.signal,
+          });
+          clearTimeout(timeoutId);
+          if (postalRes.ok) {
+            const payload = await postalRes.json();
+            const postOffice = payload?.[0]?.PostOffice?.[0];
+            if (postOffice) {
+              resolvedArea = postOffice.Name || '';
+              resolvedCity = postOffice.Block && postOffice.Block !== 'NA'
+                ? postOffice.Block
+                : (postOffice.District || resolvedCity);
+              resolvedState = postOffice.State || resolvedState;
+            }
+          }
+        } catch (_) {}
+
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const geoRes = await fetch(
+            `https://nominatim.openstreetmap.org/search?postalcode=${pin}&countrycodes=in&format=jsonv2&limit=1`,
+            {
+              headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
+              signal: controller.signal,
+            }
+          );
+          clearTimeout(timeoutId);
+          if (geoRes.ok) {
+            const items = await geoRes.json();
+            const first = items?.[0];
+            if (first?.lat && first?.lon) {
+              resolvedCoords = { latitude: Number(first.lat), longitude: Number(first.lon) };
+            }
+          }
+        } catch (_) {}
+
+        const shortLabel = resolvedArea && resolvedArea !== resolvedCity
+          ? `${resolvedArea}, ${resolvedCity}`
+          : resolvedCity;
+        const display = [shortLabel, resolvedState, pin].filter(Boolean).join(', ');
+        const manualZone: LocationZone = {
+          id: 'manual_pincode',
+          name: shortLabel,
+          fullAddress: display,
+          deliveryTime: '20-30 mins',
+          baseFee: 30,
+        };
+
+        set({
+          selectedZone: manualZone,
+          city: resolvedCity,
+          stateName: resolvedState,
+          pincode: pin,
+          shortName: shortLabel,
+          fullAddress: display,
+          coords: resolvedCoords,
+          isLocating: false,
+          locationError: null,
+        });
+        return true;
+      },
+
       detectLiveLocation: async (force = false) => {
         const current = get();
 
         if (current.isLocating) return false;
-        if (!force && (current.coords && (current.fullAddress || current.selectedZone))) return true;
+        if (!force && hasManualOverrideInSession) return true;
+        if (!force && hasRefreshedSessionGps && current.coords && current.pincode && (current.fullAddress || current.selectedZone)) {
+          return true;
+        }
 
+        if (force) {
+          hasManualOverrideInSession = false;
+        }
         set({ isLocating: true, locationRequestAttempted: true, locationError: null });
 
         try {
@@ -201,18 +376,17 @@ export const useLocationStore = create<LocationState>()(
           if (status !== 'granted') {
             set({
               isLocating: false,
-              locationError: 'Permission to access location was denied.',
+              locationError: 'Location permission was denied. Enable it in Settings or enter your pincode.',
             });
             return false;
           }
 
-          const position = await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.Balanced,
-          });
+          const position = await getReliablePositionAsync();
           const { latitude, longitude } = position.coords;
 
           const detected = await fetchLiveAddress(latitude, longitude);
-          const extractedPin = detected.pincode || detected.displayName.match(/\b\d{6}\b/)?.[0] || null;
+          const extractedPin = extractSixDigitPin(detected.pincode, detected.displayName) || null;
+          hasRefreshedSessionGps = true;
 
           const gpsZone: LocationZone = {
             id: 'gps',

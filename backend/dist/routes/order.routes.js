@@ -25,6 +25,7 @@ router.get('/checkout-config', authorizeRole(['customer']), async (_req, res) =>
             data: {
                 ...settings,
                 razorpayKeyId: process.env.RAZORPAY_KEY_ID || null,
+                razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
             },
         });
     }
@@ -309,7 +310,14 @@ router.post('/', authorizeRole(['customer']), async (req, res) => {
                 }
             }
             if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
-                throw new Error('Razorpay keys are not configured. Cannot process online payment.');
+                res.status(503).json({
+                    success: false,
+                    error: {
+                        code: 'RAZORPAY_NOT_CONFIGURED',
+                        message: 'Online payment is not configured on the server. Please switch to Cash on Delivery.',
+                    },
+                });
+                return;
             }
             const rzpOrder = await razorpay.orders.create({
                 amount: Math.round(total_amount * 100),

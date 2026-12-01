@@ -81,9 +81,20 @@ export default function DeliveryHomeScreen() {
         }
       } catch (_) {}
 
-      const pos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
+      let pos: Location.LocationObject | null = null;
+      try {
+        pos = await Promise.race<Location.LocationObject>([
+          Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Rider GPS timed out')), 10000)
+          ),
+        ]);
+      } catch (gpsErr) {
+        pos = await Location.getLastKnownPositionAsync({ maxAge: 300000 });
+        if (!pos) throw gpsErr;
+      }
 
       const { latitude, longitude } = pos.coords;
       setRiderCoords({ lat: latitude, lng: longitude });

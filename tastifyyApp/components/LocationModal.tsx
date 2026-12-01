@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -8,12 +8,12 @@ import {
   ScrollView,
   TextInput,
   ActivityIndicator,
-  Alert,
   TouchableWithoutFeedback,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocationStore, DELIVERY_ZONES } from '../store/locationStore';
 import { BrandColors } from '../constants/theme';
+import { popup, toast } from '../store/popupStore';
 
 interface LocationModalProps {
   isOpen: boolean;
@@ -24,11 +24,20 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
   const {
     selectedZone,
     fullAddress,
+    pincode,
     setZone,
+    setManualPincode,
     isLocating,
     detectLiveLocation,
   } = useLocationStore();
   const [searchQuery, setSearchQuery] = useState('');
+  const [pincodeInput, setPincodeInput] = useState(pincode || '');
+
+  useEffect(() => {
+    if (isOpen) {
+      setPincodeInput(pincode || '');
+    }
+  }, [isOpen, pincode]);
 
   if (!isOpen) return null;
 
@@ -36,6 +45,20 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
     const zone = DELIVERY_ZONES.find((z) => z.id === zoneId);
     if (zone) {
       setZone(zone);
+      toast.success('Location Updated 📍', `${zone.name} • 441802`);
+      onClose();
+    }
+  };
+
+  const handleApplyPincode = async () => {
+    const cleanPin = pincodeInput.replace(/\D/g, '').slice(0, 6);
+    if (cleanPin.length !== 6) {
+      toast.warning('Invalid Pincode', 'Please enter a valid 6-digit Indian pincode.');
+      return;
+    }
+    const ok = await setManualPincode(cleanPin);
+    if (ok) {
+      toast.success('Pincode Updated 📍', `Showing restaurants near ${cleanPin}`);
       onClose();
     }
   };
@@ -47,11 +70,16 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
   const handleGPSLocation = async () => {
     const success = await detectLiveLocation(true);
     if (success) {
+      const updated = useLocationStore.getState();
+      toast.success(
+        'Live GPS Updated 📍',
+        updated.pincode ? `${updated.shortName || updated.city} • ${updated.pincode}` : (updated.fullAddress || updated.city)
+      );
       onClose();
     } else {
       const err = useLocationStore.getState().locationError;
       if (err) {
-        Alert.alert('Location Error', err);
+        popup.error('Location Error', err);
       }
     }
   };
@@ -97,14 +125,38 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
                     </Text>
                     <Text style={styles.gpsSubtitle} numberOfLines={1}>
                       {fullAddress
-                        ? `Currently: ${fullAddress}`
+                        ? `Currently: ${fullAddress}${pincode && !fullAddress.includes(pincode) ? ` (${pincode})` : ''}`
                         : selectedZone?.name
-                        ? `Currently: ${selectedZone.name}`
+                        ? `Currently: ${selectedZone.name}${pincode ? ` • ${pincode}` : ''}`
                         : 'Auto-detect locality via device GPS'}
                     </Text>
                   </View>
                   <Ionicons name="chevron-forward" size={18} color={BrandColors.primary} />
                 </TouchableOpacity>
+
+                {/* Manual 6-Digit Pincode Entry */}
+                <View style={styles.pincodeRow}>
+                  <View style={styles.pincodeInputWrap}>
+                    <Ionicons name="pin-outline" size={18} color={BrandColors.textMuted} />
+                    <TextInput
+                      style={styles.pincodeInput}
+                      placeholder="Enter 6-digit pincode (e.g. 441802)"
+                      placeholderTextColor={BrandColors.textMuted}
+                      value={pincodeInput}
+                      onChangeText={(t) => setPincodeInput(t.replace(/\D/g, '').slice(0, 6))}
+                      keyboardType="number-pad"
+                      maxLength={6}
+                      onSubmitEditing={handleApplyPincode}
+                    />
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.pincodeApplyBtn, isLocating && { opacity: 0.6 }]}
+                    onPress={handleApplyPincode}
+                    disabled={isLocating}
+                  >
+                    <Text style={styles.pincodeApplyText}>Apply</Text>
+                  </TouchableOpacity>
+                </View>
 
                 {/* Search Bar */}
                 <View style={styles.searchWrap}>
@@ -268,6 +320,43 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: BrandColors.text,
     marginLeft: 8,
+  },
+  pincodeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+  },
+  pincodeInputWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.backgroundMuted,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    height: 44,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+  },
+  pincodeInput: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: BrandColors.text,
+    marginLeft: 8,
+  },
+  pincodeApplyBtn: {
+    backgroundColor: BrandColors.primary,
+    height: 44,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pincodeApplyText: {
+    color: BrandColors.surface,
+    fontSize: 13,
+    fontWeight: '800',
   },
   sectionTitle: {
     fontSize: 13,

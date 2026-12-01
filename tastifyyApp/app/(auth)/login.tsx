@@ -4,6 +4,7 @@ import {
   ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Alert, Image,
   TurboModuleRegistry, NativeModules
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
@@ -59,8 +60,15 @@ function getGoogleSignin(): any {
   return null;
 }
 
-type AuthMode = 'login' | 'register';
+type AuthMode = 'login' | 'register' | 'google_phone';
 type RegisterRole = 'customer' | 'restaurant_partner' | 'delivery_partner';
+
+interface GooglePendingProfile {
+  credential: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+}
 
 export default function LoginScreen() {
   const [mode, setMode] = useState<AuthMode>('login');
@@ -71,6 +79,8 @@ export default function LoginScreen() {
   const [phone, setPhone] = useState('');
   const [dob, setDob] = useState('');
   const [profilePhoto, setProfilePhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
+  const [googlePending, setGooglePending] = useState<GooglePendingProfile | null>(null);
+  const [googlePhone, setGooglePhone] = useState('');
   const [loading, setLoading] = useState(false);
   const { setAuth } = useAuthStore();
 
@@ -172,10 +182,11 @@ export default function LoginScreen() {
     }
 
     setLoading(true);
+    let idToken = '';
     try {
       await googleSignin.hasPlayServices();
       const response = await googleSignin.signIn();
-      const idToken = response.data?.idToken;
+      idToken = response.data?.idToken || '';
 
       if (!idToken) throw new Error('Google Sign-In failed to return an ID token');
 
@@ -187,12 +198,62 @@ export default function LoginScreen() {
       await setAuth(res.data.user, token);
       redirectForRole(res.data.user.role, false);
     } catch (err: any) {
+      const errorCode = err.response?.data?.error?.code;
+      if (errorCode === 'GOOGLE_USER_NOT_REGISTERED' && idToken) {
+        const payload = err.response?.data?.data || {};
+        setGooglePending({
+          credential: idToken,
+          email: payload.email || undefined,
+          name: payload.name || undefined,
+          picture: payload.picture || undefined,
+        });
+        setGooglePhone('');
+        setMode('google_phone');
+        toast.info('One Last Step', 'Enter your mobile number to finish creating your account.');
+        return;
+      }
+
       console.error(err);
       const msg = err.response?.data?.error?.message
         || err.response?.data?.error
         || err.message
         || 'Google Authentication failed. Please try again.';
       popup.error('Google Sign-In Error', msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGooglePhoneSubmit = async () => {
+    if (!googlePending) return;
+    const digits = googlePhone.replace(/\D/g, '').slice(-10);
+    if (digits.length !== 10) {
+      toast.warning('Invalid Mobile Number', 'Please enter a valid 10-digit mobile number.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await api.post('/auth/google', {
+        credential: googlePending.credential,
+        phone: `+91${digits}`,
+        role: registerRole,
+      });
+
+      const token = res.data.session?.access_token;
+      if (!token || !res.data.user) throw new Error('Invalid server response');
+
+      toast.success('Account Created! 🎉', 'Signed in with Google');
+      setGooglePending(null);
+      setGooglePhone('');
+      await setAuth(res.data.user, token);
+      redirectForRole(res.data.user.role, true);
+    } catch (err: any) {
+      const msg = err.response?.data?.error?.message
+        || err.response?.data?.error
+        || err.message
+        || 'Failed to complete Google signup. Please try again.';
+      popup.error('Signup Error', msg);
     } finally {
       setLoading(false);
     }
@@ -215,10 +276,109 @@ export default function LoginScreen() {
             />
           </View>
           <Text style={styles.tagline}>
-            {mode === 'login' ? 'Welcome back! 👋' : 'Join thousands of food lovers'}
+            {mode === 'google_phone'
+              ? `Welcome, ${googlePending?.name?.split(' ')[0] || 'there'}! Finish your profile`
+              : mode === 'login'
+              ? 'Welcome back! 👋'
+              : 'Join thousands of food lovers'}
           </Text>
         </View>
 
+        {mode === 'google_phone' ? (
+          <View style={styles.form}>
+            <TouchableOpacity
+              style={styles.backRow}
+              onPress={() => {
+                setMode('login');
+                setGooglePending(null);
+                setGooglePhone('');
+              }}
+            >
+              <Ionicons name="arrow-back" size={18} color={BrandColors.textSecondary} />
+              <Text style={styles.backRowText}>Back to Sign In</Text>
+            </TouchableOpacity>
+
+            {googlePending && (
+              <View style={styles.googleProfileCard}>
+                {googlePending.picture ? (
+                  <Image source={{ uri: googlePending.picture }} style={styles.googleAvatar} />
+                ) : (
+                  <View style={[styles.googleAvatar, styles.googleAvatarFallback]}>
+                    <Text style={styles.googleAvatarLetter}>
+                      {(googlePending.name || googlePending.email || 'U')[0].toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.googleProfileName} numberOfLines={1}>
+                    {googlePending.name || 'Google Account'}
+                  </Text>
+                  <Text style={styles.googleProfileEmail} numberOfLines={1}>
+                    {googlePending.email}
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            <Text style={styles.label}>Account Type</Text>
+            <View style={styles.roleRow}>
+              {([
+                { key: 'customer', label: 'Customer' },
+                { key: 'restaurant_partner', label: 'Restaurant' },
+                { key: 'delivery_partner', label: 'Delivery' },
+              ] as const).map((opt) => (
+                <TouchableOpacity
+                  key={opt.key}
+                  style={[
+                    styles.rolePill,
+                    registerRole === opt.key && styles.rolePillActive,
+                  ]}
+                  onPress={() => setRegisterRole(opt.key)}
+                >
+                  <Text
+                    style={[
+                      styles.rolePillText,
+                      registerRole === opt.key && styles.rolePillTextActive,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.label}>Mobile Number *</Text>
+            <View style={styles.phoneInputRow}>
+              <View style={styles.phonePrefixBox}>
+                <Text style={styles.phonePrefixText}>+91</Text>
+              </View>
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                placeholder="9876543210"
+                placeholderTextColor={BrandColors.textMuted}
+                value={googlePhone}
+                onChangeText={(val) => setGooglePhone(val.replace(/\D/g, '').slice(0, 10))}
+                keyboardType="phone-pad"
+                maxLength={10}
+              />
+            </View>
+            <Text style={styles.phoneHelperText}>
+              Required for order updates and delivery OTP verification.
+            </Text>
+
+            <TouchableOpacity
+              style={[styles.primaryBtn, loading && styles.primaryBtnDisabled]}
+              onPress={handleGooglePhoneSubmit}
+              disabled={loading}
+            >
+              {loading
+                ? <ActivityIndicator color={BrandColors.surface} />
+                : <Text style={styles.primaryBtnText}>Complete & Continue</Text>
+              }
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <>
         {/* Tab Switcher */}
         <View style={styles.tabs}>
           <TouchableOpacity
@@ -366,6 +526,8 @@ export default function LoginScreen() {
             </Text>
           </TouchableOpacity>
         </View>
+          </>
+        )}
 
         {/* Footer */}
         <Text style={styles.footer}>
@@ -493,6 +655,76 @@ const styles = StyleSheet.create({
   },
   rolePillTextActive: {
     color: BrandColors.primary,
+  },
+  backRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 16,
+  },
+  backRowText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: BrandColors.textSecondary,
+  },
+  googleProfileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: BrandColors.primaryLight,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 8,
+  },
+  googleAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+  },
+  googleAvatarFallback: {
+    backgroundColor: BrandColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  googleAvatarLetter: {
+    color: BrandColors.surface,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  googleProfileName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: BrandColors.text,
+  },
+  googleProfileEmail: {
+    fontSize: 12,
+    color: BrandColors.textMuted,
+    marginTop: 2,
+  },
+  phoneInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  phonePrefixBox: {
+    backgroundColor: BrandColors.surface,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: BrandColors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  phonePrefixText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: BrandColors.textSecondary,
+  },
+  phoneHelperText: {
+    fontSize: 12,
+    color: BrandColors.textMuted,
+    marginTop: 6,
   },
 
   footer: { textAlign: 'center', color: BrandColors.textMuted, fontSize: 13, lineHeight: 18, marginTop: 'auto' }

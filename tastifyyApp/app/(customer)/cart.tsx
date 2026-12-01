@@ -363,7 +363,7 @@ export default function CartScreen() {
           confirmText: 'Add Address',
           onConfirm: () => router.push('/(customer)/profile'),
         });
-      } else if (serverCode === 'ONLINE_PAYMENT_DISABLED') {
+      } else if (serverCode === 'ONLINE_PAYMENT_DISABLED' || serverCode === 'RAZORPAY_NOT_CONFIGURED') {
         popup.alert('Online Payment Unavailable', serverMsg, 'warning');
         setPaymentMethod('cod');
       } else if (serverCode === 'OUT_OF_RANGE') {
@@ -574,7 +574,7 @@ export default function CartScreen() {
 
         <View style={styles.paymentCard}>
           <Text style={styles.billTitle}>Payment Method</Text>
-          {launchSettings?.onlinePaymentEnabled !== false && <TouchableOpacity
+          {launchSettings?.onlinePaymentEnabled !== false && launchSettings?.razorpayConfigured !== false && <TouchableOpacity
             style={[styles.codRow, paymentMethod === 'card' && styles.radioSelected]}
             onPress={() => setPaymentMethod('card')}
             activeOpacity={0.9}
