@@ -15,7 +15,7 @@
       "env": {
         "EXPO_PUBLIC_API_URL": "https://tastifyy-test-backend.onrender.com/api",
         "EXPO_PUBLIC_SOCKET_URL": "https://tastifyy-test-backend.onrender.com",
-        "EXPO_PUBLIC_GOOGLE_CLIENT_ID": "1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com"
+        "EXPO_PUBLIC_GOOGLE_CLIENT_ID": "659404659092-4sit9srf6eu77bmo6cnj78l1mu47lqdh.apps.googleusercontent.com"
       }
     },
     "production": {}

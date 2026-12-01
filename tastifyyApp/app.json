@@ -55,6 +55,13 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "86321b7d-d937-4998-af38-cfc9be6d2960"
+      }
+    },
+    "owner": "mayank15"
   }
 }
