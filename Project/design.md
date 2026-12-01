@@ -190,7 +190,7 @@ Status: Current (describes implemented design)
 | Customer Restaurant Detail | IMPLEMENTED | Full menu with categories, cart |
 | Customer Checkout | IMPLEMENTED | Address select, coupon, Razorpay |
 | Customer Orders | IMPLEMENTED | Order history list |
-| Customer Order Detail | IMPLEMENTED | Full tracking + rating |
+| Customer Order Detail | IMPLEMENTED | Full live tracking screen: pulsing `LIVE UPDATES` banner, stage progress bar, animated route tracker (Restaurant → Rider → Customer) with live Haversine distance & map link, 4-digit OTP, partner call & cancel/rating |
 | Customer Profile | IMPLEMENTED | Photo upload, address management |
 | Restaurant Dashboard | IMPLEMENTED | Sidebar layout, live order cards |
 | Restaurant Menu Manager | IMPLEMENTED | Category/item CRUD with image upload |

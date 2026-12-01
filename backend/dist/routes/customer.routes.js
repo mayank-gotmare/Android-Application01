@@ -469,7 +469,15 @@ router.get('/restaurants', optionalAuthenticate, async (req, res) => {
                 })) : [],
             };
         });
-        // ── Sort by Pincode Proximity first, then filter criteria ─────────
+        // ── Strict Pincode Filtering (Customer <-> Restaurant Pincode Relation) ─────────
+        if (targetPincode) {
+            result = result.filter((r) => r.pincode === targetPincode);
+        }
+        else if (targetCity) {
+            const normalizedTargetCity = targetCity.toLowerCase();
+            result = result.filter((r) => String(r.city || '').trim().toLowerCase() === normalizedTargetCity);
+        }
+        // ── Sort filtered restaurants by open status and filter criteria ─────────
         let pastRestaurantIds = new Set();
         if (filter === 'for_you' && customerId) {
             const pastOrders = await prisma.order.findMany({

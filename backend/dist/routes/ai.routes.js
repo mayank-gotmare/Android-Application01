@@ -5,11 +5,27 @@ const router = Router();
 router.use(authenticate);
 // POST /api/ai/recommend
 router.post('/recommend', async (req, res) => {
-    const { prompt } = req.body;
+    const { prompt, pincode, city } = req.body;
     if (!prompt) {
         return res.status(400).json({ success: false, error: { code: 'BAD_REQUEST', message: 'Prompt is required' } });
     }
     try {
+        const customerId = req.user?.id;
+        let targetPincode = pincode && /^\d{6}$/.test(String(pincode).trim()) ? String(pincode).trim() : '';
+        let targetCity = city ? String(city).trim() : '';
+        if (customerId && (!targetPincode || !targetCity)) {
+            const defaultAddr = await prisma.address.findFirst({
+                where: { user_id: customerId, is_deleted: false },
+                orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+                select: { pincode: true, city: true },
+            });
+            if (!targetPincode && defaultAddr?.pincode && /^\d{6}$/.test(defaultAddr.pincode.trim())) {
+                targetPincode = defaultAddr.pincode.trim();
+            }
+            if (!targetCity && defaultAddr?.city) {
+                targetCity = defaultAddr.city.trim();
+            }
+        }
         // Keep intent extraction deterministic and local; recommendations still come from live DB data.
         let maxPrice = 9999;
         let isVeg = null;
@@ -32,10 +48,25 @@ router.post('/recommend', async (req, res) => {
         keywords = lowerPrompt.split(/\s+/)
             .filter((w) => !commonWords.includes(w) && isNaN(Number(w)))
             .map((w) => w.replace(/[^a-z]/g, ''));
-        // 2. Query DB based on extracted intent
+        // 2. Query DB based on extracted intent + strict pincode relation
+        const restaurantFilter = {
+            status: 'active',
+            approval_status: 'approved',
+            account_status: 'active',
+            visibility_status: 'visible',
+            is_open: true,
+        };
+        if (targetPincode) {
+            restaurantFilter.pincode = targetPincode;
+        }
+        else if (targetCity) {
+            restaurantFilter.city = { equals: targetCity, mode: 'insensitive' };
+        }
         const whereClause = {
             is_available: true,
-            price: { lte: maxPrice }
+            is_deleted: false,
+            price: { lte: maxPrice },
+            restaurant: restaurantFilter,
         };
         if (isVeg !== null) {
             whereClause.is_veg = isVeg;
@@ -48,13 +79,14 @@ router.post('/recommend', async (req, res) => {
         }
         const recommendations = await prisma.menuItem.findMany({
             where: whereClause,
-            take: 5,
+            take: 8,
             include: {
                 restaurant: {
                     select: {
                         id: true,
                         name: true,
                         city: true,
+                        pincode: true,
                         is_open: true,
                         logo_url: true,
                         cover_image_url: true,
@@ -65,12 +97,13 @@ router.post('/recommend', async (req, res) => {
             }
         });
         // 3. Format AI Response
-        let aiMessage = "I found some great options for you in Sakoli!";
+        const areaLabel = targetPincode ? `pincode ${targetPincode}` : targetCity || 'your area';
+        let aiMessage = `I found some great options for you in ${areaLabel}!`;
         if (recommendations.length === 0) {
-            aiMessage = "I couldn't find anything matching your exact request. Try adjusting your budget or search terms!";
+            aiMessage = `I couldn't find any matching dishes in ${areaLabel}. Try adjusting your budget or keywords!`;
         }
         else if (priceMatch) {
-            aiMessage = `Here are some ${isVeg ? 'vegetarian ' : ''}options under ₹${maxPrice}:`;
+            aiMessage = `Here are some ${isVeg ? 'vegetarian ' : ''}options under ₹${maxPrice} in ${areaLabel}:`;
         }
         const results = recommendations
             .filter(item => item.restaurant.is_open)

@@ -41,7 +41,7 @@ export const useActiveOrderStore = create<ActiveOrderState>((set, get) => ({
   isOrderDismissed: false,
   isLoading: false,
 
-  setActiveOrder: (order) => set({ activeOrder: order }),
+  setActiveOrder: (order) => set({ activeOrder: order, isOrderDismissed: false }),
   setIsOrderDismissed: (isOrderDismissed) => set({ isOrderDismissed }),
 
   fetchActiveOrder: async () => {

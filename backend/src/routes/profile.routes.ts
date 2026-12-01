@@ -84,6 +84,16 @@ router.put('/', async (req: Request, res: Response) => {
   } = req.body;
 
   try {
+    const existing = await prisma.restaurant.findUnique({
+      where: { id: restaurant_id },
+      select: { status: true, pincode: true, is_open: true, name: true },
+    });
+
+    const normalizedPincode = pincode !== undefined ? String(pincode).trim() : (existing?.pincode || '').trim();
+    const hasValidPincode = /^\d{6}$/.test(normalizedPincode);
+    const isBlockedByAdmin = existing?.status === 'suspended' || existing?.status === 'rejected';
+    const shouldActivate = !isBlockedByAdmin && hasValidPincode;
+
     const updated = await prisma.restaurant.update({
       where: { id: restaurant_id },
       data: {
@@ -94,7 +104,7 @@ router.put('/', async (req: Request, res: Response) => {
         ...(address_line !== undefined && { address_line }),
         ...(city !== undefined && { city }),
         ...(state !== undefined && { state }),
-        ...(pincode !== undefined && { pincode }),
+        ...(pincode !== undefined && { pincode: normalizedPincode }),
         ...(cuisine_tags !== undefined && { cuisine_tags }),
         ...(type !== undefined && { type }),
         ...(is_pure_veg !== undefined && { is_pure_veg }),
@@ -105,6 +115,14 @@ router.put('/', async (req: Request, res: Response) => {
         ...(bank_account_number !== undefined && { bank_account_number }),
         ...(ifsc_code !== undefined && { ifsc_code: ifsc_code.toUpperCase() }),
         ...(bank_beneficiary_name !== undefined && { bank_beneficiary_name }),
+        ...(shouldActivate && {
+          status: 'active',
+          approval_status: 'approved',
+          account_status: 'active',
+          visibility_status: 'visible',
+          operating_status: 'open',
+          ...(is_open === undefined && existing?.status === 'pending' ? { is_open: true } : {}),
+        }),
       },
       include: { operating_hours: true },
     });

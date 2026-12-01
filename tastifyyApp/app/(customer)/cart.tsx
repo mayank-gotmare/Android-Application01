@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, TextInput, StatusBar, Image, NativeModules } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import api from '../../api/axios';
 import { useCartStore } from '../../store/cartStore';
 import { useAuthStore } from '../../store/authStore';
 import { useLocationStore } from '../../store/locationStore';
+import { useActiveOrderStore } from '../../store/activeOrderStore';
+import { useNotificationStore } from '../../store/notificationStore';
 import { RAZORPAY_KEY_ID } from '../../constants/config';
 import { BrandColors } from '../../constants/theme';
 import { toast, popup } from '../../store/popupStore';
@@ -125,6 +127,42 @@ export default function CartScreen() {
     return null;
   };
 
+  useFocusEffect(
+    useCallback(() => {
+      // Always clear stale payment loading state when returning to Cart to order again
+      setLoading(false);
+    }, [])
+  );
+
+  const finalizeOrderAndOpenTracker = (orderData: any, title: string, message: string) => {
+    setLoading(false);
+    clearCart();
+    setCouponCode('');
+    setAppliedCouponCode(null);
+    setDiscountAmount(0);
+    setCouponError('');
+
+    if (orderData?.id) {
+      useActiveOrderStore.getState().setActiveOrder({
+        id: orderData.id,
+        status: orderData.status || 'pending',
+        created_at: orderData.created_at || new Date().toISOString(),
+        total_amount: Number(orderData.total_amount ?? finalTotal),
+        restaurant: orderData.restaurant,
+      });
+    } else {
+      useActiveOrderStore.getState().fetchActiveOrder();
+    }
+    useNotificationStore.getState().fetchNotifications();
+
+    toast.success(title, message);
+    if (orderData?.id) {
+      router.replace(`/(customer)/order/${orderData.id}` as any);
+    } else {
+      router.replace('/(customer)/orders');
+    }
+  };
+
   useEffect(() => {
     api.get('/orders/checkout-config')
       .then(res => setLaunchSettings(res.data.data))
@@ -224,15 +262,15 @@ export default function CartScreen() {
       });
 
       if (res.data.success) {
+        const orderData = res.data.data;
         if (paymentMethod === 'cod') {
-          clearCart();
-          popup.success(
+          finalizeOrderAndOpenTracker(
+            orderData,
             'Order Placed! 🎉',
-            'Your delicious order has been placed successfully with Cash on Delivery and is being prepared.',
-            () => router.replace('/(customer)/orders')
+            'Your Cash on Delivery order is placed. Opening live tracker...'
           );
-        } else if (res.data.data.razorpay_order_id) {
-          const orderData = res.data.data;
+          return;
+        } else if (orderData.razorpay_order_id) {
           const razorpayKey = orderData.razorpay_key_id || launchSettings?.razorpayKeyId || RAZORPAY_KEY_ID;
           const options = {
             description: 'Tastifyy Food Order',
@@ -269,17 +307,18 @@ export default function CartScreen() {
                 razorpay_signature: data.razorpay_signature
               });
               if (verifyRes.data.success) {
-                clearCart();
-                popup.success(
+                const verifiedOrder = verifyRes.data.data || { ...orderData, status: 'restaurant_confirmed' };
+                finalizeOrderAndOpenTracker(
+                  verifiedOrder,
                   'Order Confirmed! 🎉',
-                  'Your payment was verified and your order is confirmed.',
-                  () => router.replace('/(customer)/orders')
+                  'Payment verified! Opening live order tracking...'
                 );
+              } else {
+                setLoading(false);
               }
             } catch (verifyErr) {
-              popup.error('Payment Error', 'Payment verification failed on server.');
-            } finally {
               setLoading(false);
+              popup.error('Payment Error', 'Payment verification failed on server.');
             }
           }).catch((error: any) => {
             const desc = error?.description || error?.reason || error?.message || 'Transaction was not completed';
@@ -291,13 +330,14 @@ export default function CartScreen() {
           });
         } else {
           // Fallback if payment was online but no razorpay order id returned
-          clearCart();
-          popup.success(
+          finalizeOrderAndOpenTracker(
+            orderData,
             'Order Placed! 🎉',
-            'Your order has been recorded successfully.',
-            () => router.replace('/(customer)/orders')
+            'Your order has been placed. Opening live tracker...'
           );
         }
+      } else {
+        setLoading(false);
       }
     } catch (error: any) {
       const serverCode = error.response?.data?.error?.code;

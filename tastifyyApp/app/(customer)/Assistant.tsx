@@ -115,7 +115,7 @@ export default function AssistantScreen() {
 
     try {
       if (user) {
-        const res = await api.post('/ai/recommend', { prompt: query });
+        const res = await api.post('/ai/recommend', { prompt: query, pincode, city });
         setResponse(res.data?.data || { message: 'Here is what I found for you:', results: [] });
       } else {
         const guestResult = await runGuestSearchFallback(query);

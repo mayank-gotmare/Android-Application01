@@ -479,8 +479,26 @@ export default function CustomerHome() {
               <Text style={styles.emptySubtitle}>
                 {searchQuery
                   ? `No results matching "${searchQuery}". Try a different keyword.`
-                  : 'No restaurants available in this category right now.'}
+                  : pincode
+                  ? `No restaurants are currently serving pincode ${pincode}${city ? ` (${city})` : ''}.`
+                  : 'No restaurants available in your area right now.'}
               </Text>
+              {!searchQuery && (
+                <TouchableOpacity
+                  style={{
+                    marginTop: 14,
+                    backgroundColor: BrandColors.primary,
+                    paddingHorizontal: 18,
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                  }}
+                  onPress={() => setLocationModalOpen(true)}
+                >
+                  <Text style={{ color: BrandColors.surface, fontWeight: '800', fontSize: 13 }}>
+                    Change Pincode / Location
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           }
         />

@@ -9,6 +9,8 @@ import { BrandColors } from '../constants/theme';
 export default function ActiveOrderBar() {
   const { user } = useAuthStore();
   const pathname = usePathname();
+  const userId = user?.id;
+  const userRole = user?.role;
   const {
     activeOrder,
     isOrderDismissed,
@@ -18,12 +20,20 @@ export default function ActiveOrderBar() {
   } = useActiveOrderStore();
 
   useEffect(() => {
-    if (user?.role === 'customer') {
+    if (userRole === 'customer' && userId) {
       fetchActiveOrder();
-      const cleanup = setupSocketListeners();
-      return cleanup;
+      let cleanup = setupSocketListeners();
+      // Retry binding socket listeners shortly if socket connects asynchronously after mount
+      const retryTimer = setTimeout(() => {
+        cleanup();
+        cleanup = setupSocketListeners();
+      }, 1500);
+      return () => {
+        clearTimeout(retryTimer);
+        cleanup();
+      };
     }
-  }, [user]);
+  }, [userId, userRole]);
 
   // Don't show if user is currently viewing the order detail screen for this active order
   const isViewingThisOrder = activeOrder ? pathname.includes(activeOrder.id) : false;
@@ -69,11 +79,11 @@ export default function ActiveOrderBar() {
   const statusConfig = getStatusConfig(activeOrder.status);
 
   return (
-    <View style={styles.floatingContainer}>
+    <View style={styles.floatingContainer} pointerEvents="box-none">
       <TouchableOpacity
         style={styles.card}
         activeOpacity={0.9}
-        onPress={() => router.push(`/(customer)/order/${activeOrder.id}`)}
+        onPress={() => router.push(`/(customer)/order/${activeOrder.id}` as any)}
       >
         <View style={[styles.iconWrap, { backgroundColor: statusConfig.bgColor }]}>
           {statusConfig.icon}
@@ -117,10 +127,11 @@ export default function ActiveOrderBar() {
 const styles = StyleSheet.create({
   floatingContainer: {
     position: 'absolute',
-    bottom: 80,
+    bottom: 78,
     left: 16,
     right: 16,
-    zIndex: 90,
+    zIndex: 999,
+    elevation: 14,
   },
   card: {
     backgroundColor: BrandColors.surface,

@@ -4,10 +4,12 @@ import { router } from 'expo-router';
 import api from '../../api/axios';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
+import { useLocationStore } from '../../store/locationStore';
 
 export default function SearchScreen() {
   const [restaurants, setRestaurants] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const { pincode, city } = useLocationStore();
   
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -18,14 +20,20 @@ export default function SearchScreen() {
   const categories = ['All', 'Biryani', 'Pizza', 'Burgers', 'Chinese', 'South Indian', 'Desserts', 'Healthy', 'Beverages'];
 
   useEffect(() => {
-    api.get('/customer/restaurants')
+    setLoading(true);
+    const params = new URLSearchParams();
+    if (pincode) params.set('pincode', pincode);
+    if (city) params.set('city', city);
+    const query = params.toString();
+
+    api.get(`/customer/restaurants${query ? `?${query}` : ''}`)
       .then(res => {
         const data = res.data.data || res.data;
-        setRestaurants(data);
+        setRestaurants(Array.isArray(data) ? data : []);
       })
       .catch(err => console.error(err))
       .finally(() => setLoading(false));
-  }, []);
+  }, [pincode, city]);
 
   const filteredRestaurants = restaurants.filter(r => {
     const matchesSearch = r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
