@@ -1,0 +1,97 @@
+name: Build Android APK (Fast Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: EAS build profile to compile
+        required: true
+        type: choice
+        default: preview
+        options:
+          - preview
+          - production-apk
+          - production
+      clear_cache:
+        description: Clear EAS build cache before compiling
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build-android:
+    name: Android (${{ inputs.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check EXPO_TOKEN secret
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Missing EXPO_TOKEN repository secret. Add it in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tastifyyApp/package-lock.json
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Cache Gradle & Android build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('tastifyyApp/package-lock.json', 'tastifyyApp/app.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Install dependencies
+        working-directory: tastifyyApp
+        run: npm ci
+
+      - name: Install EAS CLI
+        run: npm install -g eas-cli
+
+      - name: Run local EAS Android build (uses remote EAS keystore)
+        working-directory: tastifyyApp
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          mkdir -p build
+          EXT="apk"
+          if [ "${{ inputs.profile }}" = "production" ]; then
+            EXT="aab"
+          fi
+          EXTRA_FLAGS=""
+          if [ "${{ inputs.clear_cache }}" = "true" ]; then
+            EXTRA_FLAGS="--clear-cache"
+          fi
+          eas build \
+            --platform android \
+            --profile "${{ inputs.profile }}" \
+            --local \
+            --non-interactive \
+            --output "build/tastifyy-${{ inputs.profile }}.${EXT}" \
+            $EXTRA_FLAGS
+
+      - name: Upload built Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tastifyy-${{ inputs.profile }}-${{ github.run_number }}
+          path: tastifyyApp/build/tastifyy-*
+          retention-days: 14

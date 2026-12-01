@@ -1,0 +1,58 @@
+name: Publish OTA Update (expo-updates)
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Target EAS Update channel
+        required: true
+        type: choice
+        default: preview
+        options:
+          - preview
+          - production
+      message:
+        description: Update summary shown in Expo dashboard
+        required: true
+        type: string
+        default: Fast JS/UI update
+
+jobs:
+  ota-update:
+    name: OTA (${{ inputs.channel }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check EXPO_TOKEN secret
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Missing EXPO_TOKEN repository secret. Add it in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tastifyyApp/package-lock.json
+
+      - name: Install dependencies
+        working-directory: tastifyyApp
+        run: npm ci
+
+      - name: Publish OTA update to EAS channel
+        working-directory: tastifyyApp
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx --yes eas-cli update \
+            --channel "${{ inputs.channel }}" \
+            --message "${{ inputs.message }}" \
+            --non-interactive
