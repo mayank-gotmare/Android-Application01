@@ -350,8 +350,8 @@ router.delete('/items/:id/image', async (req: Request, res: Response) => {
   }
 });
 
-// PATCH /api/menu/items/:id/status
-router.patch('/items/:id/status', async (req: Request, res: Response) => {
+// PATCH /api/menu/items/:id/status (and /availability alias)
+const handleUpdateItemStatus = async (req: Request, res: Response) => {
   const restaurant_id = (req as any).restaurant_id;
   const { id } = req.params;
   const { is_available } = req.body;
@@ -370,7 +370,10 @@ router.patch('/items/:id/status', async (req: Request, res: Response) => {
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update item status' } });
   }
-});
+};
+
+router.patch('/items/:id/status', handleUpdateItemStatus);
+router.patch('/items/:id/availability', handleUpdateItemStatus);
 
 // DELETE /api/menu/items/:id
 router.delete('/items/:id', async (req: Request, res: Response) => {

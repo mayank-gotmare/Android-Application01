@@ -17,9 +17,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import api from '../../api/axios';
-import { API_BASE_URL } from '../../constants/config';
+import api, { uploadMultipartWithXhr } from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
 import { ToastBanner } from '../../components/ui/PopUpMessage';
@@ -120,17 +118,20 @@ export default function RestaurantMenuManager() {
       prev.map((i) => (i.id === itemId ? { ...i, is_available: nextStatus } : i))
     );
     try {
-      await api.patch(`/menu/items/${itemId}/availability`, { is_available: nextStatus });
+      await api.patch(`/menu/items/${itemId}/status`, { is_available: nextStatus });
       toast.success(
         nextStatus ? 'Marked Available 🟢' : 'Marked Out of Stock ⚪',
         'Customer menu updated immediately'
       );
-    } catch (err) {
+    } catch (err: any) {
       // Revert on error
       setItems((prev) =>
         prev.map((i) => (i.id === itemId ? { ...i, is_available: currentStatus } : i))
       );
-      popup.error('Update Failed', 'Failed to update item availability');
+      popup.error(
+        'Update Failed',
+        err?.response?.data?.error?.message || 'Failed to update item availability'
+      );
     }
   };
 
@@ -279,7 +280,7 @@ export default function RestaurantMenuManager() {
       let savedItem: any = null;
 
       if (selectedPhoto) {
-        // Use React Native native fetch for FormData image uploads to prevent Axios boundary issues
+        // Upload via React Native XMLHttpRequest directly to bypass Expo fetch FormDataPart limitations
         const rawSource = (selectedPhoto.fileName || selectedPhoto.uri || '').split('?')[0];
         const rawExt = rawSource.split('.').pop()?.toLowerCase() || '';
         const mimeLower = (selectedPhoto.mimeType || '').toLowerCase();
@@ -311,28 +312,15 @@ export default function RestaurantMenuManager() {
           type: mimeType,
         } as any);
 
-        const token = await AsyncStorage.getItem('token');
-        const endpoint = editingItem
-          ? `${API_BASE_URL}/menu/items/${editingItem.id}`
-          : `${API_BASE_URL}/menu/items`;
+        const endpointPath = editingItem
+          ? `/menu/items/${editingItem.id}`
+          : '/menu/items';
 
-        const response = await fetch(endpoint, {
-          method: editingItem ? 'PUT' : 'POST',
-          headers: {
-            Accept: 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: formData,
-        });
-
-        const resJson = await response.json().catch(() => ({}));
-        if (!response.ok || resJson?.success === false) {
-          throw new Error(
-            resJson?.error?.message ||
-              resJson?.message ||
-              `Upload failed (HTTP ${response.status})`
-          );
-        }
+        const resJson = await uploadMultipartWithXhr(
+          endpointPath,
+          editingItem ? 'PUT' : 'POST',
+          formData
+        );
         savedItem = resJson?.data;
       } else {
         // Use clean JSON payload when no image file is attached

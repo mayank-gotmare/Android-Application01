@@ -78,4 +78,54 @@ api.interceptors.response.use(
   }
 );
 
+/**
+ * Upload React Native FormData (`{ uri, name, type }`) directly over XMLHttpRequest.
+ * Bypasses Expo winter/fetch (`Unsupported FormDataPart implementation`) and Axios header quirks.
+ */
+export async function uploadMultipartWithXhr(
+  path: string,
+  method: 'POST' | 'PUT',
+  formData: FormData
+): Promise<any> {
+  const token = await AsyncStorage.getItem('token').catch(() => null);
+  const url = path.startsWith('http')
+    ? path
+    : `${API_BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`;
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.timeout = 45000;
+    xhr.setRequestHeader('Accept', 'application/json');
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+    xhr.onload = () => {
+      let parsed: any = {};
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        parsed = { message: xhr.responseText };
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && parsed?.success !== false) {
+        resolve(parsed);
+      } else {
+        reject(
+          new Error(
+            parsed?.error?.message ||
+              (typeof parsed?.error === 'string' ? parsed.error : null) ||
+              parsed?.message ||
+              `Upload failed (HTTP ${xhr.status})`
+          )
+        );
+      }
+    };
+    xhr.onerror = () =>
+      reject(new Error('Network error while uploading image. Please check connection.'));
+    xhr.ontimeout = () =>
+      reject(new Error('Upload timed out while connecting to server. Please try again.'));
+    xhr.send(formData);
+  });
+}
+
 export default api;
