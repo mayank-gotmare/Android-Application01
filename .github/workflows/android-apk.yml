@@ -65,6 +65,10 @@ jobs:
           restore-keys: |
             android-fast-${{ runner.os }}-
 
+      - name: Install dependencies
+        working-directory: tastifyyApp
+        run: npm ci --prefer-offline
+
       - name: Install EAS CLI
         run: npm install -g eas-cli
 
