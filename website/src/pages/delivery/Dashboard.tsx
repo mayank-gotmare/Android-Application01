@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import socketService from '../../api/socket';
-import { MapPin, Phone, Package, CheckCircle, Navigation, Loader2 } from 'lucide-react';
+import { MapPin, Phone, Package, CheckCircle, Navigation, Loader2, ShieldCheck, KeyRound, IndianRupee } from 'lucide-react';
 import StatusBadge from '../../components/ui/StatusBadge';
 
 export default function DeliveryDashboard() {
@@ -17,6 +17,11 @@ export default function DeliveryDashboard() {
   const [activeTab, setActiveTab] = useState<'available' | 'active'>('available');
   const [showOtpModal, setShowOtpModal] = useState(false);
   const [otp, setOtp] = useState('');
+  const [verifiedPaymentInfo, setVerifiedPaymentInfo] = useState<{
+    codRequired: boolean;
+    totalAmount: number;
+    paymentMethod: string;
+  } | null>(null);
 
   const fetchData = async () => {
     try {
@@ -91,6 +96,24 @@ export default function DeliveryDashboard() {
     }
   };
 
+  const verifyOtpStep = async () => {
+    if (!activeOrder || otp.length !== 4) return;
+    setActionLoading(true);
+    try {
+      const res = await api.post(`/delivery/orders/${activeOrder.id}/verify-otp`, { otp });
+      const info = res.data?.data;
+      setVerifiedPaymentInfo({
+        codRequired: Boolean(info?.cod_payment_required),
+        totalAmount: Number(info?.total_amount ?? activeOrder.total_amount ?? 0),
+        paymentMethod: info?.payment_method || activeOrder.payment_method || 'cod',
+      });
+    } catch (err: any) {
+      alert(err.response?.data?.error?.message || 'Invalid OTP');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const updateOrderStatus = async (status: string, overrideOtp?: string) => {
     if (!activeOrder) return;
     setActionLoading(true);
@@ -98,12 +121,14 @@ export default function DeliveryDashboard() {
       const payload: any = { status };
       if (overrideOtp) {
         payload.otp = overrideOtp;
+        payload.payment_collected = true;
       }
       await api.patch(`/delivery/orders/${activeOrder.id}/status`, payload);
       await fetchData();
       if (status === 'delivered') {
         setShowOtpModal(false);
         setOtp('');
+        setVerifiedPaymentInfo(null);
       }
     } catch (err: any) {
       alert(err.response?.data?.error?.message || 'Failed to update status');
@@ -336,26 +361,76 @@ export default function DeliveryDashboard() {
       {showOtpModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
           <div className="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl">
-            <h3 className="text-xl font-black mb-2 text-center text-gray-900">Enter Delivery OTP</h3>
-            <p className="text-sm text-center text-gray-500 mb-6">Ask the customer for the 4-digit code they received via SMS.</p>
-            <input 
-              type="text"
-              maxLength={4}
-              value={otp}
-              onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-              placeholder="0000"
-              className="w-full text-center text-3xl font-mono font-black tracking-[0.5em] bg-gray-50 border border-gray-200 rounded-xl py-4 focus:outline-none focus:ring-2 focus:ring-brand-primary mb-6"
-            />
-            <div className="flex gap-3">
-              <button onClick={() => { setShowOtpModal(false); setOtp(''); }} className="flex-1 font-bold text-gray-500 hover:text-gray-700 py-3 rounded-xl border border-gray-200">Cancel</button>
-              <button 
-                onClick={() => updateOrderStatus('delivered', otp)} 
-                disabled={otp.length !== 4 || actionLoading}
-                className="flex-1 bg-brand-primary text-white font-black py-3 rounded-xl hover:bg-brand-secondary disabled:opacity-50"
-              >
-                Confirm
-              </button>
-            </div>
+            {verifiedPaymentInfo ? (
+              <>
+                <div className="flex items-center justify-center gap-2 text-green-700 bg-green-50 px-3 py-1.5 rounded-full text-xs font-bold w-fit mx-auto mb-3">
+                  <ShieldCheck className="w-4 h-4" /> OTP {otp} Verified
+                </div>
+                <h3 className="text-xl font-black mb-2 text-center text-gray-900">
+                  {verifiedPaymentInfo.codRequired
+                    ? `Collect ₹${verifiedPaymentInfo.totalAmount.toFixed(2)}`
+                    : 'Online Payment Confirmed'}
+                </h3>
+                <p className="text-sm text-center text-gray-500 mb-6">
+                  {verifiedPaymentInfo.codRequired
+                    ? 'Collect Cash or UPI payment from customer, then confirm below to complete delivery.'
+                    : `Order total ₹${verifiedPaymentInfo.totalAmount.toFixed(2)} is already paid online.`}
+                </p>
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => setVerifiedPaymentInfo(null)}
+                    className="flex-1 font-bold text-gray-500 hover:text-gray-700 py-3 rounded-xl border border-gray-200"
+                  >
+                    Back
+                  </button>
+                  <button
+                    onClick={() => updateOrderStatus('delivered', otp)}
+                    disabled={actionLoading}
+                    className="flex-1 bg-green-600 text-white font-black py-3 rounded-xl hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                  >
+                    <IndianRupee className="w-4 h-4" />
+                    {verifiedPaymentInfo.codRequired ? 'Paid & Deliver' : 'Complete Delivery'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex justify-center mb-2 text-brand-primary">
+                  <KeyRound className="w-7 h-7" />
+                </div>
+                <h3 className="text-xl font-black mb-2 text-center text-gray-900">Verify Delivery OTP</h3>
+                <p className="text-sm text-center text-gray-500 mb-6">
+                  Step 1: Enter the customer&apos;s 4-digit OTP to proceed to payment.
+                </p>
+                <input
+                  type="text"
+                  maxLength={4}
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="0000"
+                  className="w-full text-center text-3xl font-mono font-black tracking-[0.5em] bg-gray-50 border border-gray-200 rounded-xl py-4 focus:outline-none focus:ring-2 focus:ring-brand-primary mb-6"
+                />
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => {
+                      setShowOtpModal(false);
+                      setOtp('');
+                      setVerifiedPaymentInfo(null);
+                    }}
+                    className="flex-1 font-bold text-gray-500 hover:text-gray-700 py-3 rounded-xl border border-gray-200"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={verifyOtpStep}
+                    disabled={otp.length !== 4 || actionLoading}
+                    className="flex-1 bg-brand-primary text-white font-black py-3 rounded-xl hover:bg-brand-secondary disabled:opacity-50"
+                  >
+                    {actionLoading ? 'Verifying...' : 'Verify OTP'}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

@@ -45,6 +45,15 @@ export default function DeliveryHomeScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [otp, setOtp] = useState('');
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [completingDelivery, setCompletingDelivery] = useState(false);
+  const [otpVerifiedInfo, setOtpVerifiedInfo] = useState<{
+    orderId: string;
+    otp: string;
+    codRequired: boolean;
+    totalAmount: number;
+    paymentMethod: string;
+  } | null>(null);
   const [gpsActive, setGpsActive] = useState(false);
   const [riderCoords, setRiderCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [isSyncingLocation, setIsSyncingLocation] = useState(false);
@@ -332,15 +341,43 @@ export default function DeliveryHomeScreen() {
     }
   };
 
+  const handleVerifyOtp = async () => {
+    if (!activeOrder || otp.length !== 4) return;
+    setVerifyingOtp(true);
+    try {
+      const res = await api.post(`/delivery/orders/${activeOrder.id}/verify-otp`, { otp });
+      const info = res.data?.data;
+      setOtpVerifiedInfo({
+        orderId: activeOrder.id,
+        otp,
+        codRequired: Boolean(info?.cod_payment_required),
+        totalAmount: Number(info?.total_amount ?? activeOrder.total_amount ?? 0),
+        paymentMethod: info?.payment_method || activeOrder.payment_method || 'cod',
+      });
+      toast.success(
+        'OTP Verified ✓',
+        info?.cod_payment_required
+          ? `Collect ₹${Number(info?.total_amount || 0).toFixed(2)} and complete delivery`
+          : 'Online payment confirmed — tap Complete Delivery'
+      );
+    } catch (err: any) {
+      popup.error('Invalid OTP', err.response?.data?.error?.message || 'OTP does not match customer order');
+    } finally {
+      setVerifyingOtp(false);
+    }
+  };
+
   const updateOrderStatus = async (orderId: string, status: string, deliveryOtp?: string) => {
+    if (status === 'delivered') setCompletingDelivery(true);
     try {
       await api.patch(`/delivery/orders/${orderId}/status`, {
         status,
-        ...(deliveryOtp ? { otp: deliveryOtp } : {}),
+        ...(deliveryOtp ? { otp: deliveryOtp, payment_collected: true } : {}),
       });
       setOtp('');
+      setOtpVerifiedInfo(null);
       if (status === 'delivered') {
-        popup.success('Delivery Completed! 🎉', 'Order has been delivered and earnings credited to your wallet.');
+        popup.success('Delivery Completed! 🎉', 'Payment settled & earnings credited to your wallet.');
       } else if (status === 'picked_up') {
         toast.success('Food Picked Up! 🍔', 'Navigate to customer delivery location.');
       } else {
@@ -349,6 +386,8 @@ export default function DeliveryHomeScreen() {
       fetchOrders();
     } catch (err: any) {
       popup.error('Status Update Failed', err.response?.data?.error?.message || 'Failed to update order status');
+    } finally {
+      if (status === 'delivered') setCompletingDelivery(false);
     }
   };
 
@@ -517,6 +556,31 @@ export default function DeliveryHomeScreen() {
                 </Text>
               </View>
 
+              {/* Payment Summary */}
+              {(() => {
+                const isCod = activeOrder.payment_method === 'cod' && activeOrder.payment_status !== 'success';
+                const amt = Number(activeOrder.total_amount || 0).toFixed(2);
+                return (
+                  <View style={[styles.paymentSummaryBox, isCod ? styles.paymentSummaryCod : styles.paymentSummaryPaid]}>
+                    <Ionicons
+                      name={isCod ? 'cash-outline' : 'checkmark-circle'}
+                      size={20}
+                      color={isCod ? '#B45309' : BrandColors.secondaryDark}
+                    />
+                    <View style={{ flex: 1, marginLeft: 10 }}>
+                      <Text style={[styles.paymentSummaryTitle, isCod ? { color: '#92400E' } : { color: BrandColors.secondaryDark }]}>
+                        {isCod ? `Cash on Delivery • Collect ₹${amt}` : `Paid Online • ₹${amt}`}
+                      </Text>
+                      <Text style={styles.paymentSummarySub}>
+                        {isCod
+                          ? 'Verify customer OTP first, then collect payment'
+                          : 'No cash collection needed after OTP verification'}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })()}
+
               {/* Items summary */}
               {activeOrder.items && activeOrder.items.length > 0 && (
                 <View style={styles.orderSummaryBox}>
@@ -555,28 +619,88 @@ export default function DeliveryHomeScreen() {
               )}
 
               {activeOrder.status === 'out_for_delivery' && (
-                <View style={styles.otpSection}>
-                  <Text style={styles.otpTitle}>Enter Customer Delivery OTP</Text>
-                  <Text style={styles.otpSubtitle}>Ask customer for the 4-digit verification code</Text>
-                  <TextInput
-                    style={styles.otpInput}
-                    value={otp}
-                    onChangeText={(val) => setOtp(val.replace(/\D/g, '').slice(0, 4))}
-                    keyboardType="number-pad"
-                    maxLength={4}
-                    placeholder="••••"
-                    placeholderTextColor={BrandColors.textMuted}
-                  />
-                  <TouchableOpacity
-                    style={[styles.actionBtn, otp.length !== 4 && styles.actionBtnDisabled]}
-                    disabled={otp.length !== 4}
-                    onPress={() => updateOrderStatus(activeOrder.id, 'delivered', otp)}
-                    activeOpacity={0.85}
-                  >
-                    <Ionicons name="checkmark-circle" size={20} color={BrandColors.surface} style={{ marginRight: 8 }} />
-                    <Text style={styles.actionBtnText}>Verify OTP & Complete Delivery</Text>
-                  </TouchableOpacity>
-                </View>
+                otpVerifiedInfo && otpVerifiedInfo.orderId === activeOrder.id ? (
+                  <View style={styles.otpSection}>
+                    <View style={styles.otpVerifiedHeader}>
+                      <View style={styles.otpVerifiedBadge}>
+                        <Ionicons name="shield-checkmark" size={16} color={BrandColors.secondaryDark} />
+                        <Text style={styles.otpVerifiedBadgeText}>OTP {otpVerifiedInfo.otp} Verified</Text>
+                      </View>
+                      <TouchableOpacity onPress={() => setOtpVerifiedInfo(null)}>
+                        <Text style={styles.changeOtpLink}>Edit OTP</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <Text style={styles.otpTitle}>
+                      {otpVerifiedInfo.codRequired
+                        ? `Collect ₹${otpVerifiedInfo.totalAmount.toFixed(2)} Payment`
+                        : 'Online Payment Confirmed ✓'}
+                    </Text>
+                    <Text style={styles.otpSubtitle}>
+                      {otpVerifiedInfo.codRequired
+                        ? 'Collect cash or UPI from customer, then tap below to finish delivery'
+                        : `Order total ₹${otpVerifiedInfo.totalAmount.toFixed(2)} is already paid online`}
+                    </Text>
+
+                    <TouchableOpacity
+                      style={[styles.actionBtn, completingDelivery && styles.actionBtnDisabled]}
+                      disabled={completingDelivery}
+                      onPress={() => {
+                        const verifiedOtp = otpVerifiedInfo?.otp;
+                        if (verifiedOtp) updateOrderStatus(activeOrder.id, 'delivered', verifiedOtp);
+                      }}
+                      activeOpacity={0.85}
+                    >
+                      {completingDelivery ? (
+                        <ActivityIndicator color={BrandColors.surface} />
+                      ) : (
+                        <>
+                          <Ionicons name="checkmark-circle" size={20} color={BrandColors.surface} style={{ marginRight: 8 }} />
+                          <Text style={styles.actionBtnText}>
+                            {otpVerifiedInfo.codRequired
+                              ? `Confirm ₹${otpVerifiedInfo.totalAmount.toFixed(2)} Paid & Deliver`
+                              : 'Complete Delivery'}
+                          </Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <View style={styles.otpSection}>
+                    <Text style={styles.otpTitle}>Step 1: Verify Customer Delivery OTP</Text>
+                    <Text style={styles.otpSubtitle}>
+                      Ask customer for their 4-digit OTP to proceed to payment
+                    </Text>
+                    <TextInput
+                      style={styles.otpInput}
+                      value={otp}
+                      onChangeText={(val) => setOtp(val.replace(/\D/g, '').slice(0, 4))}
+                      keyboardType="number-pad"
+                      maxLength={4}
+                      placeholder="••••"
+                      placeholderTextColor={BrandColors.textMuted}
+                    />
+                    <TouchableOpacity
+                      style={[
+                        styles.actionBtn,
+                        { backgroundColor: BrandColors.primary },
+                        (otp.length !== 4 || verifyingOtp) && styles.actionBtnDisabled,
+                      ]}
+                      disabled={otp.length !== 4 || verifyingOtp}
+                      onPress={handleVerifyOtp}
+                      activeOpacity={0.85}
+                    >
+                      {verifyingOtp ? (
+                        <ActivityIndicator color={BrandColors.surface} />
+                      ) : (
+                        <>
+                          <Ionicons name="key" size={20} color={BrandColors.surface} style={{ marginRight: 8 }} />
+                          <Text style={styles.actionBtnText}>Verify OTP & Proceed to Payment</Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                )
               )}
 
               {(activeOrder.status === 'restaurant_confirmed' || activeOrder.status === 'preparing') && (
@@ -889,6 +1013,56 @@ const styles = StyleSheet.create({
     color: BrandColors.text,
     fontWeight: '900',
     marginBottom: 14,
+  },
+  paymentSummaryBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+  },
+  paymentSummaryCod: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+  },
+  paymentSummaryPaid: {
+    backgroundColor: BrandColors.secondaryLight,
+    borderColor: BrandColors.secondary,
+  },
+  paymentSummaryTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  paymentSummarySub: {
+    fontSize: 11,
+    color: BrandColors.textSecondary,
+    marginTop: 2,
+  },
+  otpVerifiedHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  otpVerifiedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.secondaryLight,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    gap: 5,
+  },
+  otpVerifiedBadgeText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BrandColors.secondaryDark,
+  },
+  changeOtpLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BrandColors.primary,
   },
   waitBlock: {
     flexDirection: 'row',

@@ -5,7 +5,7 @@ import Header from '../../components/customer/Header';
 import StatusBadge from '../../components/ui/StatusBadge';
 import LoadingSkeleton from '../../components/ui/LoadingSkeleton';
 import EmptyState from '../../components/ui/EmptyState';
-import { ArrowLeft, MapPin, Receipt, Phone, AlertCircle, RefreshCw, MessageSquareWarning, Star, CheckCircle, RotateCcw } from 'lucide-react';
+import { ArrowLeft, MapPin, Receipt, Phone, AlertCircle, RefreshCw, MessageSquareWarning, Star, CheckCircle, RotateCcw, KeyRound } from 'lucide-react';
 import socketService from '../../api/socket';
 import { useCartStore } from '../../store/cartStore';
 import { useNavigate } from 'react-router-dom';
@@ -250,6 +250,36 @@ export default function OrderDetails() {
             </div>
           )}
         </div>
+
+        {/* Delivery OTP Card (Active Orders Only) */}
+        {order.delivery_otp && !isCancelled && order.status !== 'delivered' && (
+          <div className="bg-orange-50/90 border border-brand-primary/30 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="bg-brand-primary/15 text-brand-primary p-2.5 rounded-xl shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-gray-900">Delivery Verification OTP</h3>
+                <p className="text-sm text-gray-600 font-medium mt-0.5">
+                  Share this 4-digit PIN with your rider at the door.{' '}
+                  {order.payment_method === 'cod' && order.payment_status !== 'success'
+                    ? `Pay ₹${Number(order.total_amount || 0).toFixed(2)} (Cash / UPI) on delivery.`
+                    : 'Prepaid online — no cash needed.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {String(order.delivery_otp).split('').map((digit, idx) => (
+                <div
+                  key={idx}
+                  className="w-11 h-12 rounded-xl bg-white border-2 border-brand-primary/40 flex items-center justify-center font-mono text-xl font-black text-brand-primary shadow-sm"
+                >
+                  {digit}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Action Buttons (Rating, Support, Reorder) */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

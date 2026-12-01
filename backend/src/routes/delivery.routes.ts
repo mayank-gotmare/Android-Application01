@@ -3,7 +3,7 @@ import { authenticate, authorizeRole } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
 import type { Request, Response } from 'express';
 import { getIO } from '../socket.js';
-import { assignmentQueue } from '../jobs/queues.js';
+import { assignmentQueue, payoutQueue, smsQueue, notificationQueue } from '../jobs/queues.js';
 import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
 import multer from 'multer';
 
@@ -180,12 +180,27 @@ router.post('/location', async (req: Request, res: Response) => {
 
 // ─── ORDER ROUTES ───────────────────────────────────────────────────────────
 
+const sanitizeOrderForRider = (order: any) => {
+  if (!order) return order;
+  const { delivery_otp: _hiddenOtp, ...safeOrder } = order;
+  const items = Array.isArray(safeOrder.order_items)
+    ? safeOrder.order_items.map((item: any) => ({
+        ...item,
+        name: item.name_snapshot || item.menu_item?.name || item.name || 'Item',
+      }))
+    : (safeOrder.items || []);
+  return {
+    ...safeOrder,
+    total_amount: Number(safeOrder.total_amount || 0),
+    items,
+  };
+};
+
 // GET /delivery/orders/available — fetch orders needing a rider
 router.get('/orders/available', async (req: Request, res: Response) => {
   try {
     const partner = await getPartner((req.user as any).id);
     if (!partner) return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
-    const partnerId = partner.id;
 
     const orders = await prisma.order.findMany({
       where: { 
@@ -193,12 +208,13 @@ router.get('/orders/available', async (req: Request, res: Response) => {
         delivery_partner_id: null 
       },
       include: {
-        restaurant: { select: { name: true, address_line: true, city: true, phone: true } },
+        restaurant: { select: { name: true, address_line: true, city: true, phone: true, latitude: true, longitude: true } },
         delivery_address: true,
+        order_items: { include: { menu_item: { select: { name: true } } } },
       },
       orderBy: { created_at: 'asc' }
     });
-    res.json({ success: true, data: orders });
+    res.json({ success: true, data: orders.map(sanitizeOrderForRider) });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch available orders' } });
   }
@@ -214,15 +230,16 @@ router.get('/orders/active', async (req: Request, res: Response) => {
     const order = await prisma.order.findFirst({
       where: {
         delivery_partner_id: partnerId,
-        status: { in: ['restaurant_confirmed', 'preparing', 'ready', 'out_for_delivery'] }
+        status: { in: ['restaurant_confirmed', 'preparing', 'ready', 'rider_assigned', 'picked_up', 'out_for_delivery'] as any[] }
       },
       include: {
-        restaurant: { select: { name: true, address_line: true, city: true, phone: true } },
+        restaurant: { select: { name: true, address_line: true, city: true, phone: true, latitude: true, longitude: true } },
         delivery_address: true,
-        customer: { select: { name: true, phone: true } }
+        customer: { select: { name: true, phone: true } },
+        order_items: { include: { menu_item: { select: { name: true } } } },
       }
     });
-    res.json({ success: true, data: order }); // order can be null
+    res.json({ success: true, data: sanitizeOrderForRider(order) }); // order can be null
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch active order' } });
   }
@@ -238,7 +255,10 @@ router.post('/orders/:id/accept', async (req: Request, res: Response) => {
     const id = req.params.id as string;
 
     // Ensure it's not already assigned
-    const order = await prisma.order.findUnique({ where: { id } });
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: { customer: true }
+    });
     if (!order || order.delivery_partner_id) {
       return res.status(400).json({ success: false, error: { code: 'UNAVAILABLE', message: 'Order is no longer available' } });
     }
@@ -246,7 +266,13 @@ router.post('/orders/:id/accept', async (req: Request, res: Response) => {
     const [updatedOrder] = await prisma.$transaction([
       prisma.order.update({
         where: { id },
-        data: { delivery_partner_id: partnerId, status: 'out_for_delivery' }
+        data: { delivery_partner_id: partnerId, status: 'out_for_delivery' },
+        include: {
+          restaurant: { select: { name: true, address_line: true, city: true, phone: true } },
+          delivery_address: true,
+          customer: { select: { name: true, phone: true } },
+          order_items: { include: { menu_item: { select: { name: true } } } },
+        }
       }),
       prisma.deliveryAssignment.create({
         data: {
@@ -260,13 +286,76 @@ router.post('/orders/:id/accept', async (req: Request, res: Response) => {
       })
     ]);
 
-    res.json({ success: true, data: updatedOrder });
+    if (order.customer?.phone && order.delivery_otp) {
+      await smsQueue.add('send-delivery-otp', {
+        type: 'delivery',
+        phone: order.customer.phone,
+        otp: order.delivery_otp,
+      });
+    }
+
+    await notificationQueue.add('notify', {
+      type: 'both',
+      userId: order.customer_id,
+      userRole: 'customer',
+      title: 'Out for Delivery',
+      body: `Your rider is on the way! Share Delivery OTP ${order.delivery_otp} upon arrival.`,
+      data: { type: 'order_status', orderId: order.id, status: 'out_for_delivery', delivery_otp: order.delivery_otp },
+    });
+
+    try {
+      const io = getIO();
+      const eventPayload = { orderId: updatedOrder.id, status: 'out_for_delivery' };
+      io.to(`customer_${order.customer_id}`).emit('order:out_for_delivery', eventPayload);
+      io.to(`restaurant_${order.restaurant_id}`).emit('order:out_for_delivery', eventPayload);
+      io.to('admin').emit('order:out_for_delivery', eventPayload);
+    } catch (_) {}
+
+    res.json({ success: true, data: sanitizeOrderForRider(updatedOrder) });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to accept order' } });
   }
 });
 
-// PATCH /delivery/orders/:id/status — update active order status
+// POST /delivery/orders/:id/verify-otp — Step 1: validate customer's 4-digit OTP before payment/completion
+router.post('/orders/:id/verify-otp', async (req: Request, res: Response) => {
+  try {
+    const id = req.params.id as string;
+    const rawOtp = String(req.body?.otp || '').trim();
+    const partner = await getPartner((req.user as any).id);
+    if (!partner) return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
+
+    const order = await prisma.order.findFirst({
+      where: { id, delivery_partner_id: partner.id },
+    });
+    if (!order) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found or not assigned to you' } });
+    }
+    if (!['picked_up', 'out_for_delivery'].includes(order.status)) {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_STATE', message: 'Order must be out for delivery before verifying OTP' } });
+    }
+    if (!/^\d{4}$/.test(rawOtp) || rawOtp !== String(order.delivery_otp || '').trim()) {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_OTP', message: 'Invalid delivery OTP. Please ask customer for the 4-digit OTP.' } });
+    }
+
+    const codPaymentRequired = order.payment_method === 'cod' && order.payment_status !== 'success';
+    res.json({
+      success: true,
+      data: {
+        order_id: order.id,
+        otp_verified: true,
+        payment_method: order.payment_method,
+        payment_status: order.payment_status,
+        total_amount: Number(order.total_amount || 0),
+        cod_payment_required: codPaymentRequired,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to verify delivery OTP' } });
+  }
+});
+
+// PATCH /delivery/orders/:id/status — Step 2: verify OTP, record COD payment collection, and complete order
 router.patch('/orders/:id/status', async (req: Request, res: Response) => {
   try {
     const { status, otp } = req.body;
@@ -277,7 +366,8 @@ router.patch('/orders/:id/status', async (req: Request, res: Response) => {
     
     // Ensure the order is assigned to this partner
     const order = await prisma.order.findFirst({
-      where: { id, delivery_partner_id: partner.id }
+      where: { id, delivery_partner_id: partner.id },
+      include: { customer: true }
     });
 
     if (!order) {
@@ -285,25 +375,76 @@ router.patch('/orders/:id/status', async (req: Request, res: Response) => {
     }
 
     if (status === 'delivered') {
-      if (!otp || String(otp) !== order.delivery_otp) {
+      if (!otp || String(otp).trim() !== String(order.delivery_otp || '').trim()) {
         return res.status(400).json({ success: false, error: { code: 'INVALID_OTP', message: 'Invalid or missing delivery OTP' } });
       }
     }
 
     const updatedOrder = await prisma.order.update({
       where: { id },
-      data: { status }
+      data: {
+        status,
+        ...(status === 'delivered' && order.payment_method === 'cod'
+          ? { payment_status: 'success' }
+          : {}),
+      }
     });
 
-    // If delivered, update assignment status
-    if (status === 'delivered') {
-      await prisma.deliveryAssignment.update({
-        where: { order_id: id },
-        data: { status: 'delivered' }
+    if (status === 'out_for_delivery' && order.status !== 'out_for_delivery') {
+      if (order.customer?.phone && order.delivery_otp) {
+        await smsQueue.add('send-delivery-otp', {
+          type: 'delivery',
+          phone: order.customer.phone,
+          otp: order.delivery_otp,
+        });
+      }
+      await notificationQueue.add('notify', {
+        type: 'both',
+        userId: order.customer_id,
+        userRole: 'customer',
+        title: 'Out for Delivery',
+        body: `Your order is out for delivery. Delivery OTP: ${order.delivery_otp}`,
+        data: { type: 'order_status', orderId: order.id, status: 'out_for_delivery', delivery_otp: order.delivery_otp },
       });
     }
 
-    res.json({ success: true, data: updatedOrder });
+    // If delivered, update assignment status & trigger payout + notifications
+    if (status === 'delivered') {
+      const assignment = await prisma.deliveryAssignment.findUnique({ where: { order_id: id } });
+      if (assignment) {
+        await prisma.deliveryAssignment.update({
+          where: { order_id: id },
+          data: { status: 'delivered' }
+        });
+        await payoutQueue.add('delivery-payout', { assignment_id: assignment.id }, {
+          jobId: `payout-${assignment.id}`,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 5000 }
+        });
+      }
+      await notificationQueue.add('notify', {
+        type: 'both',
+        userId: order.customer_id,
+        userRole: 'customer',
+        title: 'Order Delivered',
+        body: 'Your order has been delivered. Enjoy your meal!',
+        data: { type: 'order_status', orderId: order.id, status: 'delivered' },
+      });
+    }
+
+    try {
+      const io = getIO();
+      const eventPayload = {
+        orderId: updatedOrder.id,
+        status: updatedOrder.status,
+        payment_status: updatedOrder.payment_status,
+      };
+      io.to(`customer_${order.customer_id}`).emit(`order:${updatedOrder.status}`, eventPayload);
+      io.to(`restaurant_${order.restaurant_id}`).emit(`order:${updatedOrder.status}`, eventPayload);
+      io.to('admin').emit(`order:${updatedOrder.status}`, eventPayload);
+    } catch (_) {}
+
+    res.json({ success: true, data: sanitizeOrderForRider(updatedOrder) });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update order status' } });
   }

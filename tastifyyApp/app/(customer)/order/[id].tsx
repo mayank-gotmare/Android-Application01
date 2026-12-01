@@ -575,6 +575,9 @@ export default function OrderDetailsScreen() {
             </View>
             <Text style={styles.otpSub}>
               Share this 4-digit verification code with your delivery partner upon arrival
+              {order.payment_method === 'cod' && order.payment_status !== 'success'
+                ? ` • Pay ₹${Number(order.total_amount || 0).toFixed(2)} on delivery`
+                : ' • Paid online'}
             </Text>
             <View style={styles.otpBoxesRow}>
               {String(order.delivery_otp).split('').map((digit, idx) => (

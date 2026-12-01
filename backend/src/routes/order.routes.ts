@@ -15,8 +15,6 @@ const razorpay = new Razorpay({
   key_secret: process.env.RAZORPAY_KEY_SECRET || 'rzp_secret_mock',
 });
 
-const deliveryOtp = '0001';
-
 const router = Router();
 
 // Apply auth to all order routes
@@ -393,6 +391,8 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
           }
         }
       }
+
+      const deliveryOtp = String(crypto.randomInt(1000, 10000));
 
       // 2. Create the order
       return await tx.order.create({
@@ -814,6 +814,7 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       where: { id: id as string },
       data: {
         status,
+        ...(status === 'delivered' && order.payment_method === 'cod' ? { payment_status: 'success' } : {}),
         cancellation_reason: cancellation_reason || null,
         cancelled_by: status === 'cancelled' ? (user.role === 'restaurant_partner' ? 'restaurant' : user.role === 'admin' ? 'admin' : 'customer') : null
       }
