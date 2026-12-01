@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../api/axios';
 import socketService from '../api/socket';
+import { useActiveOrderStore } from './activeOrderStore';
+import { useNotificationStore } from './notificationStore';
 
 export type UserRole = 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
 
@@ -50,6 +52,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await AsyncStorage.removeItem('token');
     set({ user: null, token: null, initialized: true });
     socketService.disconnect();
+    // Clear UI session caches only; customer orders remain active in backend database
+    useActiveOrderStore.setState({ activeOrder: null });
+    useNotificationStore.getState().clearNotifications();
   },
 
   initAuth: async () => {

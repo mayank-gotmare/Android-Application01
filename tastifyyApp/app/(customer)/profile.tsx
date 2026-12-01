@@ -37,6 +37,8 @@ export default function ProfileScreen() {
         fetchProfileData();
       }
     } else {
+      hasLoadedRef.current = false;
+      setAddresses([]);
       setLoading(false);
     }
   }, [userId, userRole]);
@@ -209,7 +211,7 @@ export default function ProfileScreen() {
         if (user) {
           await logout();
         }
-        toast.info('Logged Out', 'Hope to see you again soon!');
+        toast.info('Logged Out', 'Any active orders stay active and will resume when you sign back in.');
         router.replace('/(auth)/login');
       },
     });

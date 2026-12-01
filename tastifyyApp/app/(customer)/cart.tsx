@@ -196,6 +196,10 @@ export default function CartScreen() {
         };
         fetchAddresses();
       }
+    } else {
+      hasLoadedRef.current = false;
+      setAddresses([]);
+      setSelectedAddressId(null);
     }
   }, [userId, userRole]);
 

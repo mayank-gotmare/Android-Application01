@@ -55,7 +55,9 @@ export default function CustomerOrders() {
   const [review, setReview] = useState('');
 
   const fetchOrders = async () => {
-    if (!user?.id) {
+    const authState = useAuthStore.getState();
+    if (!authState.user?.id || !authState.token) {
+      setOrders([]);
       setLoading(false);
       setRefreshing(false);
       return;
@@ -63,8 +65,10 @@ export default function CustomerOrders() {
     try {
       const res = await api.get('/orders/my-orders');
       setOrders(Array.isArray(res.data?.data) ? res.data.data : []);
-    } catch (err) {
-      console.error('Failed to fetch customer orders:', err);
+    } catch (err: any) {
+      if (err?.response?.status !== 401) {
+        console.warn('Failed to fetch customer orders:', err?.message || err);
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -78,8 +82,10 @@ export default function CustomerOrders() {
   );
 
   useEffect(() => {
-    const socket = socketService.getSocket();
-    if (!socket) return;
+    if (!user?.id) {
+      setOrders([]);
+      return;
+    }
 
     const statusEvents = [
       'order:restaurant_confirmed',
@@ -111,12 +117,28 @@ export default function CustomerOrders() {
       }));
     };
 
-    statusEvents.forEach((event) => socket.on(event, handleStatusUpdate));
-    socket.on('rider_location_update', handleRiderLocation);
+    const bindListeners = () => {
+      const sock = socketService.getSocket();
+      if (!sock) return null;
+      statusEvents.forEach((event) => sock.on(event, handleStatusUpdate));
+      sock.on('rider_location_update', handleRiderLocation);
+      return sock;
+    };
+
+    let boundSocket = bindListeners();
+    const retryTimer = !boundSocket
+      ? setTimeout(() => {
+          boundSocket = bindListeners();
+        }, 1200)
+      : null;
 
     return () => {
-      statusEvents.forEach((event) => socket.off(event, handleStatusUpdate));
-      socket.off('rider_location_update', handleRiderLocation);
+      if (retryTimer) clearTimeout(retryTimer);
+      const sock = boundSocket || socketService.getSocket();
+      if (sock) {
+        statusEvents.forEach((event) => sock.off(event, handleStatusUpdate));
+        sock.off('rider_location_update', handleRiderLocation);
+      }
     };
   }, [user?.id]);
 

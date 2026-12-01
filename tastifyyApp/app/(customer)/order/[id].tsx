@@ -27,9 +27,9 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
+    Math.cos((lat2 * Math.PI) / 180) *
+    Math.sin(dLon / 2) *
+    Math.sin(dLon / 2);
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
@@ -60,6 +60,13 @@ export default function OrderDetailsScreen() {
   };
 
   const fetchOrder = async (quiet = false) => {
+    const authState = useAuthStore.getState();
+    if (!id || !authState.token || !authState.user?.id) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
     try {
       const res = await api.get(`/orders/customer/${id}`);
       const ord = res.data.data;
@@ -73,7 +80,12 @@ export default function OrderDetailsScreen() {
           }
         );
       }
-    } catch (err) {
+    } catch (err: any) {
+      const latestAuth = useAuthStore.getState();
+      if (err?.response?.status === 401 || !latestAuth.token || !latestAuth.user?.id) {
+        // Ignore auth-related fetch cancellations silently when logged out
+        return;
+      }
       if (!quiet) {
         popup.error('Error', 'Failed to load order details');
         if (router.canGoBack()) {
@@ -100,9 +112,13 @@ export default function OrderDetailsScreen() {
   }, []);
 
   useEffect(() => {
+    if (!user?.id || !id) {
+      setLoading(false);
+      return;
+    }
+
     fetchOrder();
 
-    const socket = socketService.getSocket();
     const handleStatusUpdate = (data: any) => {
       if (data?.orderId === id) {
         setOrder((prev: any) => {
@@ -135,21 +151,33 @@ export default function OrderDetailsScreen() {
       'order_status_update',
     ];
 
-    if (socket) {
-      statusEvents.forEach((ev) => socket.on(ev, handleStatusUpdate));
-      socket.on('rider_location_update', handleRiderLoc);
-    }
+    const bindListeners = () => {
+      const sock = socketService.getSocket();
+      if (!sock) return null;
+      statusEvents.forEach((ev) => sock.on(ev, handleStatusUpdate));
+      sock.on('rider_location_update', handleRiderLoc);
+      return sock;
+    };
 
-    // Fallback polling every 10s while order is active
+    let boundSocket = bindListeners();
+    const retryTimer = !boundSocket
+      ? setTimeout(() => {
+          boundSocket = bindListeners();
+        }, 1200)
+      : null;
+
+    // Fallback polling every 10s while order is active and customer is authenticated
     const pollId = setInterval(() => {
       fetchOrder(true);
     }, 10000);
 
     return () => {
+      if (retryTimer) clearTimeout(retryTimer);
       clearInterval(pollId);
-      if (socket) {
-        statusEvents.forEach((ev) => socket.off(ev, handleStatusUpdate));
-        socket.off('rider_location_update', handleRiderLoc);
+      const sock = boundSocket || socketService.getSocket();
+      if (sock) {
+        statusEvents.forEach((ev) => sock.off(ev, handleStatusUpdate));
+        sock.off('rider_location_update', handleRiderLoc);
       }
     };
   }, [id, user?.id]);
