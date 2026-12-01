@@ -1,21 +1,21 @@
 services:
   - type: web
-    name: tastifyy-backend
+    name: tastifyy-test-backend
     runtime: node
     rootDir: backend
     plan: free
     buildCommand: npm install && npx prisma generate && npm run build
-    startCommand: npx prisma migrate deploy && npm start
+    startCommand: npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
       - key: PORT
         value: "5000"
-      - key: CORS_ORIGIN
-        value: https://www.tastifyy.in,https://tastifyy.in
       - key: WHATSAPP_API_VERSION
         value: v23.0
+      - key: CORS_ORIGIN
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: SUPABASE_URL

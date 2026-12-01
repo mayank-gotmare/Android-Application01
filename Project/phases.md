@@ -1,4 +1,4 @@
-﻿# Phases — Tastifyy Development Roadmap
+# Phases — Tastifyy Development Roadmap
 
 ```
 Last Updated: 2026-12-01
@@ -162,12 +162,12 @@ Known Issues:
 
 | Feature | Status |
 |---|---|
-| Vercel website deployment (`tastifyy.in` / `www.tastifyy.in`) | COMPLETE (live HTTP 200 + `/sitemap.xml` rewrite) |
-| Render active backend (`tastifyyps.onrender.com`) | IN PROGRESS (healthy HTTP 200; needs redeploy from `main` to serve latest commits) |
-| Legacy Render cleanup (`tastifyy-ivyy.onrender.com`) | PENDING (`website/.env.example` cleanup) |
+| Original Production (`tastifyy.in` + `tastifyyps.onrender.com`) | LIVE (kept separate & untouched during testing rollout) |
+| Isolated Testing Blueprint (`render.yaml` → `tastifyy-test-backend`) | READY (awaiting testing Supabase + new Render Web Service + test Vercel project) |
+| Legacy Render reference (`tastifyy-ivyy.onrender.com` in `website/.env.example`) | PENDING cleanup |
 | `trust proxy: 1` & Helmet COOP configuration | COMPLETE |
-| CORS & rate limiting (`1000` global / `60` auth) | COMPLETE in code (awaiting Render redeploy) |
-| Expo EAS APK build config (`com.tastifyy.app`, `eas.json`) | COMPLETE (ready for preview/production build) |
+| CORS & rate limiting (`1000` global / `60` auth) | COMPLETE in code (ready for testing deploy) |
+| Expo EAS APK build config (`com.tastifyy.app`, `eas.json`) | COMPLETE (`preview` APK profile ready for testing URL) |
 | Managed Redis + BullMQ durability | PLANNED (currently `MemoryRedis` / `MemoryQueue` in-process) |
 
 ---
