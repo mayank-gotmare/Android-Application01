@@ -108,6 +108,10 @@ async function main() {
         service_radius_km: 10,
         is_open: true,
         status: 'active',
+        approval_status: 'approved',
+        account_status: 'active',
+        visibility_status: 'visible',
+        operating_status: 'open',
         commission_rate: 15.5,
         is_pure_veg: false,
         cuisine_tags: ['Indian', 'Tandoor'],
@@ -164,7 +168,7 @@ async function main() {
         vehicle_type: 'bike',
         vehicle_number: 'MH-01-AB-1234',
         current_latitude: 21.0833,
-        current_longitude: 72.834,
+        current_longitude: 79.9667,
         is_online: false,
         status: 'active'
       }
