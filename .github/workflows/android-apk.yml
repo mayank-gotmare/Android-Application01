@@ -22,7 +22,7 @@ jobs:
   build-android:
     name: Android (${{ inputs.profile }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
 
     steps:
       - name: Check EXPO_TOKEN secret
@@ -50,27 +50,35 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Cache Gradle & Android build cache
+      - name: Install ccache for fast native C++/NDK caching
+        run: sudo apt-get update && sudo apt-get install -y ccache
+
+      - name: Cache Gradle, Android build cache, and ccache
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('tastifyyApp/package-lock.json', 'tastifyyApp/app.json') }}
+            ~/.android/build-cache
+            ~/.ccache
+          key: android-fast-${{ runner.os }}-${{ hashFiles('tastifyyApp/package-lock.json', 'tastifyyApp/app.json') }}
           restore-keys: |
-            gradle-${{ runner.os }}-
-
-      - name: Install dependencies
-        working-directory: tastifyyApp
-        run: npm ci
+            android-fast-${{ runner.os }}-
 
       - name: Install EAS CLI
         run: npm install -g eas-cli
 
-      - name: Run local EAS Android build (uses remote EAS keystore)
+      - name: Run local EAS Android build (arm64-v8a + ccache + remote EAS keystore)
         working-directory: tastifyyApp
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: 2G
+          GRADLE_OPTS: -Dorg.gradle.daemon=false -Xmx4096m -XX:+HeapDumpOnOutOfMemoryError
+          ORG_GRADLE_PROJECT_org_gradle_parallel: "true"
+          ORG_GRADLE_PROJECT_org_gradle_caching: "true"
         run: |
           mkdir -p build
           EXT="apk"

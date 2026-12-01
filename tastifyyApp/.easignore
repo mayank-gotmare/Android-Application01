@@ -1,0 +1,12 @@
+node_modules/
+.expo/
+.git/
+android/
+ios/
+build/
+*.apk
+*.aab
+*.tsbuildinfo
+npm-debug.*
+yarn-debug.*
+yarn-error.*
