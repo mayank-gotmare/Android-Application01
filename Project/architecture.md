@@ -276,7 +276,7 @@ update_location           — Delivery partner sends GPS coordinates
 
 | Directory / Layer | Host / Platform | Live URL / Target | Build / Start Mechanism | Status |
 |---|---|---|---|---|
-| `backend/` | Render Web Service | `https://tastifyyps.onrender.com` | `npm run build` (`tsc`) → `npm start` (`node dist/index.js`); `backend/Dockerfile` (`node:20-alpine`, port `5000`) also provided | Live; serving pre-update commit (`ratelimit-limit: 20` on auth) — redeploy from `main` required |
+| `backend/` | Render Web Service | `https://tastifyyps.onrender.com` | `npm run build` (`tsc`) → `npm start` (`node dist/index.js`); `backend/Dockerfile` (`node:22-alpine`, port `5000`) also provided | Live; serving pre-update commit (`ratelimit-limit: 20` on auth) — redeploy from `main` required |
 | `website/` | Vercel | `https://www.tastifyy.in` (`tastifyy.in` redirects 308 → `www`) | Vite SPA (`npm run build` → `tsc -b && vite build`); `vercel.json` sets COOP header & proxies `/sitemap.xml` → Render `/api/seo/sitemap.xml` | Live (HTTP 200 on app & `/sitemap.xml`); `.env.example` still references suspended `tastifyy-ivyy.onrender.com` |
 | `tastifyyApp/` | Expo Go (Dev) & Expo EAS (APK/Production) | Android `com.tastifyy.app` / iOS `com.tastifyy.app` | `tastifyyApp/eas.json`: `preview` (`buildType: "apk"`), `production`, `development`; targets `https://tastifyyps.onrender.com` via `constants/config.ts` & `.env` | Configured; native Google Sign-In & Razorpay require EAS APK/AAB build |
 | Database / Storage / Auth | Supabase | `https://wattwydmteijzerdvlvn.supabase.co` | Prisma 7 schema (`backend/prisma/schema.prisma`), `restaurant-assets` Storage bucket, Auth | Live & connected |
