@@ -17,10 +17,25 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../../api/axios';
+import { API_BASE_URL } from '../../constants/config';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
 import { ToastBanner } from '../../components/ui/PopUpMessage';
+
+const DEFAULT_CATEGORY_PRESETS = [
+  'Starters',
+  'Main Course',
+  'Breads & Roti',
+  'Rice & Biryani',
+  'Fast Food',
+  'Chinese',
+  'South Indian',
+  'Desserts',
+  'Beverages',
+  'Combos',
+];
 
 interface Category {
   id: string;
@@ -57,7 +72,9 @@ export default function RestaurantMenuManager() {
   const [itemDesc, setItemDesc] = useState('');
   const [itemPrice, setItemPrice] = useState('');
   const [itemCategory, setItemCategory] = useState('');
-  const [inlineCategoryName, setInlineCategoryName] = useState('Main Course');
+  const [selectedPresetCat, setSelectedPresetCat] = useState<string | null>(null);
+  const [customCategoryMode, setCustomCategoryMode] = useState(false);
+  const [inlineCategoryName, setInlineCategoryName] = useState('');
   const [itemModalError, setItemModalError] = useState<string | null>(null);
   const [itemIsVeg, setItemIsVeg] = useState(true);
   const [selectedPhoto, setSelectedPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
@@ -164,12 +181,23 @@ export default function RestaurantMenuManager() {
   // Open item modal for add/edit
   const openItemModal = (item?: MenuItem) => {
     setItemModalError(null);
+    setCustomCategoryMode(false);
+    setInlineCategoryName('');
     if (item) {
       setEditingItem(item);
       setItemName(item.name);
       setItemDesc(item.description || '');
       setItemPrice(String(item.price));
-      setItemCategory(item.category_id || categories[0]?.id || '');
+      if (item.category_id) {
+        setItemCategory(item.category_id);
+        setSelectedPresetCat(null);
+      } else if (categories[0]?.id) {
+        setItemCategory(categories[0].id);
+        setSelectedPresetCat(null);
+      } else {
+        setItemCategory('');
+        setSelectedPresetCat('Main Course');
+      }
       setItemIsVeg(item.is_veg);
       setSelectedPhoto(null);
       setExistingPhotoUrl(item.image_url || null);
@@ -178,8 +206,13 @@ export default function RestaurantMenuManager() {
       setItemName('');
       setItemDesc('');
       setItemPrice('');
-      setItemCategory(categories[0]?.id || '');
-      setInlineCategoryName('Main Course');
+      if (categories[0]?.id) {
+        setItemCategory(categories[0].id);
+        setSelectedPresetCat(null);
+      } else {
+        setItemCategory('');
+        setSelectedPresetCat('Main Course');
+      }
       setItemIsVeg(true);
       setSelectedPhoto(null);
       setExistingPhotoUrl(null);
@@ -202,35 +235,51 @@ export default function RestaurantMenuManager() {
       return;
     }
 
-    let resolvedCategoryId = itemCategory || categories[0]?.id || '';
+    let resolvedCategoryId = itemCategory;
+    const presetOrCustomName = customCategoryMode
+      ? inlineCategoryName.trim()
+      : selectedPresetCat?.trim() || '';
+
+    if (!resolvedCategoryId && !presetOrCustomName) {
+      resolvedCategoryId = categories[0]?.id || '';
+    }
+
+    if (!resolvedCategoryId && !presetOrCustomName) {
+      setItemModalError('Please select or enter a Category.');
+      return;
+    }
 
     setSavingItem(true);
     try {
-      // Auto-create category if restaurant has no categories yet so item creation never blocks
-      if (!resolvedCategoryId) {
-        const catNameToCreate = inlineCategoryName.trim() || 'Main Course';
-        const catRes = await api.post('/menu/categories', { name: catNameToCreate });
-        const createdCat = catRes.data?.data;
-        if (createdCat?.id) {
-          resolvedCategoryId = createdCat.id;
-          setCategories((prev) => [...prev, createdCat]);
-          setItemCategory(createdCat.id);
+      // Create DB category seamlessly if user picked a preset chip or custom category
+      if (!resolvedCategoryId && presetOrCustomName) {
+        const existingMatch = categories.find(
+          (c) => c.name.trim().toLowerCase() === presetOrCustomName.toLowerCase()
+        );
+        if (existingMatch) {
+          resolvedCategoryId = existingMatch.id;
         } else {
-          setItemModalError('Please create a Category first before adding items.');
-          setSavingItem(false);
-          return;
+          const catRes = await api.post('/menu/categories', { name: presetOrCustomName });
+          const createdCat = catRes.data?.data;
+          if (createdCat?.id) {
+            resolvedCategoryId = createdCat.id;
+            setCategories((prev) => [...prev, createdCat]);
+            setItemCategory(createdCat.id);
+            setSelectedPresetCat(null);
+            setCustomCategoryMode(false);
+          } else {
+            setItemModalError('Could not create the selected category. Please try again.');
+            setSavingItem(false);
+            return;
+          }
         }
       }
 
-      const formData = new FormData();
-      formData.append('name', trimmedName);
-      formData.append('description', itemDesc.trim());
-      formData.append('price', String(parsedPrice));
-      formData.append('category_id', resolvedCategoryId);
-      formData.append('is_veg', String(itemIsVeg));
-      formData.append('is_available', String(editingItem ? editingItem.is_available : true));
+      const isAvailable = editingItem ? editingItem.is_available : true;
+      let savedItem: any = null;
 
       if (selectedPhoto) {
+        // Use React Native native fetch for FormData image uploads to prevent Axios boundary issues
         const rawSource = (selectedPhoto.fileName || selectedPhoto.uri || '').split('?')[0];
         const rawExt = rawSource.split('.').pop()?.toLowerCase() || '';
         const mimeLower = (selectedPhoto.mimeType || '').toLowerCase();
@@ -249,19 +298,66 @@ export default function RestaurantMenuManager() {
           mimeType = 'image/jpeg';
         }
 
+        const formData = new FormData();
+        formData.append('name', trimmedName);
+        formData.append('description', itemDesc.trim());
+        formData.append('price', String(parsedPrice));
+        formData.append('category_id', resolvedCategoryId);
+        formData.append('is_veg', String(itemIsVeg));
+        formData.append('is_available', String(isAvailable));
         formData.append('image', {
           uri: selectedPhoto.uri,
           name: `dish_${Date.now()}.${ext}`,
           type: mimeType,
         } as any);
+
+        const token = await AsyncStorage.getItem('token');
+        const endpoint = editingItem
+          ? `${API_BASE_URL}/menu/items/${editingItem.id}`
+          : `${API_BASE_URL}/menu/items`;
+
+        const response = await fetch(endpoint, {
+          method: editingItem ? 'PUT' : 'POST',
+          headers: {
+            Accept: 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: formData,
+        });
+
+        const resJson = await response.json().catch(() => ({}));
+        if (!response.ok || resJson?.success === false) {
+          throw new Error(
+            resJson?.error?.message ||
+              resJson?.message ||
+              `Upload failed (HTTP ${response.status})`
+          );
+        }
+        savedItem = resJson?.data;
+      } else {
+        // Use clean JSON payload when no image file is attached
+        const jsonPayload = {
+          name: trimmedName,
+          description: itemDesc.trim(),
+          price: parsedPrice,
+          category_id: resolvedCategoryId,
+          is_veg: itemIsVeg,
+          is_available: isAvailable,
+        };
+        if (editingItem) {
+          const res = await api.put(`/menu/items/${editingItem.id}`, jsonPayload);
+          savedItem = res.data?.data;
+        } else {
+          const res = await api.post('/menu/items', jsonPayload);
+          savedItem = res.data?.data;
+        }
       }
 
       if (editingItem) {
-        const res = await api.put(`/menu/items/${editingItem.id}`, formData);
-        const updated = res.data?.data || {
+        const updated = savedItem || {
           ...editingItem,
           name: trimmedName,
-          description: itemDesc,
+          description: itemDesc.trim(),
           price: parsedPrice,
           category_id: resolvedCategoryId,
           is_veg: itemIsVeg,
@@ -270,9 +366,7 @@ export default function RestaurantMenuManager() {
         setItemModalOpen(false);
         toast.success('Dish Updated! 🍲', `"${trimmedName}" updated`);
       } else {
-        const res = await api.post('/menu/items', formData);
-        const created = res.data?.data;
-        if (created) setItems((prev) => [...prev, created]);
+        if (savedItem) setItems((prev) => [...prev, savedItem]);
         setItemModalOpen(false);
         toast.success('Dish Added! 🎉', `"${trimmedName}" added to menu`);
       }
@@ -853,70 +947,108 @@ export default function RestaurantMenuManager() {
               />
 
               <Text style={styles.inputLabel}>Category *</Text>
-              {categories.length > 0 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.modalCatRow}
-                >
-                  {categories.map((cat) => (
+              <View style={styles.catGridWrap}>
+                {categories.map((cat) => {
+                  const isActive = !customCategoryMode && !selectedPresetCat && itemCategory === cat.id;
+                  return (
                     <TouchableOpacity
                       key={cat.id}
                       style={[
                         styles.catSelectChip,
-                        itemCategory === cat.id && styles.catSelectChipActive,
+                        isActive && styles.catSelectChipActive,
                       ]}
                       onPress={() => {
                         setItemCategory(cat.id);
+                        setSelectedPresetCat(null);
+                        setCustomCategoryMode(false);
                         if (itemModalError) setItemModalError(null);
                       }}
                     >
                       <Text
                         style={[
                           styles.catSelectChipText,
-                          itemCategory === cat.id && styles.catSelectChipTextActive,
+                          isActive && styles.catSelectChipTextActive,
                         ]}
                       >
                         {cat.name}
                       </Text>
                     </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              ) : (
-                <View style={{ marginBottom: 4 }}>
-                  <TextInput
-                    style={styles.modalInput}
-                    placeholder="Category name (e.g. Main Course)"
-                    placeholderTextColor={BrandColors.textMuted}
-                    value={inlineCategoryName}
-                    onChangeText={setInlineCategoryName}
-                  />
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.modalCatRow}
-                  >
-                    {['Main Course', 'Starters', 'Fast Food', 'Beverages'].map((preset) => (
-                      <TouchableOpacity
-                        key={preset}
+                  );
+                })}
+
+                {DEFAULT_CATEGORY_PRESETS.filter(
+                  (preset) =>
+                    !categories.some(
+                      (c) => c.name.trim().toLowerCase() === preset.toLowerCase()
+                    )
+                ).map((preset) => {
+                  const isActive = !customCategoryMode && selectedPresetCat === preset;
+                  return (
+                    <TouchableOpacity
+                      key={preset}
+                      style={[
+                        styles.catSelectChip,
+                        isActive && styles.catSelectChipActive,
+                      ]}
+                      onPress={() => {
+                        setItemCategory('');
+                        setSelectedPresetCat(preset);
+                        setCustomCategoryMode(false);
+                        if (itemModalError) setItemModalError(null);
+                      }}
+                    >
+                      <Text
                         style={[
-                          styles.catSelectChip,
-                          inlineCategoryName === preset && styles.catSelectChipActive,
+                          styles.catSelectChipText,
+                          isActive && styles.catSelectChipTextActive,
                         ]}
-                        onPress={() => setInlineCategoryName(preset)}
                       >
-                        <Text
-                          style={[
-                            styles.catSelectChipText,
-                            inlineCategoryName === preset && styles.catSelectChipTextActive,
-                          ]}
-                        >
-                          {preset}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
+                        {preset}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+
+                <TouchableOpacity
+                  style={[
+                    styles.catSelectChip,
+                    styles.catCustomChip,
+                    customCategoryMode && styles.catSelectChipActive,
+                  ]}
+                  onPress={() => {
+                    setCustomCategoryMode(true);
+                    setItemCategory('');
+                    setSelectedPresetCat(null);
+                    if (itemModalError) setItemModalError(null);
+                  }}
+                >
+                  <Ionicons
+                    name="add"
+                    size={13}
+                    color={customCategoryMode ? BrandColors.surface : BrandColors.primaryDark}
+                  />
+                  <Text
+                    style={[
+                      styles.catSelectChipText,
+                      { color: customCategoryMode ? BrandColors.surface : BrandColors.primaryDark },
+                    ]}
+                  >
+                    Custom
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {customCategoryMode && (
+                <TextInput
+                  style={[styles.modalInput, { marginTop: 8 }]}
+                  placeholder="Enter new category name (e.g. Thali, Pizza)"
+                  placeholderTextColor={BrandColors.textMuted}
+                  value={inlineCategoryName}
+                  onChangeText={(t) => {
+                    setInlineCategoryName(t);
+                    if (itemModalError) setItemModalError(null);
+                  }}
+                />
               )}
 
               <Text style={styles.inputLabel}>Description (Optional)</Text>
@@ -1381,13 +1513,27 @@ const styles = StyleSheet.create({
     paddingTop: 10,
   },
   modalCatRow: { paddingVertical: 4, gap: 8 },
+  catGridWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 2,
+    marginBottom: 4,
+  },
   catSelectChip: {
-    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 13,
     paddingVertical: 8,
     borderRadius: 20,
     backgroundColor: BrandColors.background,
     borderWidth: 1,
     borderColor: BrandColors.border,
+  },
+  catCustomChip: {
+    backgroundColor: BrandColors.backgroundMuted,
+    borderColor: '#FFD7A8',
   },
   catSelectChipActive: {
     backgroundColor: BrandColors.primary,

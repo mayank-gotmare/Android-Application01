@@ -18,7 +18,8 @@ export function validateFile(
   mimetype: string,
   size: number
 ): { valid: boolean; error?: string } {
-  if (!ALLOWED_TYPES.includes(mimetype)) {
+  const normalizedMime = String(mimetype || '').split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_TYPES.includes(normalizedMime)) {
     return { valid: false, error: 'Invalid file type. Only JPG, PNG, and WEBP are allowed.' };
   }
   if (size > MAX_FILE_SIZE) {

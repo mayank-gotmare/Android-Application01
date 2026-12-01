@@ -36,12 +36,12 @@ const attachRestaurantId = async (req: Request, res: Response, next: NextFunctio
   const user = req.user as any;
   try {
     const partner = await findRestaurantPartner(user);
-    
+
     if (!partner || !partner.restaurant) {
       res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'No active restaurant found for this user' } });
       return;
     }
-    
+
     // Attach restaurant_id to request
     (req as any).restaurant_id = partner.restaurant.id;
     next();
@@ -159,7 +159,7 @@ router.delete('/categories/:id', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Category not found' } });
       return;
     }
-    
+
     const itemsCount = await prisma.menuItem.count({ where: { category_id: id as string } });
     if (itemsCount > 0) {
       res.status(400).json({ success: false, error: { code: 'BAD_REQUEST', message: 'Cannot delete category with items' } });
