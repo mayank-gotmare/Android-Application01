@@ -10,14 +10,14 @@ describe('Auth API Endpoints', () => {
   const mockPhone = '+919999999999';
   const mockOtp = '123456';
 
-  describe('POST /api/auth/send-otp', () => {
+  describe('POST /api/auth/otp/send', () => {
     it('should rate limit on excessive requests', async () => {
-      // Because we put authLimiter (max 20) on /api/auth, the 21st request should fail.
-      for (let i = 0; i < 20; i++) {
-        await request(app).post('/api/auth/send-otp').send({ phone: mockPhone });
+      // authLimiter allows max 60 requests per 15min window on /api/auth; the 61st returns 429.
+      for (let i = 0; i < 60; i++) {
+        await request(app).post('/api/auth/otp/send').send({ phone: mockPhone });
       }
       
-      const res = await request(app).post('/api/auth/send-otp').send({ phone: mockPhone });
+      const res = await request(app).post('/api/auth/otp/send').send({ phone: mockPhone });
       expect(res.status).toBe(429); // Too Many Requests
     });
   });

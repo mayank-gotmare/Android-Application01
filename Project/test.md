@@ -233,11 +233,9 @@ SEO validation: website and backend builds passed; focused backend SEO tests pas
 
 | Suite | Status | Notes |
 |---|---|---|
-| Auth controller tests | [ ] Not run in prod | Written but needs prod validation |
-| Order creation tests | [ ] | |
-| Payment verification tests | [ ] | |
-| Refund logic tests | [ ] | |
-| Rate limiting tests | [ ] | |
+| Full backend Jest suite (`21` suites, `115` tests) | [x] Verified | `cd backend && npm test`: 21 passed, 115 passed (2026-12-01) |
+| Rate limiting test (`tests/auth.test.ts`) | [x] Verified | Updated to `POST /api/auth/otp/send` with `max: 60` (`authLimiter`) -> 61st returns `429` |
+| Backend TypeScript build (`npm run build`) & Prisma schema validate | [x] Verified | Exited with code `0`; `prisma/schema.prisma` valid (2026-12-01) |
 
 Test infrastructure fixed (2026-08-29):
 - backend/tests/tsconfig.json — standalone with jest types
