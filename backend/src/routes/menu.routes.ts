@@ -17,6 +17,20 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
 });
 
+const handleDishImageUpload = (req: Request, res: Response, next: NextFunction) => {
+  upload.single('image')(req, res, (err: any) => {
+    if (err) {
+      const msg =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? 'Dish image is too large. Maximum allowed size is 5MB.'
+          : err.message || 'Image upload failed';
+      res.status(400).json({ success: false, error: { code: 'UPLOAD_ERROR', message: msg } });
+      return;
+    }
+    next();
+  });
+};
+
 // Middleware to extract restaurant_id for the logged-in partner
 const attachRestaurantId = async (req: Request, res: Response, next: NextFunction) => {
   const user = req.user as any;
@@ -177,7 +191,7 @@ router.get('/items', async (req: Request, res: Response) => {
 });
 
 // POST /api/menu/items — multipart form with optional image
-router.post('/items', upload.single('image'), async (req: Request, res: Response) => {
+router.post('/items', handleDishImageUpload, async (req: Request, res: Response) => {
   const restaurant_id = (req as any).restaurant_id;
   const { category_id, name, description, price, is_veg, is_available, preparation_time_mins, stock_quantity } = req.body;
   const file = req.file;
@@ -221,25 +235,38 @@ router.post('/items', upload.single('image'), async (req: Request, res: Response
 
     // Now upload image if provided, using item.id in path
     if (file) {
-      const validation = validateFile(file.buffer, file.mimetype, file.size);
-      if (validation.valid) {
+      try {
         const filename = generateFilename(file.originalname, 'dish');
         const { path } = await uploadFile(restaurant_id, 'menu', `${item.id}/${filename}`, file.buffer, file.mimetype);
         imagePath = path;
         await prisma.menuItem.update({ where: { id: item.id }, data: { image_url: imagePath } });
         item.image_url = imagePath;
+      } catch (uploadErr: any) {
+        // Roll back created item if image storage upload fails so user isn't stuck with partial item
+        await prisma.menuItem.delete({ where: { id: item.id } }).catch(() => undefined);
+        res.status(500).json({
+          success: false,
+          error: {
+            code: 'IMAGE_UPLOAD_FAILED',
+            message: uploadErr?.message || 'Failed to upload dish image to storage',
+          },
+        });
+        return;
       }
     }
 
     res.status(201).json({ success: true, data: formatItemWithUrl(item) });
-  } catch (error) {
+  } catch (error: any) {
     console.error(error);
-    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create item' } });
+    res.status(500).json({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: error?.message || 'Failed to create item' },
+    });
   }
 });
 
 // PUT /api/menu/items/:id — multipart with optional image
-router.put('/items/:id', upload.single('image'), async (req: Request, res: Response) => {
+router.put('/items/:id', handleDishImageUpload, async (req: Request, res: Response) => {
   const restaurant_id = (req as any).restaurant_id;
   const { id } = req.params;
   const { category_id, name, description, price, is_veg, is_available, preparation_time_mins, stock_quantity } = req.body;

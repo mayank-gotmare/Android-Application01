@@ -14,6 +14,15 @@ api.interceptors.request.use(async (config) => {
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      // Remove hardcoded Content-Type so React Native XHR attaches exact multipart boundary
+      if (config.headers && typeof (config.headers as any).delete === 'function') {
+        (config.headers as any).delete('Content-Type');
+      } else if (config.headers) {
+        delete (config.headers as any)['Content-Type'];
+      }
+      config.transformRequest = (data) => data;
+    }
   } catch (e) {
     console.error('Error reading token', e);
   }

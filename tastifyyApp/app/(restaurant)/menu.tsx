@@ -139,8 +139,14 @@ export default function RestaurantMenuManager() {
 
   const pickItemImage = async () => {
     try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        setItemModalError('Gallery permission is required to pick a dish photo.');
+        return;
+      }
+
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [4, 3],
         quality: 0.8,
@@ -148,6 +154,7 @@ export default function RestaurantMenuManager() {
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
         setSelectedPhoto(result.assets[0]);
+        if (itemModalError) setItemModalError(null);
       }
     } catch {
       setItemModalError('Failed to open image gallery. Check media permissions.');
@@ -224,18 +231,33 @@ export default function RestaurantMenuManager() {
       formData.append('is_available', String(editingItem ? editingItem.is_available : true));
 
       if (selectedPhoto) {
-        const ext = selectedPhoto.uri.split('.').pop() || 'jpg';
+        const rawSource = (selectedPhoto.fileName || selectedPhoto.uri || '').split('?')[0];
+        const rawExt = rawSource.split('.').pop()?.toLowerCase() || '';
+        const mimeLower = (selectedPhoto.mimeType || '').toLowerCase();
+
+        let ext = ['jpg', 'jpeg', 'png', 'webp'].includes(rawExt) ? rawExt : 'jpg';
+        let mimeType = 'image/jpeg';
+
+        if (mimeLower === 'image/png' || ext === 'png') {
+          ext = 'png';
+          mimeType = 'image/png';
+        } else if (mimeLower === 'image/webp' || ext === 'webp') {
+          ext = 'webp';
+          mimeType = 'image/webp';
+        } else {
+          ext = ext === 'jpeg' ? 'jpeg' : 'jpg';
+          mimeType = 'image/jpeg';
+        }
+
         formData.append('image', {
           uri: selectedPhoto.uri,
           name: `dish_${Date.now()}.${ext}`,
-          type: selectedPhoto.mimeType || `image/${ext}`,
+          type: mimeType,
         } as any);
       }
 
-      const headers = { 'Content-Type': 'multipart/form-data' };
-
       if (editingItem) {
-        const res = await api.put(`/menu/items/${editingItem.id}`, formData, { headers });
+        const res = await api.put(`/menu/items/${editingItem.id}`, formData);
         const updated = res.data?.data || {
           ...editingItem,
           name: trimmedName,
@@ -248,14 +270,19 @@ export default function RestaurantMenuManager() {
         setItemModalOpen(false);
         toast.success('Dish Updated! 🍲', `"${trimmedName}" updated`);
       } else {
-        const res = await api.post('/menu/items', formData, { headers });
+        const res = await api.post('/menu/items', formData);
         const created = res.data?.data;
         if (created) setItems((prev) => [...prev, created]);
         setItemModalOpen(false);
         toast.success('Dish Added! 🎉', `"${trimmedName}" added to menu`);
       }
     } catch (err: any) {
-      setItemModalError(err.response?.data?.error?.message || 'Failed to save item. Please try again.');
+      setItemModalError(
+        err.response?.data?.error?.message ||
+          err.response?.data?.message ||
+          err.message ||
+          'Failed to save item. Please try again.'
+      );
     } finally {
       setSavingItem(false);
     }
