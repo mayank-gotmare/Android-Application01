@@ -143,13 +143,16 @@ export default function CartScreen() {
     setCouponError('');
 
     if (orderData?.id) {
-      useActiveOrderStore.getState().setActiveOrder({
-        id: orderData.id,
-        status: orderData.status || 'pending',
-        created_at: orderData.created_at || new Date().toISOString(),
-        total_amount: Number(orderData.total_amount ?? finalTotal),
-        restaurant: orderData.restaurant,
-      });
+      useActiveOrderStore.getState().setActiveOrder(
+        {
+          id: orderData.id,
+          status: orderData.status || 'pending',
+          created_at: orderData.created_at || new Date().toISOString(),
+          total_amount: Number(orderData.total_amount ?? finalTotal),
+          restaurant: orderData.restaurant,
+        },
+        true
+      );
     } else {
       useActiveOrderStore.getState().fetchActiveOrder();
     }

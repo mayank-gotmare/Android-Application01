@@ -155,7 +155,6 @@ export default function OrderDetailsScreen() {
   }, [id, user?.id]);
 
   const handleCloseTracker = () => {
-    useActiveOrderStore.getState().setIsOrderDismissed(false);
     if (router.canGoBack()) {
       router.back();
     } else {

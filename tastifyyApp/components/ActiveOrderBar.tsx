@@ -14,7 +14,7 @@ export default function ActiveOrderBar() {
   const {
     activeOrder,
     isOrderDismissed,
-    setIsOrderDismissed,
+    dismissActiveOrderBar,
     fetchActiveOrder,
     setupSocketListeners,
   } = useActiveOrderStore();
@@ -35,10 +35,15 @@ export default function ActiveOrderBar() {
     }
   }, [userId, userRole]);
 
-  // Don't show if user is currently viewing the order detail screen for this active order
-  const isViewingThisOrder = activeOrder ? pathname.includes(activeOrder.id) : false;
+  // Display floating live tracking bar ONLY on Home and Orders pages
+  const normalizedPath = (pathname || '').replace(/\/+$/, '');
+  const isAllowedPage =
+    normalizedPath === '/home' ||
+    normalizedPath === '/(customer)/home' ||
+    normalizedPath === '/orders' ||
+    normalizedPath === '/(customer)/orders';
 
-  if (!activeOrder || isOrderDismissed || isViewingThisOrder) {
+  if (!activeOrder || isOrderDismissed || !isAllowedPage) {
     return null;
   }
 
@@ -113,7 +118,7 @@ export default function ActiveOrderBar() {
           style={styles.dismissBtn}
           onPress={(e) => {
             e.stopPropagation();
-            setIsOrderDismissed(true);
+            dismissActiveOrderBar(activeOrder.id);
           }}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
         >

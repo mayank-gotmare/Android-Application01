@@ -189,7 +189,8 @@ Status: Current (describes implemented design)
 | Contact | IMPLEMENTED | Uses the customer-care phone already present in the public header |
 | Customer Restaurant Detail | IMPLEMENTED | Full menu with categories, cart |
 | Customer Checkout | IMPLEMENTED | Address select, coupon, Razorpay |
-| Customer Orders | IMPLEMENTED | Order history list |
+| Customer Orders | IMPLEMENTED | Active `LiveOrderTrackingCard` hero component (clicking re-enables floating tracker & opens live route screen) + categorized (`All`, `Delivered`, `Cancelled`) timeline history (`Today`, `Yesterday`, etc.) |
+| Customer Floating Order Bar | IMPLEMENTED | Renders exclusively on Home & Orders tabs; persists dismissal (`dismissed_active_order_id`) across sessions until customer taps `LiveOrderTrackingCard` or places a new order |
 | Customer Order Detail | IMPLEMENTED | Full live tracking screen: pulsing `LIVE UPDATES` banner, stage progress bar, animated route tracker (Restaurant → Rider → Customer) with live Haversine distance & map link, 4-digit OTP, partner call & cancel/rating |
 | Customer Profile | IMPLEMENTED | Photo upload, address management |
 | Restaurant Dashboard | IMPLEMENTED | Sidebar layout, live order cards |

@@ -1,6 +1,9 @@
 import { create } from 'zustand';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../api/axios';
 import socketService from '../api/socket';
+
+const DISMISSED_ORDER_KEY = 'dismissed_active_order_id';
 
 export interface ActiveOrder {
   id: string;
@@ -22,6 +25,7 @@ export const ACTIVE_STATUSES = [
   'preparing',
   'ready',
   'ready_for_pickup',
+  'rider_assigned',
   'picked_up',
   'out_for_delivery',
 ];
@@ -29,9 +33,12 @@ export const ACTIVE_STATUSES = [
 interface ActiveOrderState {
   activeOrder: ActiveOrder | null;
   isOrderDismissed: boolean;
+  dismissedOrderId: string | null;
   isLoading: boolean;
-  setActiveOrder: (order: ActiveOrder | null) => void;
+  setActiveOrder: (order: ActiveOrder | null, forceShow?: boolean) => void;
   setIsOrderDismissed: (dismissed: boolean) => void;
+  dismissActiveOrderBar: (orderId?: string) => Promise<void>;
+  restoreActiveOrderBar: (order?: ActiveOrder) => Promise<void>;
   fetchActiveOrder: () => Promise<void>;
   setupSocketListeners: () => () => void;
 }
@@ -39,24 +46,71 @@ interface ActiveOrderState {
 export const useActiveOrderStore = create<ActiveOrderState>((set, get) => ({
   activeOrder: null,
   isOrderDismissed: false,
+  dismissedOrderId: null,
   isLoading: false,
 
-  setActiveOrder: (order) => set({ activeOrder: order, isOrderDismissed: false }),
+  setActiveOrder: (order, forceShow = false) => {
+    if (!order) {
+      set({ activeOrder: null });
+      return;
+    }
+
+    const currentDismissedId = get().dismissedOrderId;
+    if (forceShow) {
+      AsyncStorage.removeItem(DISMISSED_ORDER_KEY).catch(() => undefined);
+      set({ activeOrder: order, isOrderDismissed: false, dismissedOrderId: null });
+      return;
+    }
+
+    const isSameDismissed = Boolean(currentDismissedId && currentDismissedId === order.id);
+    if (!isSameDismissed && currentDismissedId && currentDismissedId !== order.id) {
+      // Brand new active order placed -> reset prior order dismissal cleanly
+      AsyncStorage.removeItem(DISMISSED_ORDER_KEY).catch(() => undefined);
+      set({ activeOrder: order, isOrderDismissed: false, dismissedOrderId: null });
+    } else {
+      set({ activeOrder: order, isOrderDismissed: isSameDismissed });
+    }
+  },
+
   setIsOrderDismissed: (isOrderDismissed) => set({ isOrderDismissed }),
+
+  dismissActiveOrderBar: async (orderId) => {
+    const targetId = orderId || get().activeOrder?.id || null;
+    if (targetId) {
+      await AsyncStorage.setItem(DISMISSED_ORDER_KEY, targetId).catch(() => undefined);
+    }
+    set({ isOrderDismissed: true, dismissedOrderId: targetId });
+  },
+
+  restoreActiveOrderBar: async (order) => {
+    await AsyncStorage.removeItem(DISMISSED_ORDER_KEY).catch(() => undefined);
+    set((state) => ({
+      activeOrder: order || state.activeOrder,
+      isOrderDismissed: false,
+      dismissedOrderId: null,
+    }));
+  },
 
   fetchActiveOrder: async () => {
     try {
       set({ isLoading: true });
+      const storedDismissedId =
+        get().dismissedOrderId || (await AsyncStorage.getItem(DISMISSED_ORDER_KEY).catch(() => null));
       const { data } = await api.get('/orders/my-orders');
       if (data.success && Array.isArray(data.data)) {
         const current = data.data.find((o: any) =>
           ACTIVE_STATUSES.includes(o.status?.toLowerCase())
         );
-        const prevOrder = get().activeOrder;
-        if (current && (!prevOrder || prevOrder.id !== current.id)) {
-          set({ activeOrder: current, isOrderDismissed: false, isLoading: false });
+        if (current) {
+          const dismissedForCurrent = Boolean(storedDismissedId && storedDismissedId === current.id);
+          set({
+            activeOrder: current,
+            dismissedOrderId: storedDismissedId,
+            isOrderDismissed: dismissedForCurrent,
+            isLoading: false,
+          });
         } else {
-          set({ activeOrder: current || null, isLoading: false });
+          set({ activeOrder: null, isLoading: false });
         }
       } else {
         set({ activeOrder: null, isLoading: false });
