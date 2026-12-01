@@ -212,7 +212,7 @@ export default function Checkout() {
         if (data.data.razorpay_order_id) {
           // Real Razorpay flow
           const options = {
-            key: import.meta.env.VITE_RAZORPAY_KEY_ID,
+            key: data.data.razorpay_key_id || import.meta.env.VITE_RAZORPAY_KEY_ID,
             amount: data.data.total_amount * 100,
             currency: 'INR',
             name: 'Tastifyy',
@@ -246,13 +246,19 @@ export default function Checkout() {
             theme: { color: '#FF7900' },
             modal: {
               ondismiss: function() {
+                setError('Transaction unsuccessful. Please try again or choose Cash on Delivery.');
                 setLoading(false);
               }
             }
           };
           const rzp = new (window as any).Razorpay(options);
           rzp.on('payment.failed', function (response: any) {
-            setError(response.error.description);
+            const desc = response?.error?.description;
+            setError(
+              desc && desc !== 'undefined'
+                ? `Transaction unsuccessful: ${desc}`
+                : 'Transaction unsuccessful. Please try again.'
+            );
           });
           rzp.open();
         } else if (paymentMethod === 'cod') {

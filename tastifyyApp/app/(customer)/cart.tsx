@@ -327,11 +327,10 @@ export default function CartScreen() {
               setLoading(false);
               popup.error('Payment Error', 'Payment verification failed on server.');
             }
-          }).catch((error: any) => {
-            const desc = error?.description || error?.reason || error?.message || 'Transaction was not completed';
+          }).catch(() => {
             popup.error(
-              'Payment Failed',
-              `${error?.code || 'Cancelled'} | ${desc}`
+              'Transaction Unsuccessful',
+              'Transaction unsuccessful. Payment was cancelled or not completed. Please try again or use Cash on Delivery.'
             );
             setLoading(false);
           });

@@ -183,10 +183,12 @@ export default function LoginScreen() {
 
     setLoading(true);
     let idToken = '';
+    let googleUserMeta: { email?: string; name?: string; photo?: string } = {};
     try {
       await googleSignin.hasPlayServices();
       const response = await googleSignin.signIn();
       idToken = response.data?.idToken || '';
+      googleUserMeta = response.data?.user || {};
 
       if (!idToken) throw new Error('Google Sign-In failed to return an ID token');
 
@@ -198,14 +200,19 @@ export default function LoginScreen() {
       await setAuth(res.data.user, token);
       redirectForRole(res.data.user.role, false);
     } catch (err: any) {
-      const errorCode = err.response?.data?.error?.code;
-      if (errorCode === 'GOOGLE_USER_NOT_REGISTERED' && idToken) {
+      const errorCode = err.response?.data?.error?.code || err.response?.data?.code;
+      const errMsg = String(err.response?.data?.error?.message || err.message || '');
+      if (
+        idToken &&
+        (errorCode === 'GOOGLE_USER_NOT_REGISTERED' ||
+          (err.response?.status === 404 && /not registered/i.test(errMsg)))
+      ) {
         const payload = err.response?.data?.data || {};
         setGooglePending({
           credential: idToken,
-          email: payload.email || undefined,
-          name: payload.name || undefined,
-          picture: payload.picture || undefined,
+          email: payload.email || googleUserMeta.email || undefined,
+          name: payload.name || googleUserMeta.name || undefined,
+          picture: payload.picture || googleUserMeta.photo || undefined,
         });
         setGooglePhone('');
         setMode('google_phone');
