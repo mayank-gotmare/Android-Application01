@@ -520,6 +520,10 @@ export default function Checkout() {
                   <span>Platform Fee</span>
                   <span className="text-gray-900">₹{totals.platformFee.toFixed(2)}</span>
                 </div>
+                <div className="flex justify-between">
+                  <span>Taxes (2%)</span>
+                  <span className="text-gray-900">₹{totals.taxAmount.toFixed(2)}</span>
+                </div>
                 {appliedCoupon && (
                   <div className="flex justify-between text-green-600 font-bold">
                     <span>Discount ({appliedCoupon.code})</span>

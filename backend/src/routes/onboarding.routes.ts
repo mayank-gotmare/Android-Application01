@@ -4,6 +4,7 @@ import { prisma } from '../utils/prisma.js';
 import type { Request, Response } from 'express';
 import multer from 'multer';
 import { uploadFile } from '../utils/storage.js';
+import { validateFile } from '../services/storage.service.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 
 const router = Router();
@@ -67,6 +68,10 @@ router.patch('/customer', async (req: Request, res: Response) => {
 // POST /onboarding/restaurant — start or update restaurant onboarding
 router.post('/restaurant', async (req: Request, res: Response) => {
   const user = req.user as any;
+  if (user.role === 'admin') {
+    res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Admin accounts cannot onboard as a restaurant partner' } });
+    return;
+  }
   const {
     name, type, owner_name, phone, email, address_line, city, state, pincode,
     latitude, longitude, service_radius_km, avg_preparation_time_mins,
@@ -77,16 +82,9 @@ router.post('/restaurant', async (req: Request, res: Response) => {
     // Check if restaurant already exists for this user (via RestaurantPartner link)
     const existingPartner = await findRestaurantPartner(user);
     const normalizedPincode = pincode ? String(pincode).trim() : '';
-    const hasValidPincode = /^\d{6}$/.test(normalizedPincode);
 
     if (existingPartner) {
-      const currentRest = existingPartner.restaurant;
-      const isBlockedByAdmin = currentRest?.status === 'suspended' || currentRest?.status === 'rejected';
-      const shouldActivate =
-        !isBlockedByAdmin &&
-        (hasValidPincode || /^\d{6}$/.test(String(currentRest?.pincode || '').trim()));
-
-      // Update existing restaurant
+      // Update existing restaurant details without bypassing admin approval state
       const restaurant = await prisma.restaurant.update({
         where: { id: existingPartner.restaurant_id },
         data: {
@@ -105,20 +103,11 @@ router.post('/restaurant', async (req: Request, res: Response) => {
           ...(avg_preparation_time_mins !== undefined && { avg_preparation_time_mins }),
           ...(is_pure_veg !== undefined && { is_pure_veg }),
           ...(cuisine_tags !== undefined && { cuisine_tags }),
-          ...(shouldActivate && {
-            status: 'active',
-            approval_status: 'approved',
-            account_status: 'active',
-            visibility_status: 'visible',
-            operating_status: 'open',
-            is_open: true,
-          }),
         }
       });
       res.json({ success: true, data: restaurant, onboarding_step });
     } else {
-      // Create new restaurant and link partner
-      // If a valid 6-digit pincode is provided, activate it immediately so nearby pincode customers can discover it
+      // New restaurants wait in pending state until admin approval (matching production workflow)
       const restaurant = await prisma.restaurant.create({
         data: {
           name: name || 'My Restaurant',
@@ -137,12 +126,12 @@ router.post('/restaurant', async (req: Request, res: Response) => {
           is_pure_veg: is_pure_veg || false,
           cuisine_tags: cuisine_tags || [],
           commission_rate: 15.0,
-          status: hasValidPincode ? 'active' : 'pending',
-          approval_status: hasValidPincode ? 'approved' : 'pending',
-          account_status: hasValidPincode ? 'active' : 'inactive',
-          visibility_status: hasValidPincode ? 'visible' : 'hidden',
-          operating_status: hasValidPincode ? 'open' : 'closed',
-          is_open: hasValidPincode,
+          status: 'pending',
+          approval_status: 'pending',
+          account_status: 'inactive',
+          visibility_status: 'hidden',
+          operating_status: 'closed',
+          is_open: false,
           partners: {
             create: {
               name: owner_name || user.name,
@@ -163,7 +152,7 @@ router.post('/restaurant', async (req: Request, res: Response) => {
   }
 });
 
-// POST /onboarding/restaurant/submit — finalize and activate if valid pincode is present
+// POST /onboarding/restaurant/submit — submit application for admin approval
 router.post('/restaurant/submit', async (req: Request, res: Response) => {
   const user = req.user as any;
   try {
@@ -172,24 +161,41 @@ router.post('/restaurant/submit', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Restaurant onboarding not started' } });
       return;
     }
-    const hasValidPincode = /^\d{6}$/.test(String(partner.restaurant?.pincode || '').trim());
+
+    const current = partner.restaurant;
+    if (
+      current?.status === 'suspended' ||
+      current?.status === 'rejected' ||
+      current?.approval_status === 'suspended' ||
+      current?.approval_status === 'rejected'
+    ) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Suspended or rejected applications cannot be resubmitted directly. Contact support.' },
+      });
+      return;
+    }
+
+    if (current?.status === 'active' && current?.approval_status === 'approved') {
+      res.json({ success: true, data: current, message: 'Restaurant application is already approved' });
+      return;
+    }
+
     const restaurant = await prisma.restaurant.update({
       where: { id: partner.restaurant_id },
       data: {
-        status: hasValidPincode ? 'active' : 'pending',
-        approval_status: hasValidPincode ? 'approved' : 'pending',
-        account_status: hasValidPincode ? 'active' : 'inactive',
-        visibility_status: hasValidPincode ? 'visible' : 'hidden',
-        operating_status: hasValidPincode ? 'open' : 'closed',
-        is_open: hasValidPincode
+        status: 'pending',
+        approval_status: 'pending',
+        account_status: 'inactive',
+        visibility_status: 'hidden',
+        operating_status: 'closed',
+        is_open: false,
       }
     });
     res.json({
       success: true,
       data: restaurant,
-      message: hasValidPincode
-        ? 'Restaurant activated and visible to nearby pincodes!'
-        : 'Application submitted for review'
+      message: 'Application submitted for admin review'
     });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Submit failed' } });
@@ -216,6 +222,10 @@ router.get('/restaurant/status', async (req: Request, res: Response) => {
 // POST /onboarding/delivery — start or update delivery partner onboarding
 router.post('/delivery', async (req: Request, res: Response) => {
   const user = req.user as any;
+  if (user.role === 'admin') {
+    res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Admin accounts cannot onboard as a delivery partner' } });
+    return;
+  }
   const {
     vehicle_type, vehicle_number, vehicle_model,
     license_number, bank_account_number, ifsc_code, upi_id,
@@ -274,6 +284,17 @@ router.post('/delivery/submit', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Delivery onboarding not started' } });
       return;
     }
+    if (partner.status === 'suspended' || partner.status === 'rejected') {
+      res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Suspended or rejected applications cannot be resubmitted directly.' },
+      });
+      return;
+    }
+    if (partner.status === 'active') {
+      res.json({ success: true, data: partner, message: 'Delivery application is already active' });
+      return;
+    }
     const updated = await prisma.deliveryPartner.update({
       where: { id: partner.id },
       data: { status: 'pending' }
@@ -301,6 +322,19 @@ router.get('/delivery/status', async (req: Request, res: Response) => {
   }
 });
 
+const ALLOWED_KYC_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
+function isAllowedKycDocument(file: Express.Multer.File): boolean {
+  const mime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+  return ALLOWED_KYC_MIME_TYPES.has(mime) && file.size <= 5 * 1024 * 1024;
+}
+
 // POST /onboarding/restaurant/documents — upload documents
 router.post('/restaurant/documents', upload.fields([
   { name: 'fssai_certificate', maxCount: 1 },
@@ -319,21 +353,43 @@ router.post('/restaurant/documents', upload.fields([
     }
 
     const updates: any = {};
+    const uploadedDocs: Record<string, string> = {};
     const timestamp = Date.now();
 
     for (const field of ['fssai_certificate', 'pan_card', 'cover_image', 'logo']) {
       if (files && files[field] && files[field]!.length > 0) {
         const file = files[field]![0];
         if (file) {
+          const isImageOnly = field === 'cover_image' || field === 'logo';
+          if (isImageOnly) {
+            const check = validateFile(file.buffer, file.mimetype, file.size);
+            if (!check.valid) {
+              res.status(400).json({ success: false, error: { code: 'INVALID_FILE', message: check.error } });
+              return;
+            }
+          } else if (!isAllowedKycDocument(file)) {
+            res.status(400).json({ success: false, error: { code: 'INVALID_FILE', message: 'Invalid KYC file. Upload JPG, PNG, WEBP, or PDF up to 5MB.' } });
+            return;
+          }
+
           const ext = file.originalname.split('.').pop() || 'jpg';
           const filename = `restaurants/${partner.restaurant_id}/${field}_${timestamp}.${ext}`;
-          
           const url = await uploadFile(file.buffer, 'documents', filename, file.mimetype);
-          
-          if (field === 'cover_image') updates.cover_image_url = url;
-          else if (field === 'logo') updates.logo_url = url;
-          else if (field === 'fssai_certificate') updates.fssai_license_url = url;
-          else if (field === 'pan_card') updates.pan_card_url = url;
+          uploadedDocs[field] = url;
+
+          if (field === 'cover_image') {
+            updates.cover_image_url = url;
+          } else if (field === 'logo') {
+            updates.logo_url = url;
+          } else {
+            await prisma.restaurantDocument.create({
+              data: {
+                restaurant_id: partner.restaurant_id,
+                document_type: field,
+                document_url: url,
+              },
+            });
+          }
         }
       }
     }
@@ -345,7 +401,7 @@ router.post('/restaurant/documents', upload.fields([
       });
     }
 
-    res.json({ success: true, message: 'Documents uploaded successfully', urls: updates });
+    res.json({ success: true, message: 'Documents uploaded successfully', urls: uploadedDocs });
   } catch (error: any) {
     console.error('Restaurant document upload error:', error);
     res.status(500).json({ success: false, error: { code: 'UPLOAD_FAILED', message: 'Failed to upload documents', details: error.message } });
@@ -368,33 +424,34 @@ router.post('/delivery/documents', upload.fields([
       return;
     }
 
-    const updates: any = {};
+    const uploadedDocs: Record<string, string> = {};
     const timestamp = Date.now();
 
     for (const field of ['id_proof', 'driving_license', 'vehicle_rc']) {
       if (files && files[field] && files[field]!.length > 0) {
         const file = files[field]![0];
         if (file) {
+          if (!isAllowedKycDocument(file)) {
+            res.status(400).json({ success: false, error: { code: 'INVALID_FILE', message: 'Invalid KYC file. Upload JPG, PNG, WEBP, or PDF up to 5MB.' } });
+            return;
+          }
           const ext = file.originalname.split('.').pop() || 'jpg';
           const filename = `delivery/${partner.id}/${field}_${timestamp}.${ext}`;
-          
           const url = await uploadFile(file.buffer, 'documents', filename, file.mimetype);
-          
-          if (field === 'id_proof') updates.id_proof_url = url;
-          else if (field === 'driving_license') updates.driving_license_url = url;
-          else if (field === 'vehicle_rc') updates.vehicle_rc_url = url;
+          uploadedDocs[field] = url;
+
+          await prisma.deliveryPartnerDocument.create({
+            data: {
+              partner_id: partner.id,
+              document_type: field,
+              document_url: url,
+            },
+          });
         }
       }
     }
 
-    if (Object.keys(updates).length > 0) {
-      await prisma.deliveryPartner.update({
-        where: { id: partner.id },
-        data: updates
-      });
-    }
-
-    res.json({ success: true, message: 'Documents uploaded successfully', urls: updates });
+    res.json({ success: true, message: 'Documents uploaded successfully', urls: uploadedDocs });
   } catch (error: any) {
     console.error('Delivery document upload error:', error);
     res.status(500).json({ success: false, error: { code: 'UPLOAD_FAILED', message: 'Failed to upload documents', details: error.message } });

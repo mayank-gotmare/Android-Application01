@@ -63,7 +63,7 @@ export const getActiveRestaurants = async (req: Request, res: Response): Promise
       const totalRatings = r.ratings.length;
       const avgRating = totalRatings > 0 
         ? r.ratings.reduce((sum, rating) => sum + rating.restaurant_rating, 0) / totalRatings 
-        : 4.2;
+        : 0;
       
       const { ratings, ...rest } = r;
       return formatRestaurant({ ...rest, rating: Number(avgRating.toFixed(1)) });
@@ -216,7 +216,7 @@ export const getRestaurantMenu = async (req: Request, res: Response): Promise<vo
           orderBy: { display_order: 'asc' },
           include: {
             menu_items: {
-              where: { is_available: true }
+              where: { is_available: true, is_deleted: false }
             }
           }
         }
@@ -279,6 +279,10 @@ export const searchRestaurants = async (req: Request, res: Response): Promise<vo
     const restaurantTagMatches = await prisma.restaurant.findMany({
       where: {
         status: 'active',
+        approval_status: 'approved',
+        account_status: 'active',
+        visibility_status: 'visible',
+        operating_status: 'open',
         is_open: true,
         cuisine_tags: { has: queryStr }
       },
@@ -295,6 +299,7 @@ export const searchRestaurants = async (req: Request, res: Response): Promise<vo
     const menuMatches = await prisma.menuItem.findMany({
       where: {
         is_available: true,
+        is_deleted: false,
         restaurant: {
           status: 'active',
           approval_status: 'approved',

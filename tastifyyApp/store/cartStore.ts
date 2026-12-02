@@ -115,7 +115,7 @@ export const useCartStore = create<CartState>()(
         );
         const deliveryFee = itemSubtotal > 0 ? 20 : 0;
         const platformFee = itemSubtotal > 0 ? 5 : 0;
-        const taxAmount = itemSubtotal * 0.05;
+        const taxAmount = Number((itemSubtotal * 0.02).toFixed(2));
         const totalAmount = itemSubtotal + deliveryFee + platformFee + taxAmount;
 
         return {

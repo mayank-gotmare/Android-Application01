@@ -8,6 +8,7 @@ import Razorpay from 'razorpay';
 import { refundQueue } from '../jobs/queues.js';
 import { getLaunchDaySettings } from '../utils/launchDay.js';
 import { isSocketActive } from '../socket.js';
+import { stripOrderSensitiveFields } from '../utils/orderSanitizer.js';
 
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
@@ -550,7 +551,11 @@ router.get('/orders', async (req: Request, res: Response) => {
       }),
       prisma.order.count({ where }),
     ]);
-    res.json({ success: true, data: orders, total });
+    res.json({
+      success: true,
+      data: orders.map((order) => stripOrderSensitiveFields(order, 'admin')),
+      total,
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch orders' } });
   }

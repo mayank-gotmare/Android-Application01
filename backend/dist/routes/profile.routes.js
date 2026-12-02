@@ -64,45 +64,33 @@ router.get('/', async (req, res) => {
 // ─── PUT /api/profile ─────────────────────────────────────────────────────────
 router.put('/', async (req, res) => {
     const restaurant_id = req.restaurant_id;
-    const { name, description, phone, email, address_line, city, state, pincode, cuisine_tags, type, is_pure_veg, avg_preparation_time_mins, service_radius_km, is_open, pan_number, bank_account_number, ifsc_code, bank_beneficiary_name, } = req.body;
+    const { name, owner_name, phone, email, address_line, city, state, pincode, cuisine_tags, type, is_pure_veg, avg_preparation_time_mins, service_radius_km, is_open, pan_number, bank_account_number, ifsc_code, bank_beneficiary_name, } = req.body;
     try {
-        const existing = await prisma.restaurant.findUnique({
-            where: { id: restaurant_id },
-            select: { status: true, pincode: true, is_open: true, name: true },
-        });
-        const normalizedPincode = pincode !== undefined ? String(pincode).trim() : (existing?.pincode || '').trim();
-        const hasValidPincode = /^\d{6}$/.test(normalizedPincode);
-        const isBlockedByAdmin = existing?.status === 'suspended' || existing?.status === 'rejected';
-        const shouldActivate = !isBlockedByAdmin && hasValidPincode;
+        const normalizedPincode = pincode !== undefined ? String(pincode).trim() : undefined;
         const updated = await prisma.restaurant.update({
             where: { id: restaurant_id },
             data: {
                 ...(name !== undefined && { name }),
-                ...(description !== undefined && { owner_name: description }), // store description in owner_name for now
+                ...(owner_name !== undefined && { owner_name }),
                 ...(phone !== undefined && { phone }),
                 ...(email !== undefined && { email }),
                 ...(address_line !== undefined && { address_line }),
                 ...(city !== undefined && { city }),
                 ...(state !== undefined && { state }),
-                ...(pincode !== undefined && { pincode: normalizedPincode }),
+                ...(normalizedPincode !== undefined && { pincode: normalizedPincode }),
                 ...(cuisine_tags !== undefined && { cuisine_tags }),
                 ...(type !== undefined && { type }),
                 ...(is_pure_veg !== undefined && { is_pure_veg }),
                 ...(avg_preparation_time_mins !== undefined && { avg_preparation_time_mins: parseInt(avg_preparation_time_mins) }),
                 ...(service_radius_km !== undefined && { service_radius_km: parseFloat(service_radius_km) }),
-                ...(is_open !== undefined && { is_open }),
+                ...(is_open !== undefined && {
+                    is_open: Boolean(is_open),
+                    operating_status: is_open ? 'open' : 'closed',
+                }),
                 ...(pan_number !== undefined && { pan_number: pan_number.toUpperCase() }),
                 ...(bank_account_number !== undefined && { bank_account_number }),
                 ...(ifsc_code !== undefined && { ifsc_code: ifsc_code.toUpperCase() }),
                 ...(bank_beneficiary_name !== undefined && { bank_beneficiary_name }),
-                ...(shouldActivate && {
-                    status: 'active',
-                    approval_status: 'approved',
-                    account_status: 'active',
-                    visibility_status: 'visible',
-                    operating_status: 'open',
-                    ...(is_open === undefined && existing?.status === 'pending' ? { is_open: true } : {}),
-                }),
             },
             include: { operating_hours: true },
         });
@@ -122,16 +110,19 @@ router.put('/', async (req, res) => {
 router.patch('/accepting-orders', async (req, res) => {
     const restaurant_id = req.restaurant_id;
     const { is_open } = req.body;
-    if (is_open === undefined) {
-        res.status(400).json({ success: false, error: { code: 'BAD_REQUEST', message: 'is_open is required' } });
+    if (typeof is_open !== 'boolean') {
+        res.status(400).json({ success: false, error: { code: 'BAD_REQUEST', message: 'is_open boolean is required' } });
         return;
     }
     try {
         const updated = await prisma.restaurant.update({
             where: { id: restaurant_id },
-            data: { is_open },
+            data: {
+                is_open,
+                operating_status: is_open ? 'open' : 'closed',
+            },
         });
-        res.json({ success: true, data: { is_open: updated.is_open } });
+        res.json({ success: true, data: { is_open: updated.is_open, operating_status: updated.operating_status } });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update status' } });

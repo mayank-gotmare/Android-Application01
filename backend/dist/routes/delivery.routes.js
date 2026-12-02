@@ -4,6 +4,7 @@ import { prisma } from '../utils/prisma.js';
 import { getIO } from '../socket.js';
 import { assignmentQueue, payoutQueue, smsQueue, notificationQueue } from '../jobs/queues.js';
 import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
+import { stripOrderSensitiveFields, verifyDeliveryOtpWithLockout } from '../utils/orderSanitizer.js';
 import multer from 'multer';
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -161,22 +162,7 @@ router.post('/location', async (req, res) => {
     }
 });
 // ─── ORDER ROUTES ───────────────────────────────────────────────────────────
-const sanitizeOrderForRider = (order) => {
-    if (!order)
-        return order;
-    const { delivery_otp: _hiddenOtp, ...safeOrder } = order;
-    const items = Array.isArray(safeOrder.order_items)
-        ? safeOrder.order_items.map((item) => ({
-            ...item,
-            name: item.name_snapshot || item.menu_item?.name || item.name || 'Item',
-        }))
-        : (safeOrder.items || []);
-    return {
-        ...safeOrder,
-        total_amount: Number(safeOrder.total_amount || 0),
-        items,
-    };
-};
+const sanitizeOrderForRider = (order) => stripOrderSensitiveFields(order, 'delivery_partner');
 // GET /delivery/orders/available — fetch orders needing a rider
 router.get('/orders/available', async (req, res) => {
     try {
@@ -310,8 +296,12 @@ router.post('/orders/:id/verify-otp', async (req, res) => {
         if (!['picked_up', 'out_for_delivery'].includes(order.status)) {
             return res.status(400).json({ success: false, error: { code: 'INVALID_STATE', message: 'Order must be out for delivery before verifying OTP' } });
         }
-        if (!/^\d{4}$/.test(rawOtp) || rawOtp !== String(order.delivery_otp || '').trim()) {
-            return res.status(400).json({ success: false, error: { code: 'INVALID_OTP', message: 'Invalid delivery OTP. Please ask customer for the 4-digit OTP.' } });
+        const otpCheck = await verifyDeliveryOtpWithLockout(order.id, order.delivery_otp, rawOtp);
+        if (!otpCheck.ok) {
+            return res.status(otpCheck.status || 400).json({
+                success: false,
+                error: { code: otpCheck.code || 'INVALID_OTP', message: otpCheck.message },
+            });
         }
         const codPaymentRequired = order.payment_method === 'cod' && order.payment_status !== 'success';
         res.json({
@@ -347,8 +337,12 @@ router.patch('/orders/:id/status', async (req, res) => {
             return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found or not assigned to you' } });
         }
         if (status === 'delivered') {
-            if (!otp || String(otp).trim() !== String(order.delivery_otp || '').trim()) {
-                return res.status(400).json({ success: false, error: { code: 'INVALID_OTP', message: 'Invalid or missing delivery OTP' } });
+            const otpCheck = await verifyDeliveryOtpWithLockout(order.id, order.delivery_otp, otp);
+            if (!otpCheck.ok) {
+                return res.status(otpCheck.status || 400).json({
+                    success: false,
+                    error: { code: otpCheck.code || 'INVALID_OTP', message: otpCheck.message },
+                });
             }
         }
         const updatedOrder = await prisma.order.update({
@@ -556,7 +550,15 @@ router.get('/orders/history', async (req, res) => {
             }),
             prisma.deliveryAssignment.count({ where: { partner_id: partner.id, status: 'delivered' } })
         ]);
-        res.json({ success: true, data: assignments, total, page });
+        res.json({
+            success: true,
+            data: assignments.map((assignment) => ({
+                ...assignment,
+                order: assignment.order ? sanitizeOrderForRider(assignment.order) : assignment.order,
+            })),
+            total,
+            page,
+        });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch history' } });

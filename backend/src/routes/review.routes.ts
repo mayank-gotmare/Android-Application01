@@ -1,16 +1,32 @@
 import { Router } from 'express';
 import { authenticate, authorizeRole } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
+import { findRestaurantPartner } from '../utils/restaurantPartner.js';
+import { parseValidatedRating } from '../utils/orderSanitizer.js';
 import type { Request, Response } from 'express';
 
 const router = Router();
 
 router.use(authenticate);
 
-// POST /api/reviews — submit a review (also accessible as /api/orders/:id/rate via alias)
+// POST /api/reviews — submit a review (alias parity with /api/orders/:id/rate)
 router.post('/', authorizeRole(['customer']), async (req: Request, res: Response) => {
   const user = req.user as any;
   const { order_id, food_rating, restaurant_rating, delivery_rating, review_text } = req.body;
+
+  const parsedFood = parseValidatedRating(food_rating, { required: true });
+  const parsedRest = parseValidatedRating(restaurant_rating, { required: true });
+  const parsedDelivery = parseValidatedRating(delivery_rating, { required: false });
+
+  if (!parsedFood.valid || !parsedRest.valid || !parsedDelivery.valid) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: parsedFood.error || parsedRest.error || parsedDelivery.error,
+      },
+    });
+  }
 
   try {
     const order = await prisma.order.findUnique({ where: { id: order_id } });
@@ -28,28 +44,36 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         customer_id: user.id,
         restaurant_id: order.restaurant_id,
         delivery_partner_id: order.delivery_partner_id,
-        food_rating,
-        restaurant_rating,
-        delivery_rating,
-        review_text
-      }
+        food_rating: parsedFood.value!,
+        restaurant_rating: parsedRest.value!,
+        delivery_rating: parsedDelivery.value,
+        review_text: review_text ? String(review_text).trim() : null,
+      },
     });
 
     res.status(201).json({ success: true, data: rating });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to submit review' } });
   }
 });
 
-// GET /api/reviews/restaurant/:id — get all reviews for a restaurant (visible to restaurant partner)
+// GET /api/reviews/restaurant/:id — scoped to owning restaurant partner or admin
 router.get('/restaurant/:id', authorizeRole(['restaurant_partner', 'admin']), async (req: Request, res: Response) => {
+  const user = req.user as any;
   const { id } = req.params;
   try {
+    if (user.role === 'restaurant_partner') {
+      const partner = await findRestaurantPartner(user);
+      if (!partner || partner.restaurant_id !== id) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Forbidden: restaurant ownership mismatch' } });
+      }
+    }
+
     const ratings = await prisma.rating.findMany({
       where: { restaurant_id: id as string },
       include: { customer: { select: { name: true, profile_photo_url: true } } },
       orderBy: { created_at: 'desc' } as any,
-      take: 50
+      take: 50,
     });
 
     const avg = ratings.length > 0 ? {
@@ -57,20 +81,24 @@ router.get('/restaurant/:id', authorizeRole(['restaurant_partner', 'admin']), as
       restaurant: Number((ratings.reduce((s, r) => s + r.restaurant_rating, 0) / ratings.length).toFixed(1)),
       delivery: ratings.filter(r => r.delivery_rating).length > 0
         ? Number((ratings.filter(r => r.delivery_rating).reduce((s, r) => s + (r.delivery_rating || 0), 0) / ratings.filter(r => r.delivery_rating).length).toFixed(1))
-        : null
+        : null,
     } : null;
 
     res.json({ success: true, data: { ratings, avg, total: ratings.length } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch reviews' } });
   }
 });
 
-// GET /api/reviews/order/:orderId — check if a customer already rated an order
+// GET /api/reviews/order/:orderId — scoped strictly to owning customer
 router.get('/order/:orderId', authorizeRole(['customer']), async (req: Request, res: Response) => {
+  const user = req.user as any;
   const { orderId } = req.params;
   try {
     const rating = await prisma.rating.findUnique({ where: { order_id: orderId as string } });
+    if (rating && rating.customer_id !== user.id) {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Order review does not belong to you' } });
+    }
     res.json({ success: true, data: rating });
   } catch (error: any) {
     if (error.code === 'P2023' || error.message?.includes('uuid')) {

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticate } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
+import { getPublicUrl } from '../services/storage.service.js';
 import type { Request, Response } from 'express';
 
 const router = Router();
@@ -53,22 +54,28 @@ router.post('/recommend', async (req: Request, res: Response) => {
       isVeg = false;
     }
 
-    // Extract keywords
+    // Extract keywords (strip non-alpha and drop empty strings so empty tokens don't match every row)
     const commonWords = ['i', 'want', 'something', 'to', 'eat', 'under', 'below', 'rupees', 'rs', 'veg', 'vegetarian', 'non-veg', 'a', 'an', 'the', 'some', 'food', 'show', 'best', 'please'];
     keywords = lowerPrompt.split(/\s+/)
       .filter((w: string) => !commonWords.includes(w) && isNaN(Number(w)))
-      .map((w: string) => w.replace(/[^a-z]/g, ''));
+      .map((w: string) => w.replace(/[^a-z]/g, ''))
+      .filter(Boolean);
 
-    // 2. Query DB based on extracted intent + strict pincode relation
+    // 2. Query DB based on extracted intent + regional pincode/city discovery
     const restaurantFilter: any = {
       status: 'active',
       approval_status: 'approved',
       account_status: 'active',
       visibility_status: 'visible',
+      operating_status: 'open',
       is_open: true,
     };
     if (targetPincode) {
-      restaurantFilter.pincode = targetPincode;
+      restaurantFilter.OR = [
+        { pincode: targetPincode },
+        { pincode: { startsWith: targetPincode.slice(0, 3) } },
+        ...(targetCity ? [{ city: { equals: targetCity, mode: 'insensitive' } }] : []),
+      ];
     } else if (targetCity) {
       restaurantFilter.city = { equals: targetCity, mode: 'insensitive' };
     }
@@ -133,10 +140,15 @@ router.post('/recommend', async (req: Request, res: Response) => {
           name: item.name,
           description: item.description,
           price: Number(item.price),
-          image_url: item.image_url,
+          image_url: getPublicUrl(item.image_url),
           is_veg: item.is_veg,
           is_available: item.is_available,
-          restaurant: { ...restaurant, rating }
+          restaurant: {
+            ...restaurant,
+            logo_url: getPublicUrl(restaurant.logo_url),
+            cover_image_url: getPublicUrl(restaurant.cover_image_url),
+            rating,
+          }
         };
       });
 

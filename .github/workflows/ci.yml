@@ -1,0 +1,111 @@
+name: CI Verification (Backend, Website & Mobile)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-ci:
+    name: Backend Typecheck, Dist Parity & Jest
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies and generate Prisma client
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
+        run: |
+          npm ci --ignore-scripts
+          npx prisma generate
+
+      - name: Build TypeScript and check committed dist parity
+        run: |
+          npm run build
+          git diff --exit-code --ignore-space-at-eol dist/
+
+      - name: Run backend Jest suite
+        env:
+          NODE_ENV: test
+        run: npm test
+
+      - name: Verify seed dry-run safety guard
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
+        run: npx tsx prisma/seed.ts
+
+  website-ci:
+    name: Website Typecheck, Targeted Lint & Vite Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint hardened websocket & notification modules
+        run: npx eslint src/api/socket.ts src/components/NotificationBell.tsx
+
+      - name: TypeScript & Vite production build
+        run: npm run build
+
+  mobile-ci:
+    name: Mobile Typecheck, Expo Config & Fingerprint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tastifyyApp
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tastifyyApp/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify TypeScript compilation
+        run: npx tsc --noEmit
+
+      - name: Verify Expo config & Gradle JVM properties plugin
+        env:
+          EXPO_NO_TELEMETRY: '1'
+        run: npx expo config --type introspect | grep -q "MaxMetaspaceSize=1536m"
+
+      - name: Verify EAS Android project fingerprint
+        env:
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          node -e "const Fingerprint = require('expo/fingerprint'); Fingerprint.createFingerprintAsync('.', { platforms: ['android'], workflow: 'managed', ignorePaths: ['android/**/*', 'ios/**/*'] }).then(r => { console.log('Fingerprint OK:', r.hash); }).catch(e => { console.error(e); process.exit(1); });"

@@ -72,7 +72,14 @@ router.get('/favorites', async (req, res) => {
             },
             orderBy: { created_at: 'desc' }
         });
-        res.json({ success: true, data: favorites.map(f => f.restaurant) });
+        res.json({
+            success: true,
+            data: favorites.map(f => ({
+                ...f.restaurant,
+                logo_url: getPublicUrl(f.restaurant.logo_url),
+                cover_image_url: getPublicUrl(f.restaurant.cover_image_url),
+            })),
+        });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch favorites' } });
@@ -227,8 +234,8 @@ router.post('/addresses', async (req, res) => {
                 data: { is_default: false }
             });
         }
-        // If it's the first address, make it default automatically
-        const count = await prisma.address.count({ where: { user_id } });
+        // If it's the first active address, make it default automatically
+        const count = await prisma.address.count({ where: { user_id, is_deleted: false } });
         const shouldBeDefault = is_default || count === 0;
         const address = await prisma.address.create({
             data: {
@@ -469,9 +476,9 @@ router.get('/restaurants', optionalAuthenticate, async (req, res) => {
                 })) : [],
             };
         });
-        // ── Strict Pincode Filtering (Customer <-> Restaurant Pincode Relation) ─────────
+        // ── Regional Discovery Filter (keep exact, nearby pincodes & same city, prioritize by pincode tier) ──
         if (targetPincode) {
-            result = result.filter((r) => r.pincode === targetPincode);
+            result = result.filter((r) => r.pincode_tier <= 2);
         }
         else if (targetCity) {
             const normalizedTargetCity = targetCity.toLowerCase();

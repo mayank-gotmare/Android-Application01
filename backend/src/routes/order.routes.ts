@@ -9,6 +9,11 @@ import Razorpay from 'razorpay';
 import { scheduleOrderTimeout, cancelOrderTimeout, payoutQueue, smsQueue, assignmentQueue, notificationQueue, refundQueue } from '../jobs/queues.js';
 import { getLaunchDaySettings } from '../utils/launchDay.js';
 import { enqueueWhatsAppAlerts } from '../services/whatsapp.service.js';
+import { validateAndCalculateCoupon, CouponValidationError } from '../services/coupon.service.js';
+import { stripOrderSensitiveFields, verifyDeliveryOtpWithLockout, parseValidatedRating } from '../utils/orderSanitizer.js';
+
+const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
+const MAX_ITEM_QUANTITY = 50;
 
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
@@ -45,55 +50,28 @@ router.post('/validate-coupon', authorizeRole(['customer']), async (req: Request
   const { code, restaurant_id, item_subtotal } = req.body;
 
   try {
-    const coupon = await prisma.coupon.findUnique({ where: { code: code.toUpperCase() } });
+    const result = await validateAndCalculateCoupon({
+      code,
+      customerId: user.id,
+      restaurantId: String(restaurant_id || ''),
+      itemSubtotal: Number(item_subtotal),
+    });
 
-    if (!coupon || !coupon.is_active) {
-      return res.status(400).json({ success: false, error: { code: 'INVALID_COUPON', message: 'Invalid or expired coupon' } });
+    res.json({
+      success: true,
+      data: {
+        discount_amount: result.discount_amount,
+        code: result.code,
+        id: result.coupon.id,
+      },
+    });
+  } catch (error: any) {
+    if (error instanceof CouponValidationError) {
+      return res.status(error.status).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+      });
     }
-
-    const now = new Date();
-    if (coupon.valid_until && coupon.valid_until < now) {
-      return res.status(400).json({ success: false, error: { code: 'EXPIRED_COUPON', message: 'This coupon has expired' } });
-    }
-    if (coupon.valid_from && coupon.valid_from > now) {
-      return res.status(400).json({ success: false, error: { code: 'INVALID_COUPON', message: 'This coupon is not yet active' } });
-    }
-
-    if (coupon.restaurant_id && coupon.restaurant_id !== restaurant_id) {
-      return res.status(400).json({ success: false, error: { code: 'RESTAURANT_MISMATCH', message: 'This coupon is not valid for this restaurant' } });
-    }
-
-    if (item_subtotal < Number(coupon.min_order_value || 0)) {
-      return res.status(400).json({ success: false, error: { code: 'MIN_VALUE_NOT_MET', message: `Minimum order value of ₹${coupon.min_order_value} required` } });
-    }
-
-    const usageCount = await prisma.order.count({ where: { customer_id: user.id, coupon_id: coupon.id, status: { notIn: ['cancelled', 'rejected'] } } });
-    if (coupon.max_uses_per_user && usageCount >= coupon.max_uses_per_user) {
-      return res.status(400).json({ success: false, error: { code: 'MAX_USES_REACHED', message: 'You have reached the maximum usage limit for this coupon' } });
-    }
-
-    if (coupon.max_uses_total) {
-      const totalUsage = await prisma.order.count({ where: { coupon_id: coupon.id, status: { notIn: ['cancelled', 'rejected'] } } });
-      if (totalUsage >= coupon.max_uses_total) {
-        return res.status(400).json({ success: false, error: { code: 'COUPON_DEPLETED', message: 'This coupon is fully redeemed' } });
-      }
-    }
-
-    let discount_amount = 0;
-    if (coupon.discount_type === 'flat') {
-      discount_amount = Number(coupon.discount_value);
-    } else if (coupon.discount_type === 'percentage') {
-      discount_amount = (item_subtotal * Number(coupon.discount_value)) / 100;
-      if (coupon.max_discount_cap) {
-        discount_amount = Math.min(discount_amount, Number(coupon.max_discount_cap));
-      }
-    }
-
-    // Never discount more than subtotal
-    discount_amount = Math.min(discount_amount, item_subtotal);
-
-    res.json({ success: true, data: { discount_amount, code: coupon.code, id: coupon.id } });
-  } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to validate coupon' } });
   }
 });
@@ -106,6 +84,15 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
   try {
     if (!restaurant_id || !Array.isArray(items) || items.length === 0) {
       res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Restaurant and at least one item are required.' } });
+      return;
+    }
+
+    const resolvedPaymentMethod = payment_method ? String(payment_method).trim() : 'cod';
+    if (!ALLOWED_PAYMENT_METHODS.has(resolvedPaymentMethod)) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid payment_method. Supported methods: cod, upi, card, net_banking, wallet.' },
+      });
       return;
     }
 
@@ -125,12 +112,12 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     }
     let address;
     if (req.body.delivery_address_id) {
-      address = await prisma.address.findUnique({
-        where: { id: req.body.delivery_address_id, user_id: user.id }
+      address = await prisma.address.findFirst({
+        where: { id: req.body.delivery_address_id, user_id: user.id, is_deleted: false }
       });
     } else {
       address = await prisma.address.findFirst({
-        where: { user_id: user.id },
+        where: { user_id: user.id, is_deleted: false },
         orderBy: { is_default: 'desc' }
       });
     }
@@ -148,11 +135,6 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     let item_subtotal = 0;
     const orderItemsData: any[] = [];
 
-    const firstItem = await prisma.menuItem.findUnique({ where: { id: items[0].menu_item_id } });
-    if (!firstItem) {
-      res.status(400).json({ success: false, error: { code: 'INVALID_ITEM', message: 'Item not found' } });
-      return;
-    }
     const restaurant = await prisma.restaurant.findUnique({ where: { id: restaurant_id } });
 
     if (!restaurant) {
@@ -175,26 +157,46 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
       return;
     }
 
-    // Haversine Distance Check (only when both coordinate pairs are valid)
+    // Require valid non-(0,0) customer coordinates so placeholder registration addresses cannot bypass service radius
     let distanceKm = 0;
     const restaurantLatitude = Number(restaurant.latitude);
     const restaurantLongitude = Number(restaurant.longitude);
     const addressLatitude = Number(address.latitude);
     const addressLongitude = Number(address.longitude);
-    const hasValidCoordinates = [
-      restaurantLatitude,
-      restaurantLongitude,
-      addressLatitude,
-      addressLongitude,
-    ].every(Number.isFinite) &&
-      Math.abs(restaurantLatitude) <= 90 &&
+    const hasValidAddressCoords =
+      Number.isFinite(addressLatitude) &&
+      Number.isFinite(addressLongitude) &&
       Math.abs(addressLatitude) <= 90 &&
-      Math.abs(restaurantLongitude) <= 180 &&
       Math.abs(addressLongitude) <= 180 &&
-      (addressLatitude !== 0 || addressLongitude !== 0) &&
+      (addressLatitude !== 0 || addressLongitude !== 0);
+
+    if (!hasValidAddressCoords) {
+      const addrPin = String(address.pincode || '').trim();
+      const restPin = String(restaurant.pincode || '').trim();
+      const addrCity = String(address.city || '').trim().toLowerCase();
+      const restCity = String(restaurant.city || '').trim().toLowerCase();
+      const samePostalArea =
+        /^\d{6}$/.test(addrPin) &&
+        /^\d{6}$/.test(restPin) &&
+        (addrPin === restPin || (addrPin.slice(0, 3) === restPin.slice(0, 3) && Boolean(addrCity) && addrCity === restCity));
+
+      if (!samePostalArea) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_COORDINATES', message: 'Please update your delivery address with a valid location or matching pincode before ordering.' },
+        });
+        return;
+      }
+    }
+
+    const hasValidRestaurantCoords =
+      Number.isFinite(restaurantLatitude) &&
+      Number.isFinite(restaurantLongitude) &&
+      Math.abs(restaurantLatitude) <= 90 &&
+      Math.abs(restaurantLongitude) <= 180 &&
       (restaurantLatitude !== 0 || restaurantLongitude !== 0);
 
-    if (hasValidCoordinates) {
+    if (hasValidAddressCoords && hasValidRestaurantCoords) {
       const R = 6371; // Earth radius in km
       const dLat = (restaurantLatitude - addressLatitude) * Math.PI / 180;
       const dLon = (restaurantLongitude - addressLongitude) * Math.PI / 180;
@@ -212,34 +214,99 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     }
 
     for (const item of items) {
-      const dbItem = await prisma.menuItem.findUnique({ where: { id: item.menu_item_id } });
-      if (!dbItem || dbItem.restaurant_id !== restaurant_id || !dbItem.is_available) {
-        res.status(400).json({ success: false, error: { code: 'ITEM_UNAVAILABLE', message: `Item ${item.name} is unavailable` } });
+      const quantity = Number(item?.quantity);
+      if (!item?.menu_item_id || !Number.isInteger(quantity) || quantity < 1 || quantity > MAX_ITEM_QUANTITY) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: `Item quantity must be a whole number between 1 and ${MAX_ITEM_QUANTITY}.` },
+        });
         return;
       }
 
-      if (dbItem.stock_quantity !== null && dbItem.stock_quantity < item.quantity) {
+      const dbItem = await prisma.menuItem.findUnique({
+        where: { id: item.menu_item_id },
+        include: {
+          customizations: {
+            include: { options: true },
+          },
+        },
+      });
+      if (!dbItem || dbItem.is_deleted || dbItem.restaurant_id !== restaurant_id || !dbItem.is_available) {
+        res.status(400).json({ success: false, error: { code: 'ITEM_UNAVAILABLE', message: `Item ${item?.name || 'selected'} is unavailable` } });
+        return;
+      }
+
+      if (dbItem.stock_quantity !== null && dbItem.stock_quantity < quantity) {
         res.status(400).json({ success: false, error: { code: 'INSUFFICIENT_STOCK', message: `Not enough stock for ${dbItem.name}. Only ${dbItem.stock_quantity} left.` } });
         return;
       }
 
-      let customizationsCost = 0;
-      let customizationsSnapshot = null;
-
-      if (item.customizations && Array.isArray(item.customizations) && item.customizations.length > 0) {
-        const optionIds = item.customizations.map((c: any) => typeof c === 'string' ? c : c.option_id);
-        const options = await prisma.menuItemCustomizationOption.findMany({
-          where: { id: { in: optionIds } }
-        });
-
-        customizationsCost = options.reduce((sum, opt) => sum + Number(opt.additional_price || 0), 0);
-        customizationsSnapshot = options.map(opt => ({
-          name: opt.label,
-          price: Number(opt.additional_price || 0)
-        }));
+      const itemGroups = Array.isArray(dbItem.customizations) ? dbItem.customizations : [];
+      const optionById = new Map<string, { option: any; group: any }>();
+      for (const group of itemGroups) {
+        for (const opt of group.options || []) {
+          optionById.set(opt.id, { option: opt, group });
+        }
       }
 
-      const sub = (Number(dbItem.price) + customizationsCost) * item.quantity;
+      let customizationsCost = 0;
+      let customizationsSnapshot = null;
+      const selectedCountByGroup = new Map<string, number>();
+
+      if (item.customizations !== undefined) {
+        if (!Array.isArray(item.customizations)) {
+          res.status(400).json({ success: false, error: { code: 'INVALID_CUSTOMIZATION', message: 'Invalid customization format' } });
+          return;
+        }
+        const rawOptionIds: string[] = item.customizations
+          .map((c: any) => (typeof c === 'string' ? c : c?.option_id))
+          .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0);
+        const uniqueOptionIds: string[] = Array.from(new Set<string>(rawOptionIds));
+
+        const validOptions: any[] = [];
+        for (const optId of uniqueOptionIds) {
+          const entry = optionById.get(optId);
+          if (!entry || entry.option.is_available === false) {
+            res.status(400).json({
+              success: false,
+              error: { code: 'INVALID_CUSTOMIZATION', message: `One or more selected customizations are invalid or unavailable for ${dbItem.name}.` },
+            });
+            return;
+          }
+          const groupId = entry.group.id;
+          selectedCountByGroup.set(groupId, (selectedCountByGroup.get(groupId) || 0) + 1);
+          validOptions.push(entry.option);
+        }
+
+        if (validOptions.length > 0) {
+          customizationsCost = validOptions.reduce((sum, opt) => sum + Number(opt.additional_price || 0), 0);
+          customizationsSnapshot = validOptions.map((opt) => ({
+            name: opt.label,
+            price: Number(opt.additional_price || 0),
+          }));
+        }
+      }
+
+      for (const group of itemGroups) {
+        const availableOptions = (group.options || []).filter((o: any) => o.is_available !== false);
+        const count = selectedCountByGroup.get(group.id) || 0;
+        if (group.is_required && availableOptions.length > 0 && count === 0) {
+          res.status(400).json({
+            success: false,
+            error: { code: 'INVALID_CUSTOMIZATION', message: `Please select a required option for "${group.group_name}" on ${dbItem.name}.` },
+          });
+          return;
+        }
+        if ((group.variant_group || !group.is_multi_select) && count > 1) {
+          res.status(400).json({
+            success: false,
+            error: { code: 'INVALID_CUSTOMIZATION', message: `Only one selection is allowed for "${group.group_name}" on ${dbItem.name}.` },
+          });
+          return;
+        }
+      }
+
+      const sub = Number(((Number(dbItem.price) + customizationsCost) * quantity).toFixed(2));
       item_subtotal += sub;
 
       orderItemsData.push({
@@ -247,71 +314,75 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         name_snapshot: dbItem.name,
         price_snapshot: dbItem.price,
         customizations_snapshot: customizationsSnapshot,
-        quantity: item.quantity,
+        quantity,
         subtotal: sub
       });
     }
 
+    item_subtotal = Number(item_subtotal.toFixed(2));
+
     const configs = await prisma.adminConfig.findMany({
-      where: { key: { in: ['PLATFORM_FEE', 'DELIVERY_BASE_FEE', 'DELIVERY_PER_KM_FEE'] } }
+      where: { key: { in: ['PLATFORM_FEE', 'DELIVERY_BASE_FEE', 'DELIVERY_PER_KM_FEE', 'ORDER_ACCEPT_TIMEOUT_MINS'] } }
     });
     const configMap = configs.reduce((acc: any, c: any) => ({ ...acc, [c.key]: Number(c.value) }), {});
 
-    const platform_fee = Math.min(configMap['PLATFORM_FEE'] || 5.0, 5.0);
+    const platform_fee = Number.isFinite(configMap['PLATFORM_FEE'])
+      ? Math.max(0, Math.min(configMap['PLATFORM_FEE'], 5.0))
+      : 5.0;
 
     const launchSettings = await getLaunchDaySettings();
-    let calculated_delivery_fee = 20;
+    const baseDeliveryFee = Number.isFinite(configMap['DELIVERY_BASE_FEE'])
+      ? Math.max(0, configMap['DELIVERY_BASE_FEE'])
+      : 20;
+    let calculated_delivery_fee = baseDeliveryFee;
     if (distanceKm > 2 && distanceKm <= 5) {
-      calculated_delivery_fee = 22;
+      calculated_delivery_fee = Math.max(baseDeliveryFee, 22);
     } else if (distanceKm > 5) {
-      calculated_delivery_fee = 25;
+      calculated_delivery_fee = Math.max(baseDeliveryFee, 25);
     }
     const delivery_fee = launchSettings.freeDeliveryEnabled ? 0 : Math.min(calculated_delivery_fee, 25);
-    const tax_amount = item_subtotal * 0.02;
+    const tax_amount = Number((item_subtotal * 0.02).toFixed(2));
     let total_amount = item_subtotal + delivery_fee + platform_fee + tax_amount;
     let discount_amount = 0;
-    let valid_coupon_id = null;
+    let valid_coupon_id: string | null = null;
     let platform_discount_share = 0;
     let restaurant_discount_share = 0;
 
     if (req.body.coupon_code) {
-      const coupon = await prisma.coupon.findUnique({ where: { code: req.body.coupon_code } });
-      if (coupon && coupon.is_active && new Date() >= coupon.valid_from && new Date() <= coupon.valid_until && item_subtotal >= Number(coupon.min_order_value)) {
-        if (coupon.discount_type === 'percentage') {
-          discount_amount = item_subtotal * (Number(coupon.discount_value) / 100);
-          if (coupon.max_discount_cap) {
-            discount_amount = Math.min(discount_amount, Number(coupon.max_discount_cap));
-          }
-        } else {
-          discount_amount = Number(coupon.discount_value);
+      try {
+        const couponResult = await validateAndCalculateCoupon({
+          code: req.body.coupon_code,
+          customerId: user.id,
+          restaurantId: restaurant_id,
+          itemSubtotal: item_subtotal,
+        });
+        discount_amount = couponResult.discount_amount;
+        platform_discount_share = couponResult.platform_discount_share;
+        restaurant_discount_share = couponResult.restaurant_discount_share;
+        valid_coupon_id = couponResult.coupon.id;
+        total_amount = Number(Math.max(0, total_amount - discount_amount).toFixed(2));
+      } catch (couponErr: any) {
+        if (couponErr instanceof CouponValidationError) {
+          res.status(couponErr.status).json({
+            success: false,
+            error: { code: couponErr.code, message: couponErr.message },
+          });
+          return;
         }
-
-        if (coupon.funded_by === 'platform') {
-          platform_discount_share = discount_amount;
-        } else if (coupon.funded_by === 'restaurant') {
-          restaurant_discount_share = discount_amount;
-        } else if (coupon.funded_by === 'shared') {
-          platform_discount_share = discount_amount / 2;
-          restaurant_discount_share = discount_amount / 2;
-        }
-
-        total_amount -= discount_amount;
-        total_amount = Math.max(0, total_amount);
-        valid_coupon_id = coupon.id;
-      } else {
-        res.status(400).json({ success: false, error: { code: 'INVALID_COUPON', message: 'Coupon is invalid, expired, or criteria not met.' } });
-        return;
+        throw couponErr;
       }
+    } else {
+      total_amount = Number(Math.max(0, total_amount).toFixed(2));
     }
 
     let razorpay_order_id = null;
 
-    const commissionRate = Number(restaurant!.commission_rate || 0);
-    const restaurant_commission = item_subtotal * (commissionRate / 100);
+    const commissionRate = Number(restaurant.commission_rate || 0);
+    const restaurant_commission = Number((item_subtotal * (commissionRate / 100)).toFixed(2));
     let restaurant_transfer = item_subtotal - restaurant_commission - restaurant_discount_share;
-    restaurant_transfer = Math.max(0, restaurant_transfer);
+    restaurant_transfer = Number(Math.max(0, restaurant_transfer).toFixed(2));
 
-    if (payment_method && payment_method !== 'cod') {
+    if (resolvedPaymentMethod !== 'cod') {
       if (!launchSettings.onlinePaymentEnabled) {
         res.status(400).json({ success: false, error: { code: 'ONLINE_PAYMENT_DISABLED', message: 'Online Payment: OFF - Launch Day. Please select Cash on Delivery.' } });
         return;
@@ -373,16 +444,16 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
 
     const order = await prisma.$transaction(async (tx) => {
       // 1. Auto-decrement stock for ordered items
-      for (const item of items) {
-        const dbItem = await tx.menuItem.findUnique({ where: { id: item.menu_item_id } });
+      for (const orderItem of orderItemsData) {
+        const dbItem = await tx.menuItem.findUnique({ where: { id: orderItem.menu_item_id } });
         if (dbItem?.stock_quantity !== null) {
           const updateRes = await tx.menuItem.updateMany({
             where: {
-              id: item.menu_item_id,
-              stock_quantity: { gte: item.quantity }
+              id: orderItem.menu_item_id,
+              stock_quantity: { gte: orderItem.quantity }
             },
             data: {
-              stock_quantity: { decrement: item.quantity }
+              stock_quantity: { decrement: orderItem.quantity }
             }
           });
 
@@ -392,10 +463,22 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         }
       }
 
+      if (valid_coupon_id && req.body.coupon_code) {
+        await validateAndCalculateCoupon(
+          {
+            code: req.body.coupon_code,
+            customerId: user.id,
+            restaurantId: restaurant_id,
+            itemSubtotal: item_subtotal,
+          },
+          tx
+        );
+      }
+
       const deliveryOtp = String(crypto.randomInt(1000, 10000));
 
       // 2. Create the order
-      return await tx.order.create({
+      const createdOrder = await tx.order.create({
         data: {
           customer_id: user.id,
           restaurant_id,
@@ -411,8 +494,8 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
           restaurant_discount_share,
           restaurant_commission,
           restaurant_transfer,
-          payment_method: payment_method || 'cod',
-          payment_status: payment_method === 'cod' ? 'pending' : 'processing',
+          payment_method: resolvedPaymentMethod as any,
+          payment_status: resolvedPaymentMethod === 'cod' ? 'pending' : 'processing',
           razorpay_order_id,
           idempotency_key: idempotency_key || randomUUID(),
           special_instructions,
@@ -428,6 +511,18 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
           delivery_address: true,
         }
       });
+
+      if (valid_coupon_id && typeof (tx as any).couponRedemption?.create === 'function') {
+        await (tx as any).couponRedemption.create({
+          data: {
+            coupon_id: valid_coupon_id,
+            user_id: user.id,
+            order_id: createdOrder.id,
+          },
+        });
+      }
+
+      return createdOrder;
     });
 
     const io = getIO();
@@ -480,6 +575,10 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     });
   } catch (error: any) {
     console.error('Order Creation Error:', error);
+    if (error instanceof CouponValidationError) {
+      res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
     if (error.code === 'P2002') {
       res.status(409).json({ success: false, error: { code: 'DUPLICATE_ORDER', message: 'Order already exists' } });
       return;
@@ -592,6 +691,21 @@ router.post('/:id/rate', authorizeRole(['customer']), async (req: Request, res: 
   const { id } = req.params;
   const { food_rating, restaurant_rating, delivery_rating, review_text } = req.body;
 
+  const parsedFood = parseValidatedRating(food_rating, { required: true });
+  const parsedRest = parseValidatedRating(restaurant_rating, { required: true });
+  const parsedDelivery = parseValidatedRating(delivery_rating, { required: false });
+
+  if (!parsedFood.valid || !parsedRest.valid || !parsedDelivery.valid) {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: parsedFood.error || parsedRest.error || parsedDelivery.error,
+      },
+    });
+    return;
+  }
+
   try {
     const order = await prisma.order.findFirst({
       where: { id: id as string, customer_id: user.id },
@@ -619,10 +733,10 @@ router.post('/:id/rate', authorizeRole(['customer']), async (req: Request, res: 
         customer_id: user.id,
         restaurant_id: order.restaurant_id,
         delivery_partner_id: order.delivery_partner_id,
-        food_rating: parseInt(food_rating) || 5,
-        restaurant_rating: parseInt(restaurant_rating) || 5,
-        delivery_rating: delivery_rating ? parseInt(delivery_rating) : null,
-        review_text: review_text || null
+        food_rating: parsedFood.value!,
+        restaurant_rating: parsedRest.value!,
+        delivery_rating: parsedDelivery.value,
+        review_text: review_text ? String(review_text).trim() : null
       }
     });
 
@@ -654,7 +768,10 @@ router.get('/restaurant/active', authorizeRole(['restaurant_partner']), async (r
       include: { order_items: true, customer: { select: { name: true, phone: true } } },
       orderBy: { created_at: 'asc' }
     });
-    res.json({ success: true, data: orders });
+    res.json({
+      success: true,
+      data: orders.map((order) => stripOrderSensitiveFields(order, 'restaurant_partner')),
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch orders' } });
   }
@@ -786,8 +903,10 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
 
     const transition = `${order.status}->${status}`;
     let allowedActors: string[] = [];
-    if (status === 'cancelled' || status === 'rejected') {
+    if (status === 'cancelled') {
       allowedActors = ['restaurant_partner', 'admin', 'customer'];
+    } else if (status === 'rejected') {
+      allowedActors = ['restaurant_partner', 'admin'];
     } else if (['restaurant_confirmed', 'preparing', 'ready'].includes(status)) {
       allowedActors = ['restaurant_partner', 'admin'];
     } else if (['rider_assigned'].includes(status)) {
@@ -801,11 +920,23 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       return;
     }
 
-    // Delivery OTP Enforcement
+    // Customers may cancel only before preparation begins (pending / pre-preparation restaurant_confirmed)
+    if (user.role === 'customer' && (status !== 'cancelled' || !['pending', 'restaurant_confirmed'].includes(order.status))) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Orders can only be cancelled before the restaurant begins preparation.' },
+      });
+      return;
+    }
+
+    // Delivery OTP Enforcement with brute-force lockout
     if (status === 'delivered') {
-      const { otp } = req.body;
-      if (!otp || String(otp) !== order.delivery_otp) {
-        res.status(400).json({ success: false, error: { code: 'INVALID_OTP', message: 'Invalid or missing delivery OTP' } });
+      const otpCheck = await verifyDeliveryOtpWithLockout(order.id, order.delivery_otp, req.body?.otp);
+      if (!otpCheck.ok) {
+        res.status(otpCheck.status || 400).json({
+          success: false,
+          error: { code: otpCheck.code || 'INVALID_OTP', message: otpCheck.message },
+        });
         return;
       }
     }
@@ -918,7 +1049,7 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
     // When a restaurant cancels a pending order, it's a rejection from the customer's perspective
     const io = getIO();
     let customerEventName = `order:${updated.status}`;
-    if (updated.status === 'cancelled' && updated.cancelled_by === 'restaurant' && !order.status.match(/accepted|preparing|ready/)) {
+    if (updated.status === 'cancelled' && updated.cancelled_by === 'restaurant' && !order.status.match(/restaurant_confirmed|preparing|ready/)) {
       customerEventName = 'order:rejected';
     }
 
@@ -936,7 +1067,7 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
     }
     io.to('admin').emit(`order:${updated.status}`, payload);
 
-    res.json({ success: true, data: updated });
+    res.json({ success: true, data: stripOrderSensitiveFields(updated, user.role) });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update status' } });
   }

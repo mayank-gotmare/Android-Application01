@@ -53,13 +53,14 @@ export default function CartScreen() {
   const finalTotal = itemTotal + deliveryFee + platformFee + taxAmount - discountAmount;
 
   const handleApplyCoupon = async () => {
-    if (!couponCode) return;
+    if (!couponCode || !restaurantId) return;
     setApplyingCoupon(true);
     setCouponError('');
     try {
-      const res = await api.post('/orders/apply-coupon', {
+      const res = await api.post('/orders/validate-coupon', {
         code: couponCode,
-        total_amount: itemTotal
+        restaurant_id: restaurantId,
+        item_subtotal: itemTotal,
       });
       if (res.data.success) {
         setDiscountAmount(res.data.data.discount_amount);
@@ -556,6 +557,11 @@ export default function CartScreen() {
           <View style={styles.billRow}>
             <Text style={styles.billLabel}>Platform Fee</Text>
             <Text style={styles.billValue}>₹{platformFee.toFixed(2)}</Text>
+          </View>
+
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>Taxes (2%)</Text>
+            <Text style={styles.billValue}>₹{taxAmount.toFixed(2)}</Text>
           </View>
 
           {discountAmount > 0 && (
