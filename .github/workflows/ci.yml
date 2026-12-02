@@ -12,8 +12,22 @@ concurrency:
 
 jobs:
   backend-ci:
-    name: Backend Typecheck, Dist Parity & Jest
+    name: Backend Typecheck, Migrations, Dist Parity & Jest
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: tastifyy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -28,12 +42,20 @@ jobs:
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
 
-      - name: Install dependencies and generate Prisma client
+      - name: Install dependencies, validate schema & generate Prisma client
         env:
           DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
         run: |
           npm ci --ignore-scripts
+          npx prisma validate
           npx prisma generate
+
+      - name: Verify reproducible Prisma migrations against fresh PostgreSQL
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
+        run: |
+          npx prisma migrate deploy
+          npx prisma migrate status
 
       - name: Build TypeScript and check committed dist parity
         run: |
@@ -99,10 +121,13 @@ jobs:
       - name: Verify TypeScript compilation
         run: npx tsc --noEmit
 
-      - name: Verify Expo config & Gradle JVM properties plugin
+      - name: Verify Expo config, arm64 ABI & Gradle JVM properties plugin
         env:
           EXPO_NO_TELEMETRY: '1'
-        run: npx expo config --type introspect | grep -q "MaxMetaspaceSize=1536m"
+        run: |
+          CONFIG_JSON=$(npx expo config --type introspect)
+          echo "$CONFIG_JSON" | grep -q "MaxMetaspaceSize=1536m"
+          echo "$CONFIG_JSON" | grep -q "arm64-v8a"
 
       - name: Verify EAS Android project fingerprint
         env:

@@ -3,9 +3,10 @@ import { authenticate } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
 import type { Request, Response } from 'express';
 import multer from 'multer';
-import { uploadFile } from '../utils/storage.js';
-import { validateFile } from '../services/storage.service.js';
+import { uploadFile as uploadPrivateDocument, getSignedDocumentUrl } from '../utils/storage.js';
+import { uploadFile as uploadPublicAsset, validateFile, generateFilename } from '../services/storage.service.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
+import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
 
 const router = Router();
 
@@ -236,10 +237,12 @@ router.post('/delivery', async (req: Request, res: Response) => {
     const existing = await prisma.deliveryPartner.findFirst({ where: { user_id: user.id } });
 
     if (existing) {
+      const incomingAccount = bank_account_number !== undefined ? encryptPii(bank_account_number) : undefined;
+      const incomingUpi = upi_id !== undefined ? encryptPii(upi_id) : undefined;
       const bankChanged =
-        (bank_account_number !== undefined && bank_account_number !== existing.bank_account_number) ||
+        (bank_account_number !== undefined && bank_account_number !== decryptPii(existing.bank_account_number)) ||
         (ifsc_code !== undefined && ifsc_code !== existing.ifsc_code) ||
-        (upi_id !== undefined && upi_id !== existing.upi_id);
+        (upi_id !== undefined && upi_id !== decryptPii(existing.upi_id));
 
       const updated = await prisma.deliveryPartner.update({
         where: { id: existing.id },
@@ -248,14 +251,22 @@ router.post('/delivery', async (req: Request, res: Response) => {
           vehicle_number,
           vehicle_model,
           license_number,
-          bank_account_number,
+          bank_account_number: incomingAccount ?? existing.bank_account_number,
           ifsc_code,
-          upi_id,
+          upi_id: incomingUpi ?? existing.upi_id,
           availability_type,
           ...(bankChanged ? { razorpay_contact_id: null, razorpay_fund_account_id: null } : {}),
         }
       });
-      res.json({ success: true, data: updated, onboarding_step });
+      res.json({
+        success: true,
+        data: {
+          ...updated,
+          bank_account_number: decryptPii(updated.bank_account_number),
+          upi_id: decryptPii(updated.upi_id),
+        },
+        onboarding_step,
+      });
     } else {
       const partner = await prisma.deliveryPartner.create({
         data: {
@@ -266,14 +277,22 @@ router.post('/delivery', async (req: Request, res: Response) => {
           vehicle_number: vehicle_number || '',
           vehicle_model: vehicle_model || '',
           license_number: license_number || '',
-          bank_account_number: bank_account_number || '',
+          bank_account_number: encryptPii(bank_account_number) || '',
           ifsc_code: ifsc_code || '',
-          upi_id,
+          upi_id: encryptPii(upi_id),
           availability_type: availability_type || 'full_time',
         }
       });
       await prisma.user.update({ where: { id: user.id }, data: { role: 'delivery_partner' } });
-      res.status(201).json({ success: true, data: partner, onboarding_step });
+      res.status(201).json({
+        success: true,
+        data: {
+          ...partner,
+          bank_account_number: decryptPii(partner.bank_account_number),
+          upi_id: decryptPii(partner.upi_id),
+        },
+        onboarding_step,
+      });
     }
   } catch (error: any) {
     console.error('Delivery onboarding error:', error);
@@ -322,7 +341,14 @@ router.get('/delivery/status', async (req: Request, res: Response) => {
       res.json({ success: true, data: null, message: 'No delivery onboarding found' });
       return;
     }
-    res.json({ success: true, data: partner });
+    res.json({
+      success: true,
+      data: {
+        ...partner,
+        bank_account_number: decryptPii(partner.bank_account_number),
+        upi_id: decryptPii(partner.upi_id),
+      },
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch status' } });
   }
@@ -378,21 +404,32 @@ router.post('/restaurant/documents', upload.fields([
             return;
           }
 
-          const ext = file.originalname.split('.').pop() || 'jpg';
-          const filename = `restaurants/${partner.restaurant_id}/${field}_${timestamp}.${ext}`;
-          const url = await uploadFile(file.buffer, 'documents', filename, file.mimetype);
-          uploadedDocs[field] = url;
-
-          if (field === 'cover_image') {
-            updates.cover_image_url = url;
-          } else if (field === 'logo') {
-            updates.logo_url = url;
+          if (field === 'cover_image' || field === 'logo') {
+            const filename = generateFilename(file.originalname, field);
+            const { path: assetPath, publicUrl } = await uploadPublicAsset(
+              partner.restaurant_id,
+              'profile',
+              filename,
+              file.buffer,
+              file.mimetype
+            );
+            uploadedDocs[field] = publicUrl;
+            if (field === 'cover_image') {
+              updates.cover_image_url = assetPath;
+            } else {
+              updates.logo_url = assetPath;
+            }
           } else {
+            const ext = file.originalname.split('.').pop() || 'jpg';
+            const filename = `restaurants/${partner.restaurant_id}/${field}_${timestamp}.${ext}`;
+            const privatePath = await uploadPrivateDocument(file.buffer, 'documents', filename, file.mimetype);
+            uploadedDocs[field] = (await getSignedDocumentUrl(privatePath)) || privatePath;
+
             await prisma.restaurantDocument.create({
               data: {
                 restaurant_id: partner.restaurant_id,
                 document_type: field,
-                document_url: url,
+                document_url: privatePath,
               },
             });
           }
@@ -443,14 +480,14 @@ router.post('/delivery/documents', upload.fields([
           }
           const ext = file.originalname.split('.').pop() || 'jpg';
           const filename = `delivery/${partner.id}/${field}_${timestamp}.${ext}`;
-          const url = await uploadFile(file.buffer, 'documents', filename, file.mimetype);
-          uploadedDocs[field] = url;
+          const privatePath = await uploadPrivateDocument(file.buffer, 'documents', filename, file.mimetype);
+          uploadedDocs[field] = (await getSignedDocumentUrl(privatePath)) || privatePath;
 
           await prisma.deliveryPartnerDocument.create({
             data: {
               partner_id: partner.id,
               document_type: field,
-              document_url: url,
+              document_url: privatePath,
             },
           });
         }

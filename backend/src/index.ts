@@ -4,8 +4,12 @@ import dotenv from 'dotenv';
 import { createServer } from 'http';
 import { assertJwtConfig } from './utils/jwt.js';
 import { getAllowedOrigins } from './utils/cors.js';
-import { initSocket } from './socket.js';
+import { initSocket, isSocketActive } from './socket.js';
 import { prisma } from './utils/prisma.js';
+import { getRedisMode, isRedisConnected } from './utils/redis.js';
+import { getQueueHealth } from './utils/memoryQueue.js';
+import { requestLoggerMiddleware } from './utils/logger.js';
+import { startRecoverySweeper, isSweeperActive } from './jobs/sweeper.js';
 import './jobs/workers.js';
 
 import authRoutes from './routes/auth.routes.js';
@@ -55,6 +59,7 @@ import { handleRazorpayWebhook } from './controllers/payment.controller.js';
 app.post('/api/payment/webhook', express.raw({ type: 'application/json' }), handleRazorpayWebhook);
 
 app.use(express.json());
+app.use(requestLoggerMiddleware);
 
 // Security Middleware
 app.use(helmet({
@@ -68,18 +73,28 @@ app.get('/', (_req, res) => {
 
 app.get('/health', async (_req, res) => {
   try {
+    const dbStart = Date.now();
     await prisma.$queryRaw`SELECT 1`;
-    res.status(200).json({ 
-      status: 'healthy', 
-      database: 'connected', 
-      timestamp: new Date().toISOString() 
+    res.status(200).json({
+      status: 'healthy',
+      database: 'connected',
+      dbLatencyMs: Date.now() - dbStart,
+      redisMode: getRedisMode(),
+      redisConnected: isRedisConnected(),
+      queueHealth: getQueueHealth(),
+      socketActive: isSocketActive(),
+      recoverySweeperActive: isSweeperActive(),
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString()
     });
   } catch (error) {
     console.error('Health check failed:', error);
-    res.status(503).json({ 
-      status: 'unhealthy', 
-      database: 'disconnected', 
-      timestamp: new Date().toISOString() 
+    res.status(503).json({
+      status: 'unhealthy',
+      database: 'disconnected',
+      redisMode: getRedisMode(),
+      socketActive: isSocketActive(),
+      timestamp: new Date().toISOString()
     });
   }
 });
@@ -137,6 +152,7 @@ app.use('/api/coupons', couponRoutes);
 app.use('/api/notifications', notificationRoutes);
 
 if (process.env.NODE_ENV !== 'test') {
+  startRecoverySweeper();
   const PORT = process.env.PORT ? parseInt(process.env.PORT) : 5000;
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Server running on port ${PORT} (0.0.0.0)`);

@@ -54,7 +54,7 @@ export const getActiveRestaurants = async (req: Request, res: Response): Promise
       },
       include: { 
         menu_items: { where: { is_available: true, is_deleted: false }, orderBy: [{ is_bestseller: 'desc' }, { created_at: 'asc' }] },
-        menu_categories: { include: { menu_items: { where: { is_available: true, is_deleted: false } } } },
+        menu_categories: { where: { is_active: true }, include: { menu_items: { where: { is_available: true, is_deleted: false } } } },
         ratings: { select: { restaurant_rating: true } }
       }
     });
@@ -213,6 +213,7 @@ export const getRestaurantMenu = async (req: Request, res: Response): Promise<vo
       },
       include: {
         menu_categories: {
+          where: { is_active: true },
           orderBy: { display_order: 'asc' },
           include: {
             menu_items: {

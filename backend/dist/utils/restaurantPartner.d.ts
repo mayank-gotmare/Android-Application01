@@ -5,13 +5,13 @@ type PartnerIdentity = {
 };
 export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
     restaurant: {
+        type: import("@prisma/client").$Enums.RestaurantType;
         email: string | null;
         phone: string;
         id: string;
         name: string;
         created_at: Date;
         updated_at: Date;
-        type: import("@prisma/client").$Enums.RestaurantType;
         owner_name: string;
         address_line: string;
         city: string;
@@ -68,13 +68,13 @@ export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
 export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promise<{
     partner: {
         restaurant: {
+            type: import("@prisma/client").$Enums.RestaurantType;
             email: string | null;
             phone: string;
             id: string;
             name: string;
             created_at: Date;
             updated_at: Date;
-            type: import("@prisma/client").$Enums.RestaurantType;
             owner_name: string;
             address_line: string;
             city: string;

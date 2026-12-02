@@ -145,7 +145,7 @@ router.delete('/categories/:id', async (req, res) => {
             res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Category not found' } });
             return;
         }
-        const itemsCount = await prisma.menuItem.count({ where: { category_id: id } });
+        const itemsCount = await prisma.menuItem.count({ where: { category_id: id, is_deleted: false } });
         if (itemsCount > 0) {
             res.status(400).json({ success: false, error: { code: 'BAD_REQUEST', message: 'Cannot delete category with items' } });
             return;
@@ -522,6 +522,13 @@ router.delete('/items/:itemId/variants/:groupId', async (req, res) => {
             res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Item not found' } });
             return;
         }
+        const existingGroup = await prisma.menuItemCustomization.findFirst({
+            where: { id: groupId, menu_item_id: itemId },
+        });
+        if (!existingGroup) {
+            res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Variant group not found for this item' } });
+            return;
+        }
         await prisma.menuItemCustomizationOption.deleteMany({ where: { customization_id: groupId } });
         await prisma.menuItemCustomization.delete({ where: { id: groupId } });
         res.json({ success: true, message: 'Variant group deleted' });
@@ -530,14 +537,27 @@ router.delete('/items/:itemId/variants/:groupId', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to delete variant group' } });
     }
 });
-// PATCH /api/menu/variants/options/:optionId/status — enable/disable individual variant option
+// PATCH /api/menu/variants/options/:optionId/status — enable/disable individual variant option (ownership scoped)
 router.patch('/variants/options/:optionId/status', async (req, res) => {
+    const restaurant_id = req.restaurant_id;
     const { optionId } = req.params;
     const { is_available } = req.body;
     try {
+        const existingOption = await prisma.menuItemCustomizationOption.findUnique({
+            where: { id: optionId },
+            include: { customization: { include: { menu_item: { select: { restaurant_id: true } } } } },
+        });
+        if (!existingOption) {
+            res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Variant option not found' } });
+            return;
+        }
+        if (existingOption.customization?.menu_item?.restaurant_id !== restaurant_id) {
+            res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this menu option' } });
+            return;
+        }
         const option = await prisma.menuItemCustomizationOption.update({
             where: { id: optionId },
-            data: { is_available }
+            data: { is_available: Boolean(is_available) }
         });
         res.json({ success: true, data: option });
     }
@@ -613,11 +633,24 @@ router.post('/addons', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create add-on group' } });
     }
 });
-// PUT /api/menu/addons/:groupId — update add-on group
+// PUT /api/menu/addons/:groupId — update add-on group (ownership scoped)
 router.put('/addons/:groupId', async (req, res) => {
+    const restaurant_id = req.restaurant_id;
     const { groupId } = req.params;
     const { group_name, options } = req.body;
     try {
+        const existingGroup = await prisma.menuItemCustomization.findUnique({
+            where: { id: groupId },
+            include: { menu_item: { select: { restaurant_id: true } } },
+        });
+        if (!existingGroup || !existingGroup.is_addon) {
+            res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Add-on group not found' } });
+            return;
+        }
+        if (existingGroup.menu_item?.restaurant_id !== restaurant_id) {
+            res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this add-on group' } });
+            return;
+        }
         await prisma.menuItemCustomizationOption.deleteMany({ where: { customization_id: groupId } });
         const updated = await prisma.menuItemCustomization.update({
             where: { id: groupId },
@@ -639,10 +672,23 @@ router.put('/addons/:groupId', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update add-on group' } });
     }
 });
-// DELETE /api/menu/addons/:groupId
+// DELETE /api/menu/addons/:groupId (ownership scoped)
 router.delete('/addons/:groupId', async (req, res) => {
+    const restaurant_id = req.restaurant_id;
     const { groupId } = req.params;
     try {
+        const existingGroup = await prisma.menuItemCustomization.findUnique({
+            where: { id: groupId },
+            include: { menu_item: { select: { restaurant_id: true } } },
+        });
+        if (!existingGroup || !existingGroup.is_addon) {
+            res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Add-on group not found' } });
+            return;
+        }
+        if (existingGroup.menu_item?.restaurant_id !== restaurant_id) {
+            res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this add-on group' } });
+            return;
+        }
         await prisma.menuItemCustomizationOption.deleteMany({ where: { customization_id: groupId } });
         await prisma.menuItemCustomization.delete({ where: { id: groupId } });
         res.json({ success: true, message: 'Add-on group deleted' });

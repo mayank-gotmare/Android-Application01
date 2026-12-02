@@ -1,7 +1,6 @@
 import { prisma } from '../utils/prisma.js';
 import { whatsappQueue } from '../jobs/queues.js';
 
-const DEFAULT_RECIPIENTS = ['7498784109', '9322586177'];
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_MS = [60_000, 5 * 60_000];
 
@@ -12,8 +11,19 @@ function normalizePhone(phone: string) {
 
 async function getRecipients() {
   const config = await prisma.adminConfig.findUnique({ where: { key: 'WHATSAPP_ALERT_RECIPIENTS' } });
-  const configured = config?.value.split(',').map(normalizePhone).filter(phone => phone.length >= 10) || [];
-  return [...new Set(configured.length ? configured : DEFAULT_RECIPIENTS.map(normalizePhone))];
+  const fromConfig = config?.value?.split(',').map(normalizePhone).filter(phone => phone.length >= 10) || [];
+  if (fromConfig.length > 0) {
+    return [...new Set(fromConfig)];
+  }
+  const envRecipients = (process.env.WHATSAPP_ALERT_RECIPIENTS || '')
+    .split(',')
+    .map(normalizePhone)
+    .filter(phone => phone.length >= 10);
+  if (envRecipients.length === 0) {
+    console.warn('[WhatsApp] No WHATSAPP_ALERT_RECIPIENTS configured in AdminConfig or env; skipping alert.');
+    return [];
+  }
+  return [...new Set(envRecipients)];
 }
 
 function money(value: unknown) {

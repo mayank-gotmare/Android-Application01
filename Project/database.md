@@ -323,8 +323,13 @@ Key-value store for platform configuration.
 
 ---
 
-### `admin_audit_log`
-Immutable log of admin actions (cancellations, refunds, approvals).
+### `admin_audit_logs`
+Immutable audit trail of admin and automated system actions (cancellations, refunds, approvals, config updates). `admin_id` is nullable (`ON DELETE SET NULL`) so system workers/sweepers write `admin_id: null` with `details.actor = "system"`.
+
+---
+
+### `restaurant_location_change_requests` & `whatsapp_notification_logs`
+Reconciled into `backend/prisma/schema.prisma` alongside reproducible baseline + Phase 4 migrations (`20260901000000_baseline_schema`, `20260918000000_restaurant_workflow_and_location`, `20260920000000_whatsapp_order_alerts`, `20261202000000_phase4_schema_hardening`), foreign keys (`delivery_partners.user_id -> users.id`, `restaurants.approved_by -> users.id`), secondary query indexes, and SQL `CHECK` constraints (`ratings`, `order_items`, `menu_items`, `orders`, `delivery_assignments.status`, `whatsapp_notification_logs.status`).
 
 ---
 

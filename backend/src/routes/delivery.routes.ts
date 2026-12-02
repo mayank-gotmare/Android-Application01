@@ -9,6 +9,7 @@ import { stripOrderSensitiveFields, verifyDeliveryOtpWithLockout } from '../util
 import { calculateDistanceKm, computeRiderEarning, getBaseDeliveryFee } from '../services/assignment.service.js';
 import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
 import { getIndiaDayStart, indiaDateKey, shiftIndiaDays } from '../utils/timezone.js';
+import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
 import multer from 'multer';
 
 const upload = multer({
@@ -69,7 +70,16 @@ router.get('/profile', async (req: Request, res: Response) => {
     const user = req.user as any;
     const partner = await getOrCreatePartner(user);
     partner.profile_photo_url = getPublicUrl(partner.profile_photo_url);
-    res.json({ success: true, data: { ...partner, user_id: user.id, identity_verified: partner.user_id === user.id } });
+    res.json({
+      success: true,
+      data: {
+        ...partner,
+        bank_account_number: decryptPii(partner.bank_account_number),
+        upi_id: decryptPii(partner.upi_id),
+        user_id: user.id,
+        identity_verified: partner.user_id === user.id,
+      },
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch profile' } });
   }
@@ -86,10 +96,10 @@ router.put('/profile', async (req: Request, res: Response) => {
     const partner = await getOrCreatePartner(user);
 
     const payoutDetailsChanged =
-      (bank_account_number !== undefined && bank_account_number !== partner.bank_account_number) ||
+      (bank_account_number !== undefined && bank_account_number !== decryptPii(partner.bank_account_number)) ||
       (ifsc_code !== undefined && ifsc_code !== partner.ifsc_code) ||
       (bank_beneficiary_name !== undefined && bank_beneficiary_name !== partner.bank_beneficiary_name) ||
-      (upi_id !== undefined && upi_id !== partner.upi_id) ||
+      (upi_id !== undefined && upi_id !== decryptPii(partner.upi_id)) ||
       phone !== partner.phone ||
       name !== partner.name;
 
@@ -110,18 +120,25 @@ router.put('/profile', async (req: Request, res: Response) => {
           vehicle_type,
           vehicle_number,
           vehicle_model,
-          bank_account_number,
+          ...(bank_account_number !== undefined ? { bank_account_number: encryptPii(bank_account_number) } : {}),
           ifsc_code,
           ...(bank_beneficiary_name !== undefined ? { bank_beneficiary_name } : {}),
-          upi_id,
+          ...(upi_id !== undefined ? { upi_id: encryptPii(upi_id) } : {}),
           // Invalidate cached RazorpayX Contact/Fund Account whenever payout bank/UPI or identity changes
           ...(payoutDetailsChanged ? { razorpay_contact_id: null, razorpay_fund_account_id: null } : {}),
         }
       });
     });
-    
+
     updated.profile_photo_url = getPublicUrl(updated.profile_photo_url);
-    res.json({ success: true, data: updated });
+    res.json({
+      success: true,
+      data: {
+        ...updated,
+        bank_account_number: decryptPii(updated.bank_account_number),
+        upi_id: decryptPii(updated.upi_id),
+      },
+    });
   } catch (error: any) {
     if (error.code === 'PROFILE_IDENTITY_MISMATCH') {
       res.status(409).json({ success: false, error: { code: error.code, message: 'Profile identity mismatch. No profile was updated.' } });

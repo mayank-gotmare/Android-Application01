@@ -1,11 +1,14 @@
 /**
- * Uploads a file buffer to a Supabase Storage bucket.
- *
- * @param buffer - The file buffer to upload.
- * @param bucket - The name of the Supabase storage bucket (e.g., 'documents').
- * @param path - The path inside the bucket (e.g., 'restaurants/123/fssai.pdf').
- * @param mimeType - The mime type of the file (e.g., 'application/pdf').
- * @returns The public URL of the uploaded file.
+ * Extracts a clean relative object path from either a raw path or an existing Supabase storage URL.
+ */
+export declare function extractStorageObjectPath(storedValue: string, bucket?: string): string;
+/**
+ * Uploads a private KYC file to Supabase Storage and returns its relative object path
+ * (never a permanent world-readable public URL).
  */
 export declare const uploadFile: (buffer: Buffer, bucket: string, path: string, mimeType: string) => Promise<string>;
+/**
+ * Generates a short-lived signed URL for private KYC documents stored in the `documents` bucket.
+ */
+export declare function getSignedDocumentUrl(storedValue: string | null | undefined, bucket?: string, expiresInSeconds?: number): Promise<string | null>;
 //# sourceMappingURL=storage.d.ts.map

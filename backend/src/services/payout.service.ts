@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { prisma } from '../utils/prisma.js';
 import { getRazorpayAuthHeader, isRazorpayConfigured } from './paymentLifecycle.service.js';
+import { decryptPii } from '../utils/piiCrypto.js';
 
 export interface PayoutExecutionResult {
   ok: boolean;
@@ -114,7 +115,9 @@ export async function triggerPayoutForAssignment(
       });
     }
 
+    // Reuse fund_account_id if already stored (decrypt bank account before RazorpayX request)
     let fundAccountId = deliveryPartner.razorpay_fund_account_id;
+    const plainBankAccount = decryptPii(deliveryPartner.bank_account_number);
     if (!fundAccountId) {
       const fundAccRes = await axios.post(
         'https://api.razorpay.com/v1/fund_accounts',
@@ -124,7 +127,7 @@ export async function triggerPayoutForAssignment(
           bank_account: {
             name: deliveryPartner.bank_beneficiary_name || deliveryPartner.name,
             ifsc: deliveryPartner.ifsc_code,
-            account_number: deliveryPartner.bank_account_number,
+            account_number: plainBankAccount,
           },
         },
         { headers: { Authorization: authHeader } }

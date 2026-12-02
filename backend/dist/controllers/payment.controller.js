@@ -3,6 +3,7 @@ import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { redisClient } from '../utils/redis.js';
 import { confirmPaidOrder, getRazorpayAuthHeader, isRazorpayConfigured, verifyRazorpayWebhookSignature, } from '../services/paymentLifecycle.service.js';
 import { triggerPayoutForAssignment } from '../services/payout.service.js';
+import { encryptPii } from '../utils/piiCrypto.js';
 import Razorpay from 'razorpay';
 import axios from 'axios';
 const razorpay = new Razorpay({
@@ -61,7 +62,7 @@ export const createLinkedAccount = async (req, res) => {
         const razorpay_account_id = account.id;
         await prisma.restaurant.update({
             where: { id: partner.restaurant_id },
-            data: { razorpay_account_id, pan_number, route_account_status: 'account_created' }
+            data: { razorpay_account_id, pan_number: encryptPii(pan_number), route_account_status: 'account_created' }
         });
         res.json({ success: true, message: 'Linked account created. Proceed to add stakeholder.', data: { razorpay_account_id } });
     }
@@ -133,10 +134,10 @@ export const configureRouteProduct = async (req, res) => {
             res.status(400).json({ success: false, error: 'Bank account number, IFSC, and beneficiary name are required.' });
             return;
         }
-        // Save bank details to DB first
+        // Save bank details to DB first (encrypted at rest)
         await prisma.restaurant.update({
             where: { id: restaurant.id },
-            data: { bank_account_number: account_number, ifsc_code, bank_beneficiary_name: beneficiary_name }
+            data: { bank_account_number: encryptPii(account_number), ifsc_code, bank_beneficiary_name: beneficiary_name }
         });
         const authHeader = getRazorpayAuthHeader();
         // Request Route product access

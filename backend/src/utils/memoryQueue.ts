@@ -1,20 +1,33 @@
-// In-memory replacement for BullMQ to remove Redis dependency and bypass free tier limits
+import { Queue as BullQueue, Worker as BullWorker } from 'bullmq';
+import { getBullMqConnection } from './redis.js';
 
 type JobHandler = (job: any) => Promise<any>;
 
+const registeredQueues = new Set<string>();
+
 class MemoryQueue {
   name: string;
+  bullQueue: BullQueue | null = null;
   static timers = new Map<string, NodeJS.Timeout>();
   static workers = new Map<string, JobHandler>();
 
   constructor(name: string, opts?: any) {
     this.name = name;
+    registeredQueues.add(name);
+    const connection = getBullMqConnection();
+    if (connection) {
+      this.bullQueue = new BullQueue(name, { ...(opts || {}), connection: connection as any });
+    }
   }
 
   async add(name: string, data: any, opts?: any) {
-    const jobId = opts?.jobId || Math.random().toString(36).substr(2, 9);
+    if (this.bullQueue) {
+      return this.bullQueue.add(name, data, opts);
+    }
+
+    const jobId = opts?.jobId || Math.random().toString(36).slice(2, 11);
     const delay = opts?.delay || 0;
-    
+
     const job = {
       name,
       data,
@@ -25,17 +38,17 @@ class MemoryQueue {
           clearTimeout(timer);
           MemoryQueue.timers.delete(jobId);
         }
-      }
+      },
     };
 
     if (delay > 0) {
       const timer = setTimeout(() => {
         MemoryQueue.dispatch(this.name, job);
         MemoryQueue.timers.delete(jobId);
-      }, delay);
+      }, Math.min(delay, 2_147_483_647));
+      timer.unref?.();
       MemoryQueue.timers.set(jobId, timer);
     } else {
-      // Execute immediately but asynchronously to avoid blocking the event loop
       setImmediate(() => {
         MemoryQueue.dispatch(this.name, job);
       });
@@ -45,6 +58,9 @@ class MemoryQueue {
   }
 
   async getJob(jobId: string) {
+    if (this.bullQueue) {
+      return this.bullQueue.getJob(jobId);
+    }
     return {
       remove: async () => {
         const timer = MemoryQueue.timers.get(jobId);
@@ -52,14 +68,14 @@ class MemoryQueue {
           clearTimeout(timer);
           MemoryQueue.timers.delete(jobId);
         }
-      }
+      },
     };
   }
 
   static dispatch(queueName: string, job: any) {
     const handler = MemoryQueue.workers.get(queueName);
     if (handler) {
-      handler(job).catch(err => console.error(`[In-Memory Queue] Job Error [${queueName}]:`, err));
+      handler(job).catch((err) => console.error(`[In-Memory Queue] Job Error [${queueName}]:`, err));
     } else {
       console.warn(`[In-Memory Queue] No worker registered for queue: ${queueName}`);
     }
@@ -67,9 +83,30 @@ class MemoryQueue {
 }
 
 class MemoryWorker {
+  bullWorker: BullWorker | null = null;
+
   constructor(queueName: string, handler: JobHandler) {
-    MemoryQueue.workers.set(queueName, handler);
+    const connection = getBullMqConnection();
+    if (connection) {
+      this.bullWorker = new BullWorker(queueName, async (job) => handler(job), {
+        connection: connection as any,
+      });
+      this.bullWorker.on('failed', (job, err) => {
+        console.error(`[BullMQ Worker] Job failed [${queueName}:${job?.id}]:`, err?.message || err);
+      });
+    } else {
+      MemoryQueue.workers.set(queueName, handler);
+    }
   }
+}
+
+export function getQueueHealth() {
+  const connection = getBullMqConnection();
+  return {
+    mode: connection ? ('bullmq' as const) : ('memory' as const),
+    queues: Array.from(registeredQueues),
+    pendingInMemoryTimers: MemoryQueue.timers.size,
+  };
 }
 
 export { MemoryQueue as Queue, MemoryWorker as Worker };

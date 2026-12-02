@@ -4,11 +4,16 @@ import { prisma } from '../utils/prisma.js';
 import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
 import multer from 'multer';
 import Razorpay from 'razorpay';
-import { refundQueue } from '../jobs/queues.js';
+import { refundQueue, cancelOrderTimeout } from '../jobs/queues.js';
+import { getQueueHealth } from '../utils/memoryQueue.js';
+import { getRedisMode, isRedisConnected } from '../utils/redis.js';
+import { isSweeperActive } from '../jobs/sweeper.js';
 import { getLaunchDaySettings } from '../utils/launchDay.js';
-import { isSocketActive } from '../socket.js';
+import { getIO, isSocketActive } from '../socket.js';
 import { stripOrderSensitiveFields } from '../utils/orderSanitizer.js';
 import { getIndiaDayStart } from '../utils/timezone.js';
+import { maskAccountNumber, maskPan, maskUpi } from '../utils/piiCrypto.js';
+import { extractStorageObjectPath, getSignedDocumentUrl } from '../utils/storage.js';
 const razorpay = new Razorpay({
     key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
     key_secret: process.env.RAZORPAY_KEY_SECRET || 'rzp_secret_mock',
@@ -20,19 +25,90 @@ const upload = multer({
 const router = Router();
 // All admin routes require authentication + admin role
 router.use(authenticate, authorizeRole(['admin']));
+const ALLOWED_CONFIG_KEYS = new Set([
+    'PLATFORM_FEE',
+    'DELIVERY_BASE_FEE',
+    'DELIVERY_PER_KM_FEE',
+    'ORDER_ACCEPT_TIMEOUT_MINS',
+    'ONLINE_PAYMENT_ENABLED',
+    'FREE_DELIVERY_ENABLED',
+    'LAUNCH_DAY_END_DATE',
+    'WHATSAPP_ALERT_RECIPIENTS',
+]);
+function validateAdminConfigValue(key, value) {
+    if (!ALLOWED_CONFIG_KEYS.has(key)) {
+        return { valid: false, error: `Config key "${key}" is not allowed.` };
+    }
+    const raw = String(value ?? '').trim();
+    if (['PLATFORM_FEE', 'DELIVERY_BASE_FEE', 'DELIVERY_PER_KM_FEE', 'ORDER_ACCEPT_TIMEOUT_MINS'].includes(key)) {
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n < 0 || n > 1000) {
+            return { valid: false, error: `${key} must be a non-negative number up to 1000.` };
+        }
+        return { valid: true, normalized: String(n) };
+    }
+    if (['ONLINE_PAYMENT_ENABLED', 'FREE_DELIVERY_ENABLED'].includes(key)) {
+        const lower = raw.toLowerCase();
+        if (!['true', 'false', '1', '0', 'on', 'off'].includes(lower)) {
+            return { valid: false, error: `${key} must be a boolean string ("true" or "false").` };
+        }
+        return { valid: true, normalized: ['true', '1', 'on'].includes(lower) ? 'true' : 'false' };
+    }
+    if (key === 'LAUNCH_DAY_END_DATE') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+            return { valid: false, error: 'LAUNCH_DAY_END_DATE must use YYYY-MM-DD format.' };
+        }
+        return { valid: true, normalized: raw };
+    }
+    if (key === 'WHATSAPP_ALERT_RECIPIENTS') {
+        const list = raw.split(',').map((p) => p.trim()).filter(Boolean);
+        if (list.length === 0 || list.some((p) => !/^\+?\d{10,15}$/.test(p))) {
+            return { valid: false, error: 'WHATSAPP_ALERT_RECIPIENTS must be comma-separated mobile numbers.' };
+        }
+        return { valid: true, normalized: list.join(',') };
+    }
+    return { valid: true, normalized: raw };
+}
+async function formatAdminRestaurant(restaurant) {
+    const docs = Array.isArray(restaurant.documents)
+        ? await Promise.all(restaurant.documents.map(async (doc) => ({
+            ...doc,
+            document_url: (await getSignedDocumentUrl(doc.document_url)) || doc.document_url,
+        })))
+        : undefined;
+    return {
+        ...restaurant,
+        bank_account_number: maskAccountNumber(restaurant.bank_account_number),
+        pan_number: maskPan(restaurant.pan_number),
+        ...(docs ? { documents: docs } : {}),
+    };
+}
 // ─── RESTAURANT MANAGEMENT ──────────────────────────────────────────────────
 router.get('/restaurants', async (req, res) => {
     const { status } = req.query;
+    const page = Math.max(1, parseInt(req.query.page || '1', 10));
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '50', 10)));
+    const skip = (page - 1) * limit;
     try {
         const whereClause = {};
         if (status && status !== 'all') {
-            whereClause.approval_status = status;
+            whereClause.OR = [
+                { approval_status: status },
+                { status: status },
+            ];
         }
-        const restaurants = await prisma.restaurant.findMany({
-            where: whereClause,
-            orderBy: { created_at: 'desc' }
-        });
-        res.json({ success: true, data: restaurants });
+        const [restaurants, total] = await Promise.all([
+            prisma.restaurant.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                include: { documents: true },
+                orderBy: { created_at: 'desc' },
+            }),
+            prisma.restaurant.count({ where: whereClause }),
+        ]);
+        const formatted = await Promise.all(restaurants.map(formatAdminRestaurant));
+        res.json({ success: true, data: formatted, total, page });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch restaurants' } });
@@ -48,17 +124,19 @@ router.patch('/restaurants/:id/approve', async (req, res) => {
                 account_status: 'active',
                 visibility_status: 'visible',
                 operating_status: 'open',
-                is_open: true
+                is_open: true,
+                approved_by: req.user.id,
+                approved_at: new Date(),
             }
         });
-        res.json({ success: true, data: updated });
+        res.json({ success: true, data: await formatAdminRestaurant(updated) });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to approve restaurant' } });
     }
 });
 router.patch('/restaurants/:id/reject', async (req, res) => {
-    const { rejection_reason } = req.body;
+    const reason = req.body?.reason ?? req.body?.rejection_reason ?? null;
     try {
         const updated = await prisma.restaurant.update({
             where: { id: req.params.id },
@@ -69,10 +147,10 @@ router.patch('/restaurants/:id/reject', async (req, res) => {
                 visibility_status: 'hidden',
                 operating_status: 'closed',
                 is_open: false,
-                // Assuming there is a rejection_reason or notes field if we want to store it. We can just use the status for now, or log it.
+                rejection_reason: reason,
             }
         });
-        res.json({ success: true, data: updated });
+        res.json({ success: true, data: await formatAdminRestaurant(updated), reason });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to reject restaurant' } });
@@ -91,10 +169,26 @@ router.patch('/restaurants/:id/suspend', async (req, res) => {
                 is_open: false
             }
         });
-        res.json({ success: true, data: updated });
+        res.json({ success: true, data: await formatAdminRestaurant(updated) });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to suspend restaurant' } });
+    }
+});
+// GET /admin/documents/signed-url?path=restaurants/...
+router.get('/documents/signed-url', async (req, res) => {
+    const rawPath = String(req.query.path || '').trim();
+    const cleanPath = extractStorageObjectPath(rawPath, 'documents');
+    if (!cleanPath || cleanPath.includes('..') || !/^(restaurants|delivery)\//.test(cleanPath)) {
+        res.status(400).json({ success: false, error: { code: 'INVALID_PATH', message: 'Valid KYC document path required' } });
+        return;
+    }
+    try {
+        const signedUrl = await getSignedDocumentUrl(cleanPath, 'documents', 3600);
+        res.json({ success: true, data: { signedUrl } });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to sign document URL' } });
     }
 });
 router.patch('/restaurants/:id/status', async (req, res) => {
@@ -228,6 +322,10 @@ router.get('/launch-status', async (_req, res) => {
             data: {
                 ...settings,
                 realTimeSystemActive: isSocketActive(),
+                redisMode: getRedisMode(),
+                redisConnected: isRedisConnected(),
+                queueHealth: getQueueHealth(),
+                recoverySweeperActive: isSweeperActive(),
                 todayOrders: counts.reduce((sum, value) => sum + value, 0),
                 statusCounts: Object.fromEntries(statuses.map((status, index) => [status, counts[index]]))
             }
@@ -237,28 +335,39 @@ router.get('/launch-status', async (_req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load launch status' } });
     }
 });
-// PUT /admin/config
+// PUT /admin/config (whitelisted keys & typed values only)
 router.put('/config', async (req, res) => {
     const adminId = req.user.id;
     const { configs } = req.body;
-    if (!Array.isArray(configs)) {
-        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'configs must be an array' } });
+    if (!Array.isArray(configs) || configs.length === 0) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'configs must be a non-empty array' } });
         return;
     }
+    const normalizedConfigs = [];
+    for (const c of configs) {
+        const check = validateAdminConfigValue(String(c?.key || '').trim(), c?.value);
+        if (!check.valid) {
+            res.status(400).json({ success: false, error: { code: 'INVALID_CONFIG_KEY', message: check.error } });
+            return;
+        }
+        normalizedConfigs.push({
+            key: String(c.key).trim(),
+            value: check.normalized,
+            description: c.description,
+        });
+    }
     try {
-        // Upsert each config
-        const updated = await Promise.all(configs.map(c => prisma.adminConfig.upsert({
+        const updated = await Promise.all(normalizedConfigs.map(c => prisma.adminConfig.upsert({
             where: { key: c.key },
-            update: { value: String(c.value), updated_by: adminId },
-            create: { key: c.key, value: String(c.value), description: c.description || '', updated_by: adminId }
+            update: { value: c.value, updated_by: adminId },
+            create: { key: c.key, value: c.value, description: c.description || '', updated_by: adminId }
         })));
-        // Log it
         await prisma.adminAuditLog.create({
             data: {
                 admin_id: adminId,
                 action: 'UPDATE_CONFIG',
                 target_type: 'Platform',
-                details: { keys_updated: configs.map(c => c.key) }
+                details: { keys_updated: normalizedConfigs.map(c => c.key) }
             }
         });
         res.json({ success: true, data: updated });
@@ -385,79 +494,7 @@ router.patch('/users/:id/block', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update user status' } });
     }
 });
-// GET /admin/restaurants
-router.get('/restaurants', async (req, res) => {
-    const status = req.query.status;
-    const page = req.query.page || '1';
-    const limit = req.query.limit || '20';
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    try {
-        const where = status ? { status: status } : {};
-        const [restaurants, total] = await Promise.all([
-            prisma.restaurant.findMany({ where, skip, take: parseInt(limit), include: { documents: true }, orderBy: { created_at: 'desc' } }),
-            prisma.restaurant.count({ where }),
-        ]);
-        res.json({ success: true, data: restaurants, total });
-    }
-    catch (error) {
-        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch restaurants' } });
-    }
-});
-// PATCH /admin/restaurants/:id/approve
-router.patch('/restaurants/:id/approve', async (req, res) => {
-    const id = req.params.id;
-    try {
-        const restaurant = await prisma.restaurant.update({
-            where: { id },
-            data: {
-                status: 'active', approval_status: 'approved', account_status: 'active',
-                visibility_status: 'visible', operating_status: 'open', is_open: true,
-                approved_by: req.user.id, approved_at: new Date()
-            }
-        });
-        res.json({ success: true, data: restaurant });
-    }
-    catch (error) {
-        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to approve restaurant' } });
-    }
-});
-// PATCH /admin/restaurants/:id/reject
-router.patch('/restaurants/:id/reject', async (req, res) => {
-    const id = req.params.id;
-    const { reason } = req.body;
-    try {
-        const restaurant = await prisma.restaurant.update({
-            where: { id },
-            data: {
-                status: 'rejected', approval_status: 'rejected', account_status: 'inactive',
-                visibility_status: 'hidden', operating_status: 'closed', is_open: false,
-                rejection_reason: reason || null
-            }
-        });
-        res.json({ success: true, data: restaurant, reason });
-    }
-    catch (error) {
-        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to reject restaurant' } });
-    }
-});
-// PATCH /admin/restaurants/:id/suspend
-router.patch('/restaurants/:id/suspend', async (req, res) => {
-    const id = req.params.id;
-    try {
-        const restaurant = await prisma.restaurant.update({
-            where: { id },
-            data: {
-                status: 'suspended', approval_status: 'suspended', account_status: 'inactive',
-                visibility_status: 'hidden', operating_status: 'closed', is_open: false
-            }
-        });
-        res.json({ success: true, data: restaurant });
-    }
-    catch (error) {
-        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to suspend restaurant' } });
-    }
-});
-// GET /admin/delivery-partners
+// GET /admin/delivery-partners (PII masked & KYC documents signed)
 router.get('/delivery-partners', async (req, res) => {
     const status = req.query.status;
     const page = req.query.page || '1';
@@ -469,7 +506,12 @@ router.get('/delivery-partners', async (req, res) => {
             prisma.deliveryPartner.findMany({ where, skip, take: parseInt(limit), orderBy: { created_at: 'desc' } }),
             prisma.deliveryPartner.count({ where }),
         ]);
-        res.json({ success: true, data: partners, total });
+        const maskedPartners = partners.map((p) => ({
+            ...p,
+            bank_account_number: maskAccountNumber(p.bank_account_number),
+            upi_id: maskUpi(p.upi_id),
+        }));
+        res.json({ success: true, data: maskedPartners, total });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch delivery partners' } });
@@ -550,52 +592,101 @@ router.get('/support', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch support tickets' } });
     }
 });
-// PATCH /admin/support/:id/resolve
+// PATCH /admin/support/:id/resolve — resolves ticket, guards delivered orders, restores stock & notifies
 router.patch('/support/:id/resolve', async (req, res) => {
     const id = req.params.id;
-    const { resolution_notes, issue_refund } = req.body;
+    const { resolution_notes, issue_refund, cancel_order } = req.body;
     try {
+        const existingTicket = await prisma.supportTicket.findUnique({
+            where: { id },
+            include: { order: { include: { order_items: true } } },
+        });
+        if (!existingTicket) {
+            return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Support ticket not found' } });
+        }
+        if (cancel_order && existingTicket.order?.status === 'delivered') {
+            return res.status(400).json({
+                success: false,
+                error: { code: 'CANNOT_CANCEL_DELIVERED', message: 'Delivered orders cannot be cancelled via support resolution.' },
+            });
+        }
         const ticket = await prisma.supportTicket.update({
             where: { id },
             data: {
                 status: 'resolved',
-                resolution_notes
+                resolution_notes,
             },
-            include: { order: true }
+            include: { order: true },
         });
-        // Handle True Refund if requested
-        if (issue_refund && ticket.order_id) {
-            if (ticket.order?.payment_status === 'success' && ticket.order?.razorpay_payment_id) {
-                // Mark order as cancelled and queue the refund
-                await prisma.order.update({
-                    where: { id: ticket.order_id },
-                    data: { status: 'cancelled', cancelled_by: 'admin', cancellation_reason: resolution_notes || 'Admin support refund' }
+        if (issue_refund && existingTicket.order_id && existingTicket.order) {
+            const order = existingTicket.order;
+            if (!['delivered', 'cancelled', 'rejected'].includes(order.status)) {
+                const claimed = await prisma.order.updateMany({
+                    where: {
+                        id: order.id,
+                        status: { notIn: ['delivered', 'cancelled', 'rejected'] },
+                    },
+                    data: {
+                        status: 'cancelled',
+                        cancelled_by: 'admin',
+                        cancellation_reason: resolution_notes || 'Admin support refund',
+                    },
                 });
-                await refundQueue.add('refund-order', { orderId: ticket.order_id, reason: resolution_notes || 'Admin support refund' });
+                if (claimed.count === 1) {
+                    await cancelOrderTimeout(order.id);
+                    await prisma.deliveryAssignment.updateMany({
+                        where: { order_id: order.id, status: { not: 'delivered' } },
+                        data: { status: 'cancelled' },
+                    });
+                    for (const item of order.order_items || []) {
+                        await prisma.menuItem.updateMany({
+                            where: { id: item.menu_item_id, stock_quantity: { not: null } },
+                            data: { stock_quantity: { increment: item.quantity } },
+                        });
+                    }
+                    try {
+                        const io = getIO();
+                        const cancelPayload = {
+                            orderId: order.id,
+                            status: 'cancelled',
+                            cancellation_reason: resolution_notes || 'Admin support refund',
+                        };
+                        io.to(`customer_${order.customer_id}`).emit('order:cancelled', cancelPayload);
+                        io.to(`restaurant_${order.restaurant_id}`).emit('order:cancelled', cancelPayload);
+                        if (order.delivery_partner_id) {
+                            const dp = await prisma.deliveryPartner.findUnique({ where: { id: order.delivery_partner_id } });
+                            if (dp)
+                                io.to(`delivery_partner_${dp.user_id}`).emit('order:cancelled', cancelPayload);
+                        }
+                        io.to('admin').emit('order:cancelled', cancelPayload);
+                    }
+                    catch { }
+                }
+            }
+            if (order.payment_status === 'success' && order.razorpay_payment_id) {
+                await refundQueue.add('refund-order', {
+                    orderId: order.id,
+                    reason: resolution_notes || 'Admin support refund',
+                });
                 await prisma.adminAuditLog.create({
                     data: {
                         admin_id: req.user.id,
                         action: 'REFUND_QUEUED',
                         target_type: 'Order',
-                        target_id: ticket.order_id,
-                        details: { amount: Number(ticket.order.total_amount), reason: resolution_notes }
-                    }
+                        target_id: order.id,
+                        details: { amount: Number(order.total_amount), reason: resolution_notes },
+                    },
                 });
             }
-            else {
-                // Just cancel if not paid online
-                await prisma.order.update({
-                    where: { id: ticket.order_id },
-                    data: { status: 'cancelled' }
-                });
+            else if (!['delivered', 'cancelled', 'rejected'].includes(order.status)) {
                 await prisma.adminAuditLog.create({
                     data: {
                         admin_id: req.user.id,
                         action: 'ORDER_CANCELLED',
                         target_type: 'Order',
-                        target_id: ticket.order_id,
-                        details: { reason: resolution_notes }
-                    }
+                        target_id: order.id,
+                        details: { reason: resolution_notes },
+                    },
                 });
             }
         }
@@ -630,7 +721,7 @@ router.get('/audit-logs', async (req, res) => {
     }
 });
 // ─── PAYOUTS ─────────────────────────────────────────────────────────────────
-// GET /admin/payouts
+// GET /admin/payouts (partner payout PII masked)
 router.get('/payouts', async (req, res) => {
     const status = req.query.status;
     const page = req.query.page || '1';
@@ -648,7 +739,15 @@ router.get('/payouts', async (req, res) => {
             }),
             prisma.deliveryAssignment.count({ where }),
         ]);
-        res.json({ success: true, data: assignments, total, page: parseInt(page) });
+        const sanitized = assignments.map((a) => ({
+            ...a,
+            partner: a.partner ? {
+                ...a.partner,
+                bank_account_number: maskAccountNumber(a.partner.bank_account_number),
+                upi_id: maskUpi(a.partner.upi_id),
+            } : a.partner,
+        }));
+        res.json({ success: true, data: sanitized, total, page: parseInt(page) });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch payouts' } });

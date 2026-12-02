@@ -61,7 +61,7 @@ jobs:
             ~/.gradle/wrapper
             ~/.android/build-cache
             ~/.ccache
-          key: android-fast-${{ runner.os }}-${{ hashFiles('tastifyyApp/package-lock.json', 'tastifyyApp/app.json', 'tastifyyApp/plugins/**') }}
+          key: android-fast-${{ runner.os }}-${{ hashFiles('tastifyyApp/package-lock.json', 'tastifyyApp/app.json', 'tastifyyApp/eas.json', 'tastifyyApp/plugins/**') }}
           restore-keys: |
             android-fast-${{ runner.os }}-
 
@@ -86,6 +86,7 @@ jobs:
         working-directory: tastifyyApp
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_NO_TELEMETRY: "1"
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_DIR: /home/runner/.ccache

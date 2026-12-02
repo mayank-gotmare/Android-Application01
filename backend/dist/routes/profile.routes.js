@@ -3,6 +3,7 @@ import { authenticate, authorizeRole } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
 import { uploadFile, deleteFile, validateFile, generateFilename, getPublicUrl } from '../services/storage.service.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
+import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
 import multer from 'multer';
 const router = Router();
 // All profile routes require restaurant_partner auth
@@ -42,9 +43,11 @@ router.get('/', async (req, res) => {
             res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Restaurant not found' } });
             return;
         }
-        // Build public URLs from storage paths
+        // Build public URLs from storage paths and decrypt owner's bank/PAN fields cleanly
         const result = {
             ...restaurant,
+            pan_number: decryptPii(restaurant.pan_number),
+            bank_account_number: decryptPii(restaurant.bank_account_number),
             logo_url: getPublicUrl(restaurant.logo_url),
             cover_image_url: getPublicUrl(restaurant.cover_image_url),
             profile_identity: {
@@ -87,8 +90,8 @@ router.put('/', async (req, res) => {
                     is_open: Boolean(is_open),
                     operating_status: is_open ? 'open' : 'closed',
                 }),
-                ...(pan_number !== undefined && { pan_number: pan_number.toUpperCase() }),
-                ...(bank_account_number !== undefined && { bank_account_number }),
+                ...(pan_number !== undefined && { pan_number: encryptPii(pan_number.toUpperCase()) }),
+                ...(bank_account_number !== undefined && { bank_account_number: encryptPii(bank_account_number) }),
                 ...(ifsc_code !== undefined && { ifsc_code: ifsc_code.toUpperCase() }),
                 ...(bank_beneficiary_name !== undefined && { bank_beneficiary_name }),
             },
@@ -96,6 +99,8 @@ router.put('/', async (req, res) => {
         });
         const result = {
             ...updated,
+            pan_number: decryptPii(updated.pan_number),
+            bank_account_number: decryptPii(updated.bank_account_number),
             logo_url: getPublicUrl(updated.logo_url),
             cover_image_url: getPublicUrl(updated.cover_image_url),
         };

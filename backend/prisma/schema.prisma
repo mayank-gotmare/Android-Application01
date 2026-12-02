@@ -194,6 +194,13 @@ enum TicketStatus {
   closed
 }
 
+enum LocationChangeRequestStatus {
+  pending
+  approved
+  rejected
+  completed
+}
+
 // Models
 model User {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -208,14 +215,16 @@ model User {
   created_at        DateTime  @default(now()) @db.Timestamptz
   updated_at        DateTime  @default(now()) @updatedAt @db.Timestamptz
 
-  addresses          Address[]
-  orders             Order[]
-  coupon_redemptions CouponRedemption[]
-  ratings            Rating[]
-  support_tickets    SupportTicket[]
-  admin_configs      AdminConfig[]
-  admin_audit_logs   AdminAuditLog[]
-  favorites          UserFavorite[]
+  addresses            Address[]
+  orders               Order[]
+  coupon_redemptions   CouponRedemption[]
+  ratings              Rating[]
+  support_tickets      SupportTicket[]
+  admin_configs        AdminConfig[]
+  admin_audit_logs     AdminAuditLog[]
+  favorites            UserFavorite[]
+  delivery_partner     DeliveryPartner?
+  approved_restaurants Restaurant[]       @relation("RestaurantApprover")
 
   @@map("users")
 }
@@ -238,6 +247,7 @@ model Address {
   user   User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
   orders Order[]
 
+  @@index([user_id, is_deleted])
   @@map("addresses")
 }
 
@@ -291,17 +301,50 @@ model Restaurant {
   created_at                DateTime           @default(now()) @db.Timestamptz
   updated_at                DateTime           @default(now()) @updatedAt @db.Timestamptz
 
-  operating_hours RestaurantOperatingHour[]
-  documents       RestaurantDocument[]
-  partners        RestaurantPartner[]
-  menu_categories MenuCategory[]
-  menu_items      MenuItem[]
-  orders          Order[]
-  coupons         Coupon[]
-  ratings         Rating[]
-  favorited_by    UserFavorite[]
+  approver                 User?                              @relation("RestaurantApprover", fields: [approved_by], references: [id], onDelete: SetNull)
+  operating_hours          RestaurantOperatingHour[]
+  documents                RestaurantDocument[]
+  partners                 RestaurantPartner[]
+  menu_categories          MenuCategory[]
+  menu_items               MenuItem[]
+  orders                   Order[]
+  coupons                  Coupon[]
+  ratings                  Rating[]
+  favorited_by             UserFavorite[]
+  location_change_requests RestaurantLocationChangeRequest[]
 
+  @@index([status, approval_status, account_status, visibility_status, is_open])
+  @@index([pincode])
+  @@index([city])
   @@map("restaurants")
+}
+
+model RestaurantLocationChangeRequest {
+  id                String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  restaurant_id     String                      @db.Uuid
+  requested_by      String                      @db.Uuid
+  reason            String
+  latitude          Decimal                     @db.Decimal(10, 8)
+  longitude         Decimal                     @db.Decimal(11, 8)
+  formatted_address String?
+  area              String?
+  city              String?
+  district          String?
+  state             String?
+  pincode           String?
+  source            String                      @db.VarChar(20)
+  status            LocationChangeRequestStatus @default(pending)
+  reviewed_by       String?                     @db.Uuid
+  reviewed_at       DateTime?                   @db.Timestamptz
+  review_notes      String?
+  completed_at      DateTime?                   @db.Timestamptz
+  created_at        DateTime                    @default(now()) @db.Timestamptz
+  updated_at        DateTime                    @default(now()) @updatedAt @db.Timestamptz
+
+  restaurant Restaurant @relation(fields: [restaurant_id], references: [id], onDelete: Cascade)
+
+  @@index([restaurant_id, status])
+  @@map("restaurant_location_change_requests")
 }
 
 model RestaurantOperatingHour {
@@ -356,6 +399,7 @@ model MenuCategory {
   restaurant Restaurant @relation(fields: [restaurant_id], references: [id])
   menu_items MenuItem[]
 
+  @@index([restaurant_id, display_order])
   @@map("menu_categories")
 }
 
@@ -381,6 +425,8 @@ model MenuItem {
   customizations MenuItemCustomization[]
   order_items    OrderItem[]
 
+  @@index([restaurant_id, is_deleted, is_available])
+  @@index([category_id])
   @@map("menu_items")
 }
 
@@ -436,6 +482,7 @@ model DeliveryPartner {
   created_at               DateTime         @default(now()) @db.Timestamptz
   updated_at               DateTime         @default(now()) @updatedAt @db.Timestamptz
 
+  user           User                          @relation(fields: [user_id], references: [id], onDelete: Cascade)
   availabilities DeliveryPartnerAvailability[]
   documents      DeliveryPartnerDocument[]
   orders         Order[]
@@ -519,6 +566,13 @@ model Order {
   delivery_assignment DeliveryAssignment?
   whatsapp_alerts     WhatsAppNotificationLog[]
 
+  @@index([customer_id, created_at])
+  @@index([restaurant_id, status])
+  @@index([delivery_partner_id, status])
+  @@index([status, created_at])
+  @@index([razorpay_order_id])
+  @@index([razorpay_payment_id])
+  @@index([refund_status])
   @@map("orders")
 }
 
@@ -535,6 +589,8 @@ model OrderItem {
   order     Order    @relation(fields: [order_id], references: [id])
   menu_item MenuItem @relation(fields: [menu_item_id], references: [id])
 
+  @@index([order_id])
+  @@index([menu_item_id])
   @@map("order_items")
 }
 
@@ -594,6 +650,8 @@ model Rating {
   restaurant       Restaurant       @relation(fields: [restaurant_id], references: [id])
   delivery_partner DeliveryPartner? @relation(fields: [delivery_partner_id], references: [id])
 
+  @@index([restaurant_id, created_at])
+  @@index([delivery_partner_id])
   @@map("ratings")
 }
 
@@ -608,6 +666,7 @@ model Notification {
   is_read        Boolean       @default(false)
   created_at     DateTime      @default(now()) @db.Timestamptz
 
+  @@index([recipient_id, is_read, created_at])
   @@map("notifications")
 }
 
@@ -644,6 +703,8 @@ model SupportTicket {
   customer User   @relation(fields: [customer_id], references: [id])
   order    Order? @relation(fields: [order_id], references: [id])
 
+  @@index([customer_id, created_at])
+  @@index([status, created_at])
   @@map("support_tickets")
 }
 
@@ -662,15 +723,18 @@ model AdminConfig {
 
 model AdminAuditLog {
   id          String   @id @default(uuid()) @db.Uuid
-  admin_id    String   @db.Uuid
+  admin_id    String?  @db.Uuid
   action      String
   target_type String?  @db.VarChar(100)
   target_id   String?  @db.Uuid
   details     Json?
   created_at  DateTime @default(now()) @db.Timestamptz
 
-  admin User @relation(fields: [admin_id], references: [id])
+  admin User? @relation(fields: [admin_id], references: [id], onDelete: SetNull)
 
+  @@index([admin_id, created_at])
+  @@index([action, created_at])
+  @@index([target_type, target_id])
   @@map("admin_audit_logs")
 }
 
@@ -691,7 +755,7 @@ model DeliveryAssignment {
   id                     String        @id @default(uuid()) @db.Uuid
   order_id               String        @unique @db.Uuid
   partner_id             String        @db.Uuid
-  status                 String        @db.VarChar(50) // accepted, picked_up, delivered, rejected
+  status                 String        @db.VarChar(50) // accepted, picked_up, delivered, rejected, cancelled
   earning_amount         Decimal?      @db.Decimal(10, 2)
   pickup_distance_km     Decimal?      @db.Decimal(6, 2)
   delivery_distance_km   Decimal?      @db.Decimal(6, 2)
@@ -706,5 +770,7 @@ model DeliveryAssignment {
   order   Order           @relation(fields: [order_id], references: [id])
   partner DeliveryPartner @relation(fields: [partner_id], references: [id])
 
+  @@index([partner_id, status, updated_at])
+  @@index([payout_status])
   @@map("delivery_assignments")
 }

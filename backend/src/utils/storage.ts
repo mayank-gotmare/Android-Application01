@@ -1,21 +1,35 @@
 import { supabase } from './supabase.js';
 
+const DEFAULT_PRIVATE_BUCKET = 'documents';
+const DEFAULT_SIGNED_URL_TTL_SECONDS = 3600;
+
 /**
- * Uploads a file buffer to a Supabase Storage bucket.
- * 
- * @param buffer - The file buffer to upload.
- * @param bucket - The name of the Supabase storage bucket (e.g., 'documents').
- * @param path - The path inside the bucket (e.g., 'restaurants/123/fssai.pdf').
- * @param mimeType - The mime type of the file (e.g., 'application/pdf').
- * @returns The public URL of the uploaded file.
+ * Extracts a clean relative object path from either a raw path or an existing Supabase storage URL.
+ */
+export function extractStorageObjectPath(storedValue: string, bucket: string = DEFAULT_PRIVATE_BUCKET): string {
+  const trimmed = String(storedValue || '').trim();
+  if (!trimmed.startsWith('http')) return trimmed;
+
+  for (const marker of [`/object/public/${bucket}/`, `/object/sign/${bucket}/`, `/${bucket}/`]) {
+    const idx = trimmed.indexOf(marker);
+    if (idx !== -1) {
+      return trimmed.slice(idx + marker.length).split('?')[0] || trimmed;
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Uploads a private KYC file to Supabase Storage and returns its relative object path
+ * (never a permanent world-readable public URL).
  */
 export const uploadFile = async (buffer: Buffer, bucket: string, path: string, mimeType: string): Promise<string> => {
-  const { data, error } = await supabase
+  const { error } = await supabase
     .storage
     .from(bucket)
     .upload(path, buffer, {
       contentType: mimeType,
-      upsert: true
+      upsert: true,
     });
 
   if (error) {
@@ -23,7 +37,35 @@ export const uploadFile = async (buffer: Buffer, bucket: string, path: string, m
     throw new Error(`Failed to upload file to Supabase: ${error.message}`);
   }
 
-  const { data: { publicUrl } } = supabase.storage.from(bucket).getPublicUrl(path);
-  
-  return publicUrl;
+  return path;
 };
+
+/**
+ * Generates a short-lived signed URL for private KYC documents stored in the `documents` bucket.
+ */
+export async function getSignedDocumentUrl(
+  storedValue: string | null | undefined,
+  bucket: string = DEFAULT_PRIVATE_BUCKET,
+  expiresInSeconds: number = DEFAULT_SIGNED_URL_TTL_SECONDS
+): Promise<string | null> {
+  if (!storedValue) return null;
+  const objectPath = extractStorageObjectPath(storedValue, bucket);
+  if (objectPath.startsWith('http')) {
+    return objectPath;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .storage
+      .from(bucket)
+      .createSignedUrl(objectPath, expiresInSeconds);
+
+    if (!error && data?.signedUrl) {
+      return data.signedUrl;
+    }
+  } catch (err) {
+    console.warn('[Storage] createSignedUrl failed, returning object path reference:', err);
+  }
+
+  return objectPath;
+}

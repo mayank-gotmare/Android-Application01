@@ -1,4 +1,7 @@
-// In-memory substitute for Redis to bypass limits and avoid external dependencies
+import { Redis } from 'ioredis';
+/**
+ * In-memory Redis substitute for tests and Redis-free development environments.
+ */
 class MemoryRedis {
     store = new Map();
     async setex(key, seconds, value) {
@@ -39,6 +42,100 @@ class MemoryRedis {
         }
     }
 }
-export const redisClient = new MemoryRedis();
-console.log('[Redis] Using In-Memory Redis substitute to bypass free tier limits.');
+const memoryFallback = new MemoryRedis();
+let liveRedis = null;
+let bullConnection = null;
+let redisReady = false;
+const redisUrl = (process.env.REDIS_URL || '').trim();
+const useExternalRedis = Boolean(redisUrl) && process.env.NODE_ENV !== 'test';
+if (useExternalRedis) {
+    try {
+        liveRedis = new Redis(redisUrl, {
+            maxRetriesPerRequest: 3,
+            enableReadyCheck: true,
+            lazyConnect: false,
+        });
+        liveRedis.on('ready', () => {
+            redisReady = true;
+            console.log('[Redis] Connected to Redis instance.');
+        });
+        liveRedis.on('close', () => {
+            redisReady = false;
+        });
+        liveRedis.on('error', (err) => {
+            redisReady = false;
+            console.warn('[Redis] Connection error (falling back if unavailable):', err?.message || err);
+        });
+        // Dedicated BullMQ connection requires maxRetriesPerRequest = null per BullMQ spec
+        bullConnection = new Redis(redisUrl, {
+            maxRetriesPerRequest: null,
+            enableReadyCheck: false,
+        });
+        bullConnection.on('error', (err) => {
+            console.warn('[BullMQ Redis] Connection error:', err?.message || err);
+        });
+    }
+    catch (err) {
+        console.warn('[Redis] Failed to initialize ioredis, using MemoryRedis fallback:', err?.message || err);
+        liveRedis = null;
+        bullConnection = null;
+    }
+}
+else {
+    console.log('[Redis] Using In-Memory Redis substitute to bypass free tier limits.');
+}
+/**
+ * Shared key-value client routing to live ioredis when connected and cleanly falling back
+ * to MemoryRedis in tests or when Redis is temporarily unreachable.
+ */
+export const redisClient = {
+    async setex(key, seconds, value) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.setex(key, Math.max(1, Math.floor(seconds)), value);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.setex(key, seconds, value);
+    },
+    async get(key) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.get(key);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.get(key);
+    },
+    async del(key) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.del(key);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.del(key);
+    },
+    on(event, cb) {
+        if (liveRedis) {
+            return liveRedis.on(event, cb);
+        }
+        return memoryFallback.on(event, cb);
+    },
+};
+export function getRedisMode() {
+    return liveRedis ? 'redis' : 'memory';
+}
+export function isRedisConnected() {
+    return liveRedis ? redisReady : false;
+}
+export function getBullMqConnection() {
+    return bullConnection;
+}
 //# sourceMappingURL=redis.js.map
