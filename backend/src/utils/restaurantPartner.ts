@@ -11,9 +11,9 @@ export async function findRestaurantPartner(user: PartnerIdentity) {
 
   const dbUser = await prisma.user.findUnique({
     where: { id: user.id },
-    select: { id: true, phone: true, email: true, role: true }
+    select: { id: true, phone: true, email: true, role: true, is_active: true }
   });
-  if (!dbUser || dbUser.role !== 'restaurant_partner') return null;
+  if (!dbUser || !dbUser.is_active || dbUser.role !== 'restaurant_partner') return null;
 
   const candidates = await prisma.restaurantPartner.findMany({
     where: {
@@ -56,6 +56,7 @@ export async function findRestaurantUserByRestaurantId(restaurantId: string) {
   const users = await prisma.user.findMany({
     where: {
       role: 'restaurant_partner',
+      is_active: true,
       OR: [
         ...(partner.phone ? [{ phone: partner.phone }] : []),
         ...(partner.email ? [{ email: partner.email }] : []),

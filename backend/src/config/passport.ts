@@ -2,6 +2,7 @@ import passport from 'passport';
 import { Strategy as JwtStrategy, ExtractJwt } from 'passport-jwt';
 import jwksRsa from 'jwks-rsa';
 import { prisma } from '../utils/prisma.js';
+import { getJwtSecret, isTokenRevoked } from '../utils/jwt.js';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -9,6 +10,7 @@ dotenv.config();
 import jwt from 'jsonwebtoken';
 
 const SUPABASE_JWKS_URL = process.env.SUPABASE_JWKS_URL || '';
+const extractBearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
 
 const jwksProvider = SUPABASE_JWKS_URL
   ? jwksRsa.passportJwtSecret({
@@ -27,8 +29,7 @@ const customSecretProvider = (request: any, rawJwtToken: any, done: any) => {
     }
     
     if (decoded.header.alg === 'HS256') {
-      const secret = process.env.JWT_SECRET || 'fallback_development_secret';
-      return done(null, secret);
+      return done(null, getJwtSecret());
     } else if (decoded.header.alg === 'RS256') {
       if (!jwksProvider) {
         return done(new Error('JWKS configuration missing'), null);
@@ -43,17 +44,27 @@ const customSecretProvider = (request: any, rawJwtToken: any, done: any) => {
 };
 
 const options: any = {
-  jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+  jwtFromRequest: extractBearerToken,
   secretOrKeyProvider: customSecretProvider,
-  algorithms: ['RS256', 'HS256']
+  algorithms: ['RS256', 'HS256'],
+  passReqToCallback: true
 };
 
 passport.use(
-  new JwtStrategy(options, async (jwt_payload: any, done: any) => {
+  new JwtStrategy(options, async (req: any, jwt_payload: any, done: any) => {
     try {
-      // jwt_payload.sub contains the Supabase auth.users.id
+      const userId = jwt_payload?.sub || jwt_payload?.id;
+      if (!userId) {
+        return done(null, false);
+      }
+
+      const rawToken = extractBearerToken(req) || undefined;
+      if (await isTokenRevoked(jwt_payload?.jti, rawToken)) {
+        return done(null, false);
+      }
+
       const user = await prisma.user.findUnique({
-        where: { id: jwt_payload.sub }
+        where: { id: userId }
       });
 
       if (user && user.is_active) {

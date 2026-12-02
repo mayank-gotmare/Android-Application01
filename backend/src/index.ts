@@ -2,6 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { createServer } from 'http';
+import { assertJwtConfig } from './utils/jwt.js';
+import { getAllowedOrigins } from './utils/cors.js';
 import { initSocket } from './socket.js';
 import { prisma } from './utils/prisma.js';
 import './jobs/workers.js';
@@ -31,6 +33,7 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 
 dotenv.config();
+assertJwtConfig();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -38,26 +41,7 @@ const httpServer = createServer(app);
 const io = initSocket(httpServer);
 
 // Standard Middleware
-const allowedOrigins = process.env.CORS_ORIGIN
-  ? process.env.CORS_ORIGIN.split(',').map(o => o.trim())
-  : [
-      'http://localhost:5173',
-      'http://localhost:5174',
-      'http://localhost:4173',
-      'http://127.0.0.1:5173',
-      'http://127.0.0.1:5174',
-      'http://127.0.0.1:4173',
-      'https://www.tastifyy.in',
-      'https://tastifyy.in',
-      'https://tastifyy.pranavshende.online'
-    ];
-
-// Always ensure production domains are included
-for (const domain of ['https://www.tastifyy.in', 'https://tastifyy.in']) {
-  if (!allowedOrigins.includes(domain)) {
-    allowedOrigins.push(domain);
-  }
-}
+const allowedOrigins = getAllowedOrigins();
 
 console.log('--- CORS allowedOrigins ---', allowedOrigins);
 

@@ -1,0 +1,221 @@
+/**
+ * Phase 1 — Emergency Security, Auth & Realtime Restoration Tests (S-01, S-05, S-06, S-13)
+ */
+import { jest } from '@jest/globals';
+import request from 'supertest';
+import { prismaMock } from './__mocks__/prisma.js';
+
+describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
+  let app: any;
+  let supabaseMock: any;
+
+  beforeAll(async () => {
+    app = (await import('../src/index.js')).default;
+    supabaseMock = (await import('../src/utils/supabase.js')).supabase;
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+    prismaMock.user.findUnique.mockReset();
+    prismaMock.user.findFirst.mockReset();
+    prismaMock.deliveryPartner.findUnique.mockReset();
+    prismaMock.order.findFirst.mockReset();
+    delete process.env.JWT_SECRET;
+    process.env.NODE_ENV = 'test';
+  });
+
+  describe('S-01: POST /api/auth/register takeover prevention', () => {
+    it('rejects duplicate Prisma user before touching Supabase Auth', async () => {
+      prismaMock.user.findFirst.mockResolvedValueOnce({ id: 'existing-admin-id' });
+
+      const res = await request(app).post('/api/auth/register').send({
+        email: 'admin@tastifyy.in',
+        password: 'AttackerPassword123!',
+        phone: '9999999999',
+        name: 'Attacker',
+        role: 'customer',
+      });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('DUPLICATE');
+      expect(supabaseMock.auth.admin.createUser).not.toHaveBeenCalled();
+    });
+
+    it('rejects Supabase email_exists without overwriting password', async () => {
+      prismaMock.user.findFirst.mockResolvedValueOnce(null);
+      supabaseMock.auth.admin.createUser.mockResolvedValueOnce({
+        data: { user: null },
+        error: { code: 'email_exists', message: 'A user with this email has already been registered' },
+      });
+
+      const res = await request(app).post('/api/auth/register').send({
+        email: 'orphan@tastifyy.in',
+        password: 'NewPassword123!',
+        phone: '9888888888',
+        name: 'Test User',
+        role: 'customer',
+      });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('ACCOUNT_EXISTS');
+      expect((supabaseMock.auth.admin as any).updateUserById).toBeUndefined();
+    });
+
+    it('rejects invalid non-whitelisted roles', async () => {
+      const res = await request(app).post('/api/auth/register').send({
+        email: 'badrole@tastifyy.in',
+        password: 'Password123!',
+        phone: '9777777777',
+        name: 'Test',
+        role: 'superadmin',
+      });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    });
+  });
+
+  describe('S-06: OTP verification lock release on failure', () => {
+    it('releases verification lock immediately after invalid OTP failures', async () => {
+      const phone = '+919123456789';
+      prismaMock.user.findFirst.mockResolvedValue(null);
+
+      const sendRes = await request(app).post('/api/auth/otp/send').send({ phone });
+      expect(sendRes.status).toBe(200);
+
+      // Wrong OTP 1
+      const fail1 = await request(app).post('/api/auth/otp/verify').send({ phone, otp: '000000' });
+      expect(fail1.status).toBe(401);
+      expect(fail1.body.error.code).toBe('INVALID_OTP');
+
+      // Wrong OTP 2 MUST return 401 INVALID_OTP (NOT 409 CONCURRENT_REQUEST)
+      const fail2 = await request(app).post('/api/auth/otp/verify').send({ phone, otp: '111111' });
+      expect(fail2.status).toBe(401);
+      expect(fail2.body.error.code).toBe('INVALID_OTP');
+    });
+  });
+
+  describe('S-13: JWT secret startup check & logout token revocation', () => {
+    it('throws in production when JWT_SECRET is missing or fallback placeholder', async () => {
+      const { assertJwtConfig } = await import('../src/utils/jwt.js');
+      process.env.NODE_ENV = 'production';
+      delete process.env.JWT_SECRET;
+      expect(() => assertJwtConfig()).toThrow();
+
+      process.env.JWT_SECRET = 'fallback_development_secret';
+      expect(() => assertJwtConfig()).toThrow();
+
+      process.env.JWT_SECRET = 'short';
+      expect(() => assertJwtConfig()).toThrow();
+
+      process.env.JWT_SECRET = 'a-very-strong-production-secret-32chars';
+      expect(() => assertJwtConfig()).not.toThrow();
+    });
+
+    it('revokes issued JWT on POST /api/auth/logout so /auth/me rejects it', async () => {
+      const { signAuthToken } = await import('../src/utils/jwt.js');
+      const token = signAuthToken({ id: 'cust-revoke-1', email: 'c@test.com', phone: '9000000010' });
+
+      prismaMock.user.findUnique.mockResolvedValueOnce({
+        id: 'cust-revoke-1',
+        email: 'c@test.com',
+        phone: '9000000010',
+        name: 'Revoke User',
+        role: 'customer',
+        is_active: true,
+        profile_photo_url: null,
+      });
+
+      const okRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${token}`);
+      expect(okRes.status).toBe(200);
+
+      const logoutRes = await request(app)
+        .post('/api/auth/logout')
+        .set('Authorization', `Bearer ${token}`);
+      expect(logoutRes.status).toBe(200);
+
+      prismaMock.user.findUnique.mockClear();
+      const revokedRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${token}`);
+      expect(revokedRes.status).toBe(401);
+      expect(prismaMock.user.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('S-05: CORS allowlist & Socket.IO DB-backed auth', () => {
+    it('never emits wildcard * in getAllowedOrigins', async () => {
+      const { getAllowedOrigins } = await import('../src/utils/cors.js');
+      delete process.env.CORS_ORIGIN;
+      const defaults = getAllowedOrigins();
+      expect(defaults).not.toContain('*');
+      expect(defaults).toContain('https://www.tastifyy.in');
+
+      process.env.CORS_ORIGIN = '*, https://android-application01.vercel.app';
+      const filtered = getAllowedOrigins();
+      expect(filtered).not.toContain('*');
+      expect(filtered).toContain('https://android-application01.vercel.app');
+      delete process.env.CORS_ORIGIN;
+    });
+
+    it('resolves live DB role for Socket.IO handshake even though JWT role claim is authenticated', async () => {
+      const { signAuthToken } = await import('../src/utils/jwt.js');
+      const { authenticateSocketToken, resolveUserSocketRooms } = await import('../src/utils/socketAuth.js');
+
+      const token = signAuthToken({ id: 'rest-user-1', email: 'r@test.com', phone: '9000000011' });
+      prismaMock.user.findUnique.mockResolvedValueOnce({
+        id: 'rest-user-1',
+        role: 'restaurant_partner',
+        is_active: true,
+      });
+
+      const socketUser = await authenticateSocketToken(token);
+      expect(socketUser).toEqual({ id: 'rest-user-1', role: 'restaurant_partner' });
+
+      const rooms = await resolveUserSocketRooms(socketUser);
+      expect(rooms).toContain('restaurant_partner_rest-user-1');
+    });
+
+    it('rejects inactive or revoked Socket.IO users', async () => {
+      const { signAuthToken, revokeToken } = await import('../src/utils/jwt.js');
+      const { authenticateSocketToken } = await import('../src/utils/socketAuth.js');
+
+      const token = signAuthToken({ id: 'inactive-1' });
+      prismaMock.user.findUnique.mockResolvedValueOnce({
+        id: 'inactive-1',
+        role: 'customer',
+        is_active: false,
+      });
+      await expect(authenticateSocketToken(token)).rejects.toThrow(/inactive/i);
+
+      await revokeToken(token);
+      await expect(authenticateSocketToken(token)).rejects.toThrow(/revoked/i);
+    });
+
+    it('authorizes update_location strictly for assigned active delivery partner', async () => {
+      const { verifyDeliveryLocationAccess, clearLocationAuthCache } = await import('../src/utils/socketAuth.js');
+      clearLocationAuthCache();
+
+      // Non-delivery role blocked
+      expect(
+        await verifyDeliveryLocationAccess({ id: 'cust-1', role: 'customer' }, 'ord-1', 'cust-1')
+      ).toBe(false);
+
+      // Active rider with matching assignment allowed
+      prismaMock.deliveryPartner.findUnique.mockResolvedValueOnce({ id: 'dp-1', status: 'active' });
+      prismaMock.order.findFirst.mockResolvedValueOnce({ id: 'ord-1' });
+      expect(
+        await verifyDeliveryLocationAccess({ id: 'dp-user-1', role: 'delivery_partner' }, 'ord-1', 'cust-1')
+      ).toBe(true);
+
+      // Spoofed wrong order/customer blocked
+      prismaMock.deliveryPartner.findUnique.mockResolvedValueOnce({ id: 'dp-1', status: 'active' });
+      prismaMock.order.findFirst.mockResolvedValueOnce(null);
+      expect(
+        await verifyDeliveryLocationAccess({ id: 'dp-user-1', role: 'delivery_partner' }, 'ord-2', 'other-cust')
+      ).toBe(false);
+    });
+  });
+});

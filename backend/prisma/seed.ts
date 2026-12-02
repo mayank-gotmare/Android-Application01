@@ -7,7 +7,27 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL! });
+const execute = process.argv.includes('--execute');
+const confirmation = process.env.CONFIRM_SEED;
+const allowAuthWipe = process.env.ALLOW_SUPABASE_AUTH_WIPE === 'YES';
+
+if (process.env.NODE_ENV === 'production') {
+  console.error('❌ Refusing to run destructive seed.ts when NODE_ENV=production.');
+  process.exit(1);
+}
+
+if (!execute || confirmation !== 'YES') {
+  console.log('Dry run only. seed.ts wipes tables and creates test accounts.');
+  console.log('To run against a non-production database, set CONFIRM_SEED=YES and pass --execute.');
+  console.log('Optionally set ALLOW_SUPABASE_AUTH_WIPE=YES if Supabase Auth test users should also be deleted.');
+  process.exit(0);
+}
+
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL is required. Refusing to seed.');
+}
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 const supabase = createClient(
@@ -19,30 +39,34 @@ async function main() {
   console.log('🌱 Starting database seed...');
 
   // --- PHASE 1: SUPABASE & DB CLEANUP ---
-  console.log('🧹 Clearing Supabase Auth users...');
-  
-  let hasMore = true;
-  let page = 1;
-  let totalDeleted = 0;
-  
-  while (hasMore) {
-    const { data: { users }, error: listError } = await supabase.auth.admin.listUsers({ page, perPage: 100 });
-    if (listError) {
-      console.error('Failed to list users:', listError);
-      break;
+  if (allowAuthWipe) {
+    console.log('🧹 Clearing Supabase Auth users...');
+
+    let hasMore = true;
+    let page = 1;
+    let totalDeleted = 0;
+
+    while (hasMore) {
+      const { data: { users }, error: listError } = await supabase.auth.admin.listUsers({ page, perPage: 100 });
+      if (listError) {
+        console.error('Failed to list users:', listError);
+        break;
+      }
+
+      if (users.length === 0) {
+        hasMore = false;
+        break;
+      }
+
+      for (const u of users) {
+        await supabase.auth.admin.deleteUser(u.id);
+        totalDeleted++;
+      }
     }
-    
-    if (users.length === 0) {
-      hasMore = false;
-      break;
-    }
-    
-    for (const u of users) {
-      await supabase.auth.admin.deleteUser(u.id);
-      totalDeleted++;
-    }
+    console.log(`✅ Deleted ${totalDeleted} users from Supabase Auth.`);
+  } else {
+    console.log('ℹ️ Skipping Supabase Auth bulk deletion (set ALLOW_SUPABASE_AUTH_WIPE=YES to include it).');
   }
-  console.log(`✅ Deleted ${totalDeleted} users from Supabase Auth.`);
 
   console.log('🧹 Truncating Prisma Database...');
   await prisma.$executeRawUnsafe(`TRUNCATE TABLE users, restaurants CASCADE;`);

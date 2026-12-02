@@ -7,6 +7,7 @@ import type { Request, Response } from 'express';
 import Razorpay from 'razorpay';
 import { refundQueue } from '../jobs/queues.js';
 import { getLaunchDaySettings } from '../utils/launchDay.js';
+import { isSocketActive } from '../socket.js';
 
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
@@ -239,7 +240,7 @@ router.get('/launch-status', async (_req: Request, res: Response) => {
       success: true,
       data: {
         ...settings,
-        realTimeSystemActive: true,
+        realTimeSystemActive: isSocketActive(),
         todayOrders: counts.reduce((sum, value) => sum + value, 0),
         statusCounts: Object.fromEntries(statuses.map((status, index) => [status, counts[index]]))
       }

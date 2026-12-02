@@ -55,6 +55,7 @@ jest.unstable_mockModule('../src/utils/supabase.js', () => ({
 // Mock Socket.io
 jest.unstable_mockModule('../src/socket.js', () => ({
   initSocket: jest.fn(),
+  isSocketActive: jest.fn().mockReturnValue(true),
   getIO: jest.fn().mockReturnValue({
     to: jest.fn().mockReturnThis(),
     emit: jest.fn()

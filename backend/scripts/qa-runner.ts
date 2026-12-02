@@ -82,12 +82,10 @@ async function runTests() {
       }
     }
     
-    const jwt = await import('jsonwebtoken');
-    const generateToken = (user: any) => jwt.default.sign({ sub: user.id, role: user.role, phone: user.phone }, process.env.JWT_SECRET || 'fallback_development_secret', { expiresIn: '1d' });
-    
-    const tokenCustA = generateToken(customerA);
-    const tokenOwnerA = generateToken(ownerA);
-    const tokenOwnerB = generateToken(ownerB);
+    const { generateToken } = await import('../src/utils/jwt.js');
+    const tokenCustA = generateToken(customerA.id, customerA.role);
+    const tokenOwnerA = generateToken(ownerA.id, ownerA.role);
+    const tokenOwnerB = generateToken(ownerB.id, ownerB.role);
 
     const apiCustA = axios.create({ baseURL: API_URL, headers: { Authorization: `Bearer ${tokenCustA}` } });
     const apiOwnerA = axios.create({ baseURL: API_URL, headers: { Authorization: `Bearer ${tokenOwnerA}` } });

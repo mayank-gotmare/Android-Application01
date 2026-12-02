@@ -5,10 +5,10 @@ type PartnerIdentity = {
 };
 export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
     restaurant: {
+        email: string | null;
+        phone: string;
         id: string;
         name: string;
-        phone: string;
-        email: string | null;
         created_at: Date;
         updated_at: Date;
         type: import("@prisma/client").$Enums.RestaurantType;
@@ -55,12 +55,12 @@ export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
         pan_number: string | null;
     };
 } & {
-    id: string;
     role: import("@prisma/client").$Enums.PartnerRole;
+    email: string | null;
+    phone: string;
+    id: string;
     restaurant_id: string;
     name: string;
-    phone: string;
-    email: string | null;
     password_hash: string | null;
     is_active: boolean;
     created_at: Date;
@@ -68,10 +68,10 @@ export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
 export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promise<{
     partner: {
         restaurant: {
+            email: string | null;
+            phone: string;
             id: string;
             name: string;
-            phone: string;
-            email: string | null;
             created_at: Date;
             updated_at: Date;
             type: import("@prisma/client").$Enums.RestaurantType;
@@ -118,22 +118,22 @@ export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promis
             pan_number: string | null;
         };
     } & {
-        id: string;
         role: import("@prisma/client").$Enums.PartnerRole;
+        email: string | null;
+        phone: string;
+        id: string;
         restaurant_id: string;
         name: string;
-        phone: string;
-        email: string | null;
         password_hash: string | null;
         is_active: boolean;
         created_at: Date;
     };
     user: {
-        id: string;
         role: import("@prisma/client").$Enums.Role;
-        name: string;
-        phone: string;
         email: string | null;
+        phone: string;
+        id: string;
+        name: string;
         is_active: boolean;
         created_at: Date;
         profile_photo_url: string | null;
@@ -143,11 +143,11 @@ export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promis
     };
 }>;
 export declare function findRestaurantUserByRestaurantId(restaurantId: string): Promise<{
-    id: string;
     role: import("@prisma/client").$Enums.Role;
-    name: string;
-    phone: string;
     email: string | null;
+    phone: string;
+    id: string;
+    name: string;
     is_active: boolean;
     created_at: Date;
     profile_photo_url: string | null;

@@ -1,6 +1,6 @@
 // In-memory substitute for Redis to bypass limits and avoid external dependencies
 class MemoryRedis {
-  private store = new Map<string, { value: string; expiry: NodeJS.Timeout | null }>();
+  private store = new Map<string, { value: string; expiresAt: number; expiry: NodeJS.Timeout | null }>();
 
   async setex(key: string, seconds: number, value: string) {
     if (this.store.has(key)) {
@@ -8,16 +8,26 @@ class MemoryRedis {
       if (existing?.expiry) clearTimeout(existing.expiry);
     }
 
+    const safeSeconds = Math.max(1, Math.floor(seconds));
+    const expiresAt = Date.now() + safeSeconds * 1000;
+    const delayMs = Math.min(safeSeconds * 1000, 2_147_483_647);
+
     const timer = setTimeout(() => {
       this.store.delete(key);
-    }, seconds * 1000);
+    }, delayMs);
+    timer.unref?.();
 
-    this.store.set(key, { value, expiry: timer });
+    this.store.set(key, { value, expiresAt, expiry: timer });
   }
 
   async get(key: string): Promise<string | null> {
     const record = this.store.get(key);
-    return record ? record.value : null;
+    if (!record) return null;
+    if (Date.now() >= record.expiresAt) {
+      await this.del(key);
+      return null;
+    }
+    return record.value;
   }
 
   async del(key: string) {

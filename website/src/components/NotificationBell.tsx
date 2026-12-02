@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Bell, Volume2, VolumeX } from 'lucide-react';
 import api from '../api/axios';
 import { useAuthStore } from '../store/authStore';
-import { io } from 'socket.io-client';
+import socketService from '../api/socket';
 
 interface Notification {
   id: string;
@@ -18,10 +18,15 @@ export default function NotificationBell() {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem('tastifyy-notification-sound') !== 'off');
+  const soundEnabledRef = useRef(soundEnabled);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
 
-  const unlockNotificationSound = () => {
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  const unlockNotificationSound = useCallback(() => {
     try {
       const context = audioContextRef.current || new AudioContext();
       audioContextRef.current = context;
@@ -31,10 +36,10 @@ export default function NotificationBell() {
     } catch {
       // Browsers without Web Audio keep visual notifications available.
     }
-  };
+  }, []);
 
-  const playNotificationSound = () => {
-    if (!soundEnabled) return;
+  const playNotificationSound = useCallback(() => {
+    if (!soundEnabledRef.current) return;
     try {
       const context = audioContextRef.current || new AudioContext();
       audioContextRef.current = context;
@@ -51,7 +56,7 @@ export default function NotificationBell() {
     } catch {
       // Visual notifications remain available when audio is blocked.
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!user || !token) return;
@@ -72,27 +77,24 @@ export default function NotificationBell() {
     const unlockOnInteraction = () => unlockNotificationSound();
     document.addEventListener('pointerdown', unlockOnInteraction, { once: true });
 
-    // Socket.io for real-time updates
-    const socketUrl = import.meta.env.VITE_SOCKET_URL || import.meta.env.VITE_API_URL?.replace('/api', '') || 'https://tastifyy.onrender.com';
-    const socket = io(socketUrl, {
-      auth: { token },
-      transports: ['websocket'],
-    });
-
-    socket.on('connect', () => {
-      socket.emit('join', { role: user.role, id: user.id });
-    });
-
-    socket.on('notification:new', (notification: Notification) => {
-      setNotifications((prev) => [notification, ...prev]);
+    // Subscribe to shared authenticated Socket.IO singleton (no duplicate socket or stale fallback URL)
+    socketService.connect(user.role, user.id);
+    const handleNewNotification = (notification: Notification) => {
+      setNotifications((prev) => {
+        if (prev.some((existing) => existing.id === notification.id)) return prev;
+        return [notification, ...prev];
+      });
       playNotificationSound();
-    });
+    };
+
+    const socket = socketService.getSocket();
+    socket?.on('notification:new', handleNewNotification);
 
     return () => {
-      socket.disconnect();
+      socket?.off('notification:new', handleNewNotification);
       document.removeEventListener('pointerdown', unlockOnInteraction);
     };
-  }, [user, token]);
+  }, [user, token, unlockNotificationSound, playNotificationSound]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {

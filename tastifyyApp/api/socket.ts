@@ -5,8 +5,11 @@ import { SOCKET_URL } from '../constants/config';
 class SocketService {
   private socket: Socket | null = null;
   private onReconnectCallback: (() => void) | null = null;
+  private currentIdentity: { role: string; id: string } | null = null;
+  private currentRestaurantId: string | null = null;
 
   async connect(role: string, id: string, tokenParam?: string) {
+    this.currentIdentity = { role, id };
     const token = tokenParam || (await AsyncStorage.getItem('token'));
     if (!this.socket) {
       this.socket = io(SOCKET_URL, {
@@ -19,12 +22,22 @@ class SocketService {
 
       this.socket.on('connect', () => {
         console.log('Connected to WebSocket server');
-        this.socket?.emit('join', { role, id });
+        if (this.currentIdentity) {
+          this.socket?.emit('join', this.currentIdentity);
+        }
+        if (this.currentRestaurantId) {
+          this.socket?.emit('join_restaurant', { restaurant_id: this.currentRestaurantId });
+        }
       });
 
       this.socket.on('reconnect', () => {
         console.log('WebSocket reconnected — re-joining rooms');
-        this.socket?.emit('join', { role, id });
+        if (this.currentIdentity) {
+          this.socket?.emit('join', this.currentIdentity);
+        }
+        if (this.currentRestaurantId) {
+          this.socket?.emit('join_restaurant', { restaurant_id: this.currentRestaurantId });
+        }
         if (this.onReconnectCallback) {
           this.onReconnectCallback();
         }
@@ -33,12 +46,18 @@ class SocketService {
       this.socket.on('disconnect', (reason) => {
         console.log(`Disconnected from WebSocket server (${reason})`);
       });
-    } else if (this.socket.connected) {
-      this.socket.emit('join', { role, id });
+    } else {
+      this.socket.auth = { token: token || undefined };
+      if (this.socket.connected) {
+        this.socket.emit('join', { role, id });
+      } else {
+        this.socket.connect();
+      }
     }
   }
 
   joinRestaurant(restaurantId: string) {
+    this.currentRestaurantId = restaurantId;
     if (this.socket?.connected) {
       this.socket.emit('join_restaurant', { restaurant_id: restaurantId });
     } else {
@@ -57,6 +76,8 @@ class SocketService {
       this.socket.disconnect();
       this.socket = null;
     }
+    this.currentIdentity = null;
+    this.currentRestaurantId = null;
     this.onReconnectCallback = null;
   }
 

@@ -1,78 +1,134 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { Server as HttpServer } from 'http';
-import { verifyToken } from './utils/jwt.js';
-import { prisma } from './utils/prisma.js';
-import { findRestaurantPartner } from './utils/restaurantPartner.js';
+import { getAllowedOrigins } from './utils/cors.js';
+import {
+  type AuthenticatedSocketUser,
+  authenticateSocketToken,
+  authorizeRestaurantRoomJoin,
+  resolveUserSocketRooms,
+  verifyDeliveryLocationAccess,
+} from './utils/socketAuth.js';
 
-let io: SocketIOServer;
+let io: SocketIOServer | undefined;
 
 export const initSocket = (server: HttpServer) => {
   io = new SocketIOServer(server, {
     cors: {
-      origin: process.env.CORS_ORIGIN 
-        ? process.env.CORS_ORIGIN.split(',').map(o => o.trim()) 
-        : '*',
-      methods: ['GET', 'POST']
+      origin: getAllowedOrigins(),
+      methods: ['GET', 'POST'],
+      credentials: true,
+    },
+  });
+
+  io.use(async (socket: Socket, next) => {
+    try {
+      const authToken =
+        typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
+      socket.data.user = await authenticateSocketToken(authToken);
+      return next();
+    } catch (err: any) {
+      return next(new Error(err?.message || 'Unauthorized'));
     }
   });
 
-  io.on('connection', (socket: Socket) => {
-    console.log(`Socket connected: ${socket.id}`);
-
-    const authToken = socket.handshake.auth?.token;
-    let authenticatedUser: any = null;
-    if (authToken) {
-      try {
-        const claims: any = verifyToken(authToken);
-        authenticatedUser = { id: claims.sub || claims.id, role: claims.role };
-      } catch {
-        socket.disconnect(true);
-        return;
-      }
+  io.on('connection', async (socket: Socket) => {
+    const authenticatedUser = socket.data.user as AuthenticatedSocketUser | undefined;
+    if (!authenticatedUser) {
+      socket.disconnect(true);
+      return;
     }
 
-    // Roles join their respective rooms
-    socket.on('join', (data: { role: string, id: string }) => {
-      if (!authenticatedUser || data.id !== authenticatedUser.id || data.role !== authenticatedUser.role) return;
-      const room = `${data.role}_${data.id}`;
-      socket.join(room);
-      if (data.role === 'admin') {
-        socket.join('admin');
+    const joinVerifiedRooms = async () => {
+      const rooms = await resolveUserSocketRooms(authenticatedUser);
+      for (const room of rooms) {
+        socket.join(room);
       }
-      console.log(`Socket ${socket.id} joined room ${room}`);
+      return rooms[0];
+    };
+
+    try {
+      const primaryRoom = await joinVerifiedRooms();
+      console.log(`Socket connected: ${socket.id} (${primaryRoom})`);
+    } catch (err) {
+      console.warn('[Socket] Initial room join failed:', err);
+    }
+
+    socket.on('join', async (data: { role?: string; id?: string }) => {
+      if (!data || data.id !== authenticatedUser.id || data.role !== authenticatedUser.role) {
+        return;
+      }
+      const primaryRoom = await joinVerifiedRooms();
+      console.log(`Socket ${socket.id} confirmed room ${primaryRoom}`);
     });
 
-    // Restaurant partners also join their restaurant-specific room
-    socket.on('join_restaurant', async (data: { restaurant_id: string }) => {
-      if (!authenticatedUser || authenticatedUser.role !== 'restaurant_partner') return;
-      const partner = await findRestaurantPartner({ id: authenticatedUser.id });
-      if (!partner || partner.restaurant_id !== data.restaurant_id) return;
-      const room = `restaurant_${data.restaurant_id}`;
-      socket.join(room);
-      console.log(`Socket ${socket.id} joined restaurant room ${room}`);
+    socket.on('join_restaurant', async (data: { restaurant_id?: string }) => {
+      const restaurantId = typeof data?.restaurant_id === 'string' ? data.restaurant_id.trim() : '';
+      if (!restaurantId) return;
+      try {
+        const authorized = await authorizeRestaurantRoomJoin(authenticatedUser, restaurantId);
+        if (!authorized) return;
+        const room = `restaurant_${restaurantId}`;
+        socket.join(room);
+        console.log(`Socket ${socket.id} joined restaurant room ${room}`);
+      } catch (err) {
+        console.warn('[Socket] join_restaurant failed:', err);
+      }
     });
+
+    socket.on(
+      'update_location',
+      async (data: { customerId?: string; orderId?: string; lat?: number; lng?: number }) => {
+        const customerId = typeof data?.customerId === 'string' ? data.customerId.trim() : '';
+        const orderId = typeof data?.orderId === 'string' ? data.orderId.trim() : '';
+        const lat = Number(data?.lat);
+        const lng = Number(data?.lng);
+
+        if (
+          !customerId ||
+          !orderId ||
+          !Number.isFinite(lat) ||
+          !Number.isFinite(lng) ||
+          lat < -90 ||
+          lat > 90 ||
+          lng < -180 ||
+          lng > 180
+        ) {
+          return;
+        }
+
+        try {
+          const isAuthorized = await verifyDeliveryLocationAccess(
+            authenticatedUser,
+            orderId,
+            customerId
+          );
+          if (!isAuthorized) return;
+
+          io?.to(`customer_${customerId}`).emit('rider_location_update', {
+            orderId,
+            lat,
+            lng,
+            timestamp: new Date().toISOString(),
+          });
+        } catch (err) {
+          console.warn('[Socket] update_location verification failed:', err);
+        }
+      }
+    );
 
     socket.on('disconnect', () => {
       console.log(`Socket disconnected: ${socket.id}`);
-    });
-
-    // Relay rider's live location to the specific customer
-    socket.on('update_location', (data: { customerId: string, orderId: string, lat: number, lng: number }) => {
-      io.to(`customer_${data.customerId}`).emit('rider_location_update', {
-        orderId: data.orderId,
-        lat: data.lat,
-        lng: data.lng,
-        timestamp: new Date().toISOString()
-      });
     });
   });
 
   return io;
 };
 
+export const isSocketActive = (): boolean => Boolean(io);
+
 export const getIO = () => {
   if (!io) {
-    throw new Error("Socket.io not initialized!");
+    throw new Error('Socket.io not initialized!');
   }
   return io;
 };
