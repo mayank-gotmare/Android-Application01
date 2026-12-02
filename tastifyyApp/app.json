@@ -58,7 +58,8 @@
             "buildArchs": ["arm64-v8a"]
           }
         }
-      ]
+      ],
+      "./plugins/withGradleJvmArgs.js"
     ],
     "experiments": {
       "typedRoutes": true,

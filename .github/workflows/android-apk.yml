@@ -61,7 +61,7 @@ jobs:
             ~/.gradle/wrapper
             ~/.android/build-cache
             ~/.ccache
-          key: android-fast-${{ runner.os }}-${{ hashFiles('tastifyyApp/package-lock.json', 'tastifyyApp/app.json') }}
+          key: android-fast-${{ runner.os }}-${{ hashFiles('tastifyyApp/package-lock.json', 'tastifyyApp/app.json', 'tastifyyApp/plugins/**') }}
           restore-keys: |
             android-fast-${{ runner.os }}-
 
@@ -72,6 +72,16 @@ jobs:
       - name: Install EAS CLI
         run: npm install -g eas-cli
 
+      - name: Configure Gradle JVM memory and daemon settings
+        run: |
+          mkdir -p ~/.gradle
+          cat <<'EOF' > ~/.gradle/gradle.properties
+          org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1536m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          org.gradle.daemon=false
+          EOF
+
       - name: Run local EAS Android build (arm64-v8a + ccache + remote EAS keystore)
         working-directory: tastifyyApp
         env:
@@ -80,7 +90,7 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_DIR: /home/runner/.ccache
           CCACHE_MAXSIZE: 2G
-          GRADLE_OPTS: -Dorg.gradle.daemon=false -Xmx4096m -XX:+HeapDumpOnOutOfMemoryError
+          GRADLE_OPTS: -Dorg.gradle.daemon=false -Xmx1024m
           ORG_GRADLE_PROJECT_org_gradle_parallel: "true"
           ORG_GRADLE_PROJECT_org_gradle_caching: "true"
         run: |
@@ -100,6 +110,10 @@ jobs:
             --non-interactive \
             --output "build/tastifyy-${{ inputs.profile }}.${EXT}" \
             $EXTRA_FLAGS
+
+      - name: Stop lingering Gradle/Kotlin daemons
+        if: always()
+        run: pkill -f 'GradleDaemon|KotlinCompileDaemon' || true
 
       - name: Upload built Android artifact
         uses: actions/upload-artifact@v4
