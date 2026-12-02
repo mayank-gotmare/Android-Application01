@@ -596,7 +596,7 @@ export default function DeliveryHomeScreen() {
               )}
 
               {/* DYNAMIC ACTION BUTTONS */}
-              {activeOrder.status === 'ready' && (
+              {(activeOrder.status === 'ready' || activeOrder.status === 'rider_assigned' || activeOrder.status === 'ready_for_pickup') && (
                 <TouchableOpacity
                   style={styles.actionBtn}
                   onPress={() => updateOrderStatus(activeOrder.id, 'picked_up')}
@@ -744,7 +744,7 @@ export default function DeliveryHomeScreen() {
                   <Text style={styles.poolAreaText}>{item.restaurant?.city || 'Sakoli'}</Text>
                 </View>
                 <View style={styles.feeBadge}>
-                  <Text style={styles.feeText}>₹30 Fee</Text>
+                  <Text style={styles.feeText}>₹{Number(item.estimated_earnings || item.delivery_fee || 20).toFixed(0)} Fee</Text>
                 </View>
               </View>
 
@@ -758,7 +758,7 @@ export default function DeliveryHomeScreen() {
                 <View style={styles.locRow}>
                   <Ionicons name="location" size={14} color={BrandColors.secondary} />
                   <Text style={styles.locText} numberOfLines={1}>
-                    Drop: {item.delivery_address?.address_line || item.delivery_address?.city || 'Customer address'}
+                    Drop: {item.delivery_address?.address_line || [item.delivery_address?.city, item.delivery_address?.pincode].filter(Boolean).join(' - ') || 'Customer area'}
                   </Text>
                 </View>
               </View>

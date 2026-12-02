@@ -60,27 +60,68 @@ export default function DeliveryDashboard() {
     fetchData();
     const interval = setInterval(fetchData, 15000); // refresh every 15s
 
+    socketService.setReconnectCallback(fetchData);
+
     const socket = socketService.getSocket();
     const handleAssigned = () => {
       setActiveTab('active');
       fetchData();
     };
+    const handleOrderUpdate = () => {
+      fetchData();
+    };
     socket?.on('delivery:assigned', handleAssigned);
+    socket?.on('order:ready', handleOrderUpdate);
+    socket?.on('order:cancelled', handleOrderUpdate);
+    socket?.on('order:rejected', handleOrderUpdate);
 
     return () => {
       clearInterval(interval);
       socket?.off('delivery:assigned', handleAssigned);
+      socket?.off('order:ready', handleOrderUpdate);
+      socket?.off('order:cancelled', handleOrderUpdate);
+      socket?.off('order:rejected', handleOrderUpdate);
+      socketService.setReconnectCallback(null as any);
     };
   }, []);
 
+  // Broadcast live rider coordinates while an active order is out_for_delivery
+  useEffect(() => {
+    if (!activeOrder || activeOrder.status !== 'out_for_delivery') return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+
+    const sendCoords = (pos: GeolocationPosition) => {
+      const { latitude: lat, longitude: lng } = pos.coords;
+      const socket = socketService.getSocket();
+      socket?.emit('update_location', {
+        customerId: activeOrder.customer_id,
+        orderId: activeOrder.id,
+        lat,
+        lng,
+      });
+      api.post('/delivery/location', { latitude: lat, longitude: lng }).catch(() => {});
+    };
+
+    const watchId = navigator.geolocation.watchPosition(sendCoords, () => {}, {
+      enableHighAccuracy: true,
+      maximumAge: 5000,
+      timeout: 10000,
+    });
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [activeOrder?.id, activeOrder?.status, activeOrder?.customer_id]);
+
   const toggleStatus = async () => {
+    const newVal = !isOnline;
     try {
-      const newVal = !isOnline;
       setIsOnline(newVal);
       await api.patch('/delivery/status', { is_online: newVal });
       fetchData(); // refresh pool
-    } catch (err) {
-      setIsOnline(!isOnline); // revert
+    } catch (err: any) {
+      setIsOnline(!newVal); // revert
+      alert(err.response?.data?.error?.message || 'Failed to update online status');
     }
   };
 
@@ -294,9 +335,10 @@ export default function DeliveryDashboard() {
                         <p className="text-xs font-bold text-brand-primary uppercase tracking-wider mb-1">2. Drop-off Location</p>
                         <h4 className="font-black text-lg text-gray-900">{activeOrder.customer?.name}</h4>
                         <p className="text-sm text-gray-600 mt-1">
-                          {activeOrder.delivery_address?.street_address}<br/>
-                          {activeOrder.delivery_address?.apartment && <>{activeOrder.delivery_address.apartment}<br/></>}
-                          {activeOrder.delivery_address?.landmark && <span className="text-gray-400">Landmark: {activeOrder.delivery_address.landmark}</span>}
+                          {activeOrder.delivery_address?.address_line || activeOrder.delivery_address?.street_address}
+                          {activeOrder.delivery_address?.city && <>, {activeOrder.delivery_address.city}</>}
+                          {activeOrder.delivery_address?.apartment && <><br/>{activeOrder.delivery_address.apartment}</>}
+                          {activeOrder.delivery_address?.landmark && <><br/><span className="text-gray-400">Landmark: {activeOrder.delivery_address.landmark}</span></>}
                         </p>
                         <div className="flex gap-2 flex-wrap">
                           {activeOrder.customer?.phone && (
@@ -320,9 +362,9 @@ export default function DeliveryDashboard() {
                       <Package className="w-4 h-4 mr-2 text-gray-400" /> Package Contents
                     </h5>
                     <ul className="text-sm text-gray-600 space-y-2">
-                      {activeOrder.items?.map((item: any) => (
+                      {(activeOrder.items || activeOrder.order_items || []).map((item: any) => (
                         <li key={item.id} className="flex justify-between border-b border-gray-50 pb-2">
-                          <span>{item.quantity}x {item.name_snapshot}</span>
+                          <span>{item.quantity}x {item.name_snapshot || item.menu_item?.name || item.name || 'Item'}</span>
                         </li>
                       ))}
                     </ul>
@@ -330,14 +372,30 @@ export default function DeliveryDashboard() {
 
                   {/* Action Buttons */}
                   <div className="pt-4 flex flex-col gap-3">
-                    {activeOrder.status === 'ready_for_pickup' && (
+                    {['ready_for_pickup', 'ready', 'rider_assigned'].includes(activeOrder.status) && (
                       <button 
-                        onClick={() => updateOrderStatus('out_for_delivery')}
+                        onClick={() => updateOrderStatus('picked_up')}
                         disabled={actionLoading}
                         className="w-full bg-brand-primary hover:bg-brand-secondary text-white font-black py-4 rounded-xl text-lg shadow-lg disabled:opacity-50"
                       >
                         {actionLoading ? 'Updating...' : 'Confirm Pickup'}
                       </button>
+                    )}
+
+                    {activeOrder.status === 'picked_up' && (
+                      <button 
+                        onClick={() => updateOrderStatus('out_for_delivery')}
+                        disabled={actionLoading}
+                        className="w-full bg-brand-primary hover:bg-brand-secondary text-white font-black py-4 rounded-xl text-lg shadow-lg disabled:opacity-50"
+                      >
+                        {actionLoading ? 'Updating...' : 'Start Trip to Customer'}
+                      </button>
+                    )}
+
+                    {['restaurant_confirmed', 'preparing'].includes(activeOrder.status) && (
+                      <div className="text-center py-3 px-4 bg-orange-50 border border-orange-200 rounded-xl text-sm font-bold text-orange-800">
+                        Restaurant is preparing the order. Pickup button unlocks once ready or claimed.
+                      </div>
                     )}
                     
                     {activeOrder.status === 'out_for_delivery' && (

@@ -10,6 +10,8 @@ import { getLaunchDaySettings } from '../utils/launchDay.js';
 import { enqueueWhatsAppAlerts } from '../services/whatsapp.service.js';
 import { validateAndCalculateCoupon, CouponValidationError } from '../services/coupon.service.js';
 import { stripOrderSensitiveFields, verifyDeliveryOtpWithLockout, parseValidatedRating } from '../utils/orderSanitizer.js';
+import { verifyRazorpayPaymentSignature, confirmPaidOrder } from '../services/paymentLifecycle.service.js';
+import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
 const razorpay = new Razorpay({
@@ -477,28 +479,39 @@ router.post('/', authorizeRole(['customer']), async (req, res) => {
             customer: { name: user.name, phone: user.phone },
             order_items: order.order_items
         };
-        io.to(`restaurant_${restaurant_id}`).emit('order:created', orderCreatedPayload);
+        // Always let admin monitor all orders, but withhold kitchen visibility & WhatsApp alerts
+        // for online-payment orders until payment is confirmed (`confirmPaidOrder`).
         io.to('admin').emit('order:created', orderCreatedPayload);
-        const restaurantUser = await findRestaurantUserByRestaurantId(restaurant_id);
-        if (restaurantUser) {
+        if (resolvedPaymentMethod === 'cod') {
+            io.to(`restaurant_${restaurant_id}`).emit('order:created', orderCreatedPayload);
+            const restaurantUser = await findRestaurantUserByRestaurantId(restaurant_id);
+            if (restaurantUser) {
+                await notificationQueue.add('notify', {
+                    type: 'both', userId: restaurantUser.id, userRole: 'restaurant_partner',
+                    title: 'New Order Received!',
+                    body: `Order #${order.id.slice(0, 8).toUpperCase()} has been placed for ₹${Number(order.total_amount).toFixed(2)}.`,
+                    data: { type: 'order_created', orderId: order.id }
+                });
+            }
             await notificationQueue.add('notify', {
-                type: 'both', userId: restaurantUser.id, userRole: 'restaurant_partner',
-                title: 'New Order Received!',
-                body: `Order #${order.id.slice(0, 8).toUpperCase()} has been placed for ₹${Number(order.total_amount).toFixed(2)}.`,
-                data: { type: 'order_created', orderId: order.id }
+                type: 'both', userId: user.id, userRole: 'customer',
+                title: 'Order Placed', body: 'Your order has been sent to the restaurant.',
+                data: { type: 'order_placed', orderId: order.id }
             });
+            // External WhatsApp calls happen in a worker and can never fail order creation.
+            try {
+                await enqueueWhatsAppAlerts(order.id);
+            }
+            catch (whatsappQueueError) {
+                console.error(`[WhatsApp] Failed to enqueue alerts for order ${order.id}:`, whatsappQueueError);
+            }
         }
-        await notificationQueue.add('notify', {
-            type: 'both', userId: user.id, userRole: 'customer',
-            title: 'Order Placed', body: 'Your order has been sent to the restaurant.',
-            data: { type: 'order_placed', orderId: order.id }
-        });
-        // External WhatsApp calls happen in a worker and can never fail order creation.
-        try {
-            await enqueueWhatsAppAlerts(order.id);
-        }
-        catch (whatsappQueueError) {
-            console.error(`[WhatsApp] Failed to enqueue alerts for order ${order.id}:`, whatsappQueueError);
+        else {
+            await notificationQueue.add('notify', {
+                type: 'both', userId: user.id, userRole: 'customer',
+                title: 'Complete Payment', body: 'Complete your Razorpay payment to confirm your order with the restaurant.',
+                data: { type: 'payment_pending', orderId: order.id }
+            });
         }
         const timeoutMins = parseInt(configMap['ORDER_ACCEPT_TIMEOUT_MINS'] || '5');
         await scheduleOrderTimeout(order.id, timeoutMins * 60 * 1000);
@@ -529,47 +542,42 @@ router.post('/verify-payment', authorizeRole(['customer']), async (req, res) => 
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
     const user = req.user;
     try {
-        let isValid = false;
         if (!process.env.RAZORPAY_KEY_SECRET) {
-            res.status(500).json({ success: false, error: { message: "Payment configuration error on server" } });
+            res.status(500).json({ success: false, error: { message: 'Payment configuration error on server' } });
             return;
         }
-        const sign = razorpay_order_id + "|" + razorpay_payment_id;
-        const expectedSign = crypto
-            .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-            .update(sign.toString())
-            .digest("hex");
-        isValid = (razorpay_signature === expectedSign);
-        if (isValid) {
-            const order = await prisma.order.findFirst({
-                where: { razorpay_order_id, customer_id: user.id },
-                include: { restaurant: true, order_items: true, customer: true }
-            });
-            if (!order) {
-                res.status(404).json({ success: false, error: { message: "Order not found" } });
-                return;
-            }
-            await prisma.order.update({
-                where: { id: order.id },
-                data: {
-                    payment_status: 'success',
-                    razorpay_payment_id,
-                    status: 'restaurant_confirmed'
-                }
-            });
-            // Emit confirmed events
-            const io = getIO();
-            const payload = {
-                orderId: order.id,
-                status: 'restaurant_confirmed'
-            };
-            io.to(`restaurant_${order.restaurant_id}`).emit('order:restaurant_confirmed', payload);
-            io.to('admin').emit('order:restaurant_confirmed', payload);
-            res.json({ success: true, message: "Payment verified successfully" });
+        if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+            res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Missing Razorpay payment verification fields' } });
+            return;
         }
-        else {
-            res.status(400).json({ success: false, error: { message: "Invalid signature" } });
+        const isValid = verifyRazorpayPaymentSignature(String(razorpay_order_id), String(razorpay_payment_id), String(razorpay_signature), process.env.RAZORPAY_KEY_SECRET);
+        if (!isValid) {
+            res.status(400).json({ success: false, error: { message: 'Invalid signature' } });
+            return;
         }
+        const order = await prisma.order.findFirst({
+            where: { razorpay_order_id: String(razorpay_order_id), customer_id: user.id },
+            include: { restaurant: true, order_items: true, customer: true }
+        });
+        if (!order) {
+            res.status(404).json({ success: false, error: { message: 'Order not found' } });
+            return;
+        }
+        const confirmation = await confirmPaidOrder({
+            order,
+            razorpayPaymentId: String(razorpay_payment_id),
+        });
+        if (confirmation.outcome === 'refund_queued') {
+            res.status(409).json({
+                success: false,
+                error: {
+                    code: 'ORDER_ALREADY_CANCELLED',
+                    message: 'This order timed out or was cancelled before payment verification. An automatic refund has been initiated.',
+                },
+            });
+            return;
+        }
+        res.json({ success: true, message: 'Payment verified successfully' });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { message: 'Internal server error' } });
@@ -681,7 +689,11 @@ router.get('/restaurant/active', authorizeRole(['restaurant_partner']), async (r
         const orders = await prisma.order.findMany({
             where: {
                 restaurant_id: partner.restaurant_id,
-                status: { in: ['pending', 'restaurant_confirmed', 'preparing', 'ready'] }
+                status: { in: ['pending', 'restaurant_confirmed', 'preparing', 'ready', 'rider_assigned', 'picked_up'] },
+                OR: [
+                    { payment_method: 'cod' },
+                    { payment_status: 'success' },
+                ],
             },
             include: { order_items: true, customer: { select: { name: true, phone: true } } },
             orderBy: { created_at: 'asc' }
@@ -718,14 +730,19 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
         });
         let total_earnings = 0;
         let pending_payout = 0;
-        const now = new Date();
         const transactions = orders.map(order => {
-            // Mock payout logic: paid if older than 7 days
-            const daysOld = (now.getTime() - order.created_at.getTime()) / (1000 * 3600 * 24);
-            const is_paid_to_restaurant = daysOld > 7;
             const commissionRate = Number(order.restaurant?.commission_rate || 0);
             const subtotal = Number(order.item_subtotal || 0);
-            const earnings = subtotal * (1 - commissionRate / 100);
+            const discountShare = Number(order.restaurant_discount_share || 0);
+            const commission = Number(order.restaurant_commission ?? subtotal * (commissionRate / 100));
+            const computedTransfer = Number(Math.max(0, subtotal - commission - discountShare).toFixed(2));
+            const storedTransfer = order.restaurant_transfer !== null && order.restaurant_transfer !== undefined
+                ? Number(order.restaurant_transfer)
+                : computedTransfer;
+            const earnings = storedTransfer > 0 || discountShare > 0 ? storedTransfer : computedTransfer;
+            const is_paid_to_restaurant = order.payment_method !== 'cod' &&
+                order.payment_status === 'success' &&
+                Boolean(order.razorpay_transfer_id);
             total_earnings += earnings;
             if (!is_paid_to_restaurant) {
                 pending_payout += earnings;
@@ -735,16 +752,21 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
                 created_at: order.created_at,
                 customer_name: order.customer?.name,
                 total_amount: Number(order.total_amount),
-                earnings,
+                earnings: Number(earnings.toFixed(2)),
+                restaurant_commission: Number(commission.toFixed(2)),
+                restaurant_discount_share: Number(discountShare.toFixed(2)),
+                razorpay_transfer_id: order.razorpay_transfer_id || null,
                 payment_method: order.payment_method,
+                payment_status: order.payment_status,
+                settlement_status: is_paid_to_restaurant ? 'settled' : 'pending',
                 is_paid_to_restaurant
             };
         });
         res.json({
             success: true,
             data: {
-                total_earnings,
-                pending_payout,
+                total_earnings: Number(total_earnings.toFixed(2)),
+                pending_payout: Number(pending_payout.toFixed(2)),
                 total_completed_orders: orders.length,
                 transactions
             }
@@ -795,9 +817,9 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
             pending: ['restaurant_confirmed', 'cancelled', 'rejected'],
             restaurant_confirmed: ['preparing', 'ready', 'cancelled'],
             preparing: ['ready', 'cancelled'],
-            ready: ['rider_assigned', 'picked_up'], // system assigns rider, but rider can pick up
-            rider_assigned: ['picked_up'],
-            picked_up: ['out_for_delivery', 'delivered'], // some flows might skip out_for_delivery
+            ready: ['rider_assigned', 'picked_up'], // system/rider claims ready order
+            rider_assigned: ['preparing', 'ready', 'picked_up', 'cancelled'], // supports early rider claim while preparing
+            picked_up: ['out_for_delivery', 'delivered'],
             out_for_delivery: ['delivered'],
             delivered: [],
             cancelled: [],
@@ -826,6 +848,16 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
         }
         if (!allowedActors.includes(user.role)) {
             res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: `Role ${user.role} cannot change status to ${status}` } });
+            return;
+        }
+        if (order.payment_method !== 'cod' &&
+            order.payment_status !== 'success' &&
+            !['cancelled', 'rejected'].includes(status) &&
+            user.role !== 'admin') {
+            res.status(400).json({
+                success: false,
+                error: { code: 'PAYMENT_PENDING', message: 'Cannot confirm or process an unpaid online order before payment succeeds.' },
+            });
             return;
         }
         // Customers may cancel only before preparation begins (pending / pre-preparation restaurant_confirmed)
@@ -897,8 +929,13 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
         if ((status === 'restaurant_confirmed' || status === 'preparing') && !order.delivery_partner_id) {
             await assignmentQueue.add('assign-partner', { orderId: order.id });
         }
-        // Push Notifications for Customers
+        // Settlement & payout on delivery completion
         if (status === 'delivered' && order.status !== 'delivered') {
+            await prisma.deliveryAssignment.updateMany({
+                where: { order_id: order.id, status: { not: 'delivered' } },
+                data: { status: 'delivered' },
+            });
+            await releaseOrderTransferIfHeld(order.id);
             const assignment = await prisma.deliveryAssignment.findUnique({ where: { order_id: order.id } });
             if (assignment) {
                 await payoutQueue.add('delivery-payout', { assignment_id: assignment.id }, {
@@ -908,8 +945,12 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
                 });
             }
         }
-        // Restore stock if cancelled or rejected
+        // Cancel any open DeliveryAssignment and restore stock if cancelled or rejected
         if ((status === 'cancelled' || status === 'rejected') && !['cancelled', 'rejected'].includes(order.status)) {
+            await prisma.deliveryAssignment.updateMany({
+                where: { order_id: order.id, status: { not: 'delivered' } },
+                data: { status: 'cancelled' },
+            });
             for (const item of order.order_items) {
                 await prisma.menuItem.updateMany({
                     where: {

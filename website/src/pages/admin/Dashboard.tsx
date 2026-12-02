@@ -661,7 +661,19 @@ function OrdersTab() {
       };
 
       socket.on('order:created', handleNewOrder);
-      const events = ['order:accepted', 'order:rejected', 'order:preparing', 'order:ready_for_pickup', 'order:delivered', 'order:cancelled'];
+      const events = [
+        'order:restaurant_confirmed',
+        'order:accepted',
+        'order:rejected',
+        'order:preparing',
+        'order:ready',
+        'order:ready_for_pickup',
+        'order:rider_assigned',
+        'order:picked_up',
+        'order:out_for_delivery',
+        'order:delivered',
+        'order:cancelled',
+      ];
       events.forEach(event => socket.on(event, handleStatusUpdate));
 
       return () => {
@@ -676,11 +688,17 @@ function OrdersTab() {
   const getStatusColor = (status: string) => {
     const colors: Record<string, string> = {
       pending: 'bg-yellow-50 text-yellow-700 border-yellow-200',
+      restaurant_confirmed: 'bg-blue-50 text-blue-700 border-blue-200',
       accepted: 'bg-blue-50 text-blue-700 border-blue-200',
       preparing: 'bg-purple-50 text-purple-700 border-purple-200',
+      ready: 'bg-indigo-50 text-indigo-700 border-indigo-200',
       ready_for_pickup: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+      rider_assigned: 'bg-sky-50 text-sky-700 border-sky-200',
+      picked_up: 'bg-amber-50 text-amber-700 border-amber-200',
+      out_for_delivery: 'bg-orange-50 text-orange-700 border-orange-200',
       delivered: 'bg-green-50 text-green-700 border-green-200',
       cancelled: 'bg-red-50 text-red-700 border-red-200',
+      rejected: 'bg-red-50 text-red-700 border-red-200',
     };
     return colors[status?.toLowerCase()] || 'bg-gray-50 text-gray-700 border-gray-200';
   };
@@ -702,11 +720,15 @@ function OrdersTab() {
         >
           <option value="all">All Orders</option>
           <option value="pending">Pending</option>
-          <option value="accepted">Accepted</option>
+          <option value="restaurant_confirmed">Confirmed</option>
           <option value="preparing">Preparing</option>
-          <option value="ready_for_pickup">Ready for Pickup</option>
+          <option value="ready">Ready</option>
+          <option value="rider_assigned">Rider Assigned</option>
+          <option value="picked_up">Picked Up</option>
+          <option value="out_for_delivery">Out for Delivery</option>
           <option value="delivered">Delivered</option>
           <option value="cancelled">Cancelled</option>
+          <option value="rejected">Rejected</option>
         </select>
       </div>
 
@@ -1222,13 +1244,18 @@ function ConfigTab() {
 // ─── PAYOUTS TAB ─────────────────────────────────────────────────────────────
 function PayoutsTab() {
   const [assignments, setAssignments] = useState<any[]>([]);
+  const [failedRefunds, setFailedRefunds] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState('pending');
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [retryingRefundId, setRetryingRefundId] = useState<string | null>(null);
 
   const fetchPayouts = () => {
     api.get(`/admin/payouts?status=${statusFilter === 'all' ? '' : statusFilter}`).then((res) => {
-      setAssignments(res.data.data);
+      setAssignments(res.data.data || []);
     });
+    api.get('/admin/refunds/failed').then((res) => {
+      setFailedRefunds(res.data.data || []);
+    }).catch(() => {});
   };
 
   useEffect(() => {
@@ -1240,14 +1267,30 @@ function PayoutsTab() {
     if (!window.confirm('Are you sure you want to trigger payout for this assignment?')) return;
     setProcessingId(assignmentId);
     try {
-      await api.post('/payment/payout', { assignment_id: assignmentId });
+      await api.post('/payments/payout', { assignment_id: assignmentId });
       alert('Payout triggered successfully');
       fetchPayouts();
     } catch (err: any) {
-      alert(err.response?.data?.error || 'Failed to trigger payout');
+      const msg = err.response?.data?.error?.message || err.response?.data?.error || 'Failed to trigger payout';
+      alert(msg);
       fetchPayouts(); // refresh state in case of duplicate click
     } finally {
       setProcessingId(null);
+    }
+  };
+
+  const handleRetryRefund = async (orderId: string) => {
+    if (!window.confirm('Re-queue Razorpay refund for this order?')) return;
+    setRetryingRefundId(orderId);
+    try {
+      await api.post(`/admin/refunds/${orderId}/retry`);
+      alert('Refund retry queued successfully');
+      fetchPayouts();
+    } catch (err: any) {
+      const msg = err.response?.data?.error?.message || err.response?.data?.error || 'Failed to retry refund';
+      alert(msg);
+    } finally {
+      setRetryingRefundId(null);
     }
   };
 
@@ -1258,8 +1301,8 @@ function PayoutsTab() {
           <h2 className="text-3xl font-black text-gray-900">Partner Payouts</h2>
           <p className="text-gray-500 font-medium mt-1">Manage and disburse delivery partner earnings</p>
         </div>
-        <div className="bg-white border border-gray-200 rounded-xl p-1 inline-flex shadow-sm">
-          {['pending', 'processing', 'success', 'failed', 'all'].map(status => (
+        <div className="bg-white border border-gray-200 rounded-xl p-1 inline-flex shadow-sm flex-wrap">
+          {['pending', 'processing', 'success', 'failed', 'reversed', 'all'].map(status => (
             <button
               key={status}
               onClick={() => setStatusFilter(status)}
@@ -1274,6 +1317,38 @@ function PayoutsTab() {
           ))}
         </div>
       </div>
+
+      {failedRefunds.length > 0 && (
+        <div className="bg-red-50 border border-red-200 rounded-3xl p-6 mb-8">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="text-lg font-black text-red-900">Failed Customer Refunds ({failedRefunds.length})</h3>
+              <p className="text-sm text-red-700 font-medium">Orders whose Razorpay refund failed and require manual retry</p>
+            </div>
+          </div>
+          <div className="space-y-3">
+            {failedRefunds.map((order) => (
+              <div key={order.id} className="bg-white rounded-2xl p-4 border border-red-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="font-black text-gray-900">Order #{order.id?.split('-')[0].toUpperCase()} • ₹{Number(order.total_amount || 0).toFixed(2)}</p>
+                  <p className="text-sm text-gray-600">{order.customer?.name || 'Customer'} ({order.customer?.phone || 'N/A'}) • {order.restaurant?.name || 'Restaurant'}</p>
+                  {order.refund_failure_reason && (
+                    <p className="text-xs font-medium text-red-600 mt-1">Reason: {order.refund_failure_reason}</p>
+                  )}
+                </div>
+                <button
+                  onClick={() => handleRetryRefund(order.id)}
+                  disabled={retryingRefundId === order.id}
+                  className="bg-red-600 text-white px-4 py-2 rounded-xl font-bold text-sm hover:bg-red-700 disabled:opacity-50 inline-flex items-center gap-2 shrink-0"
+                >
+                  {retryingRefundId === order.id ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  Retry Refund
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="overflow-x-auto">
@@ -1296,7 +1371,7 @@ function PayoutsTab() {
                   </td>
                   <td className="px-6 py-4 text-gray-700">
                     <p className="font-bold text-gray-900">#{a.order?.id?.split('-')[0].toUpperCase()}</p>
-                    <p className="text-sm font-medium text-gray-500">{new Date(a.created_at).toLocaleString()}</p>
+                    <p className="text-sm font-medium text-gray-500">{new Date(a.assigned_at || a.created_at).toLocaleString()}</p>
                   </td>
                   <td className="px-6 py-4 text-gray-700">
                     <p className="font-black text-gray-900 text-lg">₹{a.earning_amount}</p>
@@ -1305,7 +1380,7 @@ function PayoutsTab() {
                     <span className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider ${
                       a.payout_status === 'success' ? 'bg-green-50 text-green-700 border border-green-200' :
                       a.payout_status === 'processing' ? 'bg-blue-50 text-blue-700 border border-blue-200' :
-                      a.payout_status === 'failed' ? 'bg-red-50 text-red-700 border border-red-200' :
+                      a.payout_status === 'failed' || a.payout_status === 'reversed' ? 'bg-red-50 text-red-700 border border-red-200' :
                       'bg-orange-50 text-orange-700 border border-orange-200'
                     }`}>
                       {a.payout_status || 'unpaid'}
@@ -1313,7 +1388,7 @@ function PayoutsTab() {
                     {a.payout_reference_id && <p className="text-xs text-gray-400 mt-1">{a.payout_reference_id}</p>}
                   </td>
                   <td className="px-6 py-4 text-right">
-                    {(a.payout_status === 'pending' || a.payout_status === 'failed' || !a.payout_status) && (
+                    {(a.payout_status === 'pending' || a.payout_status === 'failed' || a.payout_status === 'reversed' || !a.payout_status) && (
                       <button 
                         onClick={() => handlePay(a.id)}
                         disabled={processingId === a.id}

@@ -208,6 +208,9 @@ router.post('/delivery', async (req, res) => {
     try {
         const existing = await prisma.deliveryPartner.findFirst({ where: { user_id: user.id } });
         if (existing) {
+            const bankChanged = (bank_account_number !== undefined && bank_account_number !== existing.bank_account_number) ||
+                (ifsc_code !== undefined && ifsc_code !== existing.ifsc_code) ||
+                (upi_id !== undefined && upi_id !== existing.upi_id);
             const updated = await prisma.deliveryPartner.update({
                 where: { id: existing.id },
                 data: {
@@ -219,6 +222,7 @@ router.post('/delivery', async (req, res) => {
                     ifsc_code,
                     upi_id,
                     availability_type,
+                    ...(bankChanged ? { razorpay_contact_id: null, razorpay_fund_account_id: null } : {}),
                 }
             });
             res.json({ success: true, data: updated, onboarding_step });

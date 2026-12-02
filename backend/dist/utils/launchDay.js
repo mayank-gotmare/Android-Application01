@@ -1,8 +1,6 @@
 import { prisma } from './prisma.js';
+import { indiaDateKey } from './timezone.js';
 const DEFAULT_LAUNCH_DAY_END_DATE = '2026-09-20';
-function indiaDateKey(date = new Date()) {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);
-}
 function parseBoolean(value, fallback) {
     if (value === undefined)
         return fallback;

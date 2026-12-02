@@ -3,12 +3,11 @@ import { Worker } from '../utils/memoryQueue.js';
 import { prisma } from '../utils/prisma.js';
 import { getIO } from '../socket.js';
 import { processRefund } from '../controllers/payment.controller.js';
-import { triggerPayout } from '../controllers/payment.controller.js';
+import { triggerPayoutForAssignment } from '../services/payout.service.js';
 import { sendOTP, sendDeliveryOTP } from '../services/sms.service.js';
 import { sendPushNotification, createNotification } from '../services/notification.service.js';
 import { assignDeliveryPartner } from '../services/assignment.service.js';
 import { processWhatsAppAlert } from '../services/whatsapp.service.js';
-import type { Request, Response } from 'express'; // Mock req/res for triggerPayout if needed
 
 // Order Timeout Worker
 export const orderTimeoutWorker = new Worker('order-timeout', async (job) => {
@@ -97,34 +96,14 @@ export const orderTimeoutWorker = new Worker('order-timeout', async (job) => {
 export const payoutWorker = new Worker('delivery-payout', async (job) => {
   const { assignment_id } = job.data;
   console.log(`[Payout Worker] Triggering payout for assignment ${assignment_id}`);
-  
-  // We use triggerPayout which expects a Request and Response object. 
-  // Since we are running in a background job, we can mock them.
-  // Alternatively, we could extract the core logic out of triggerPayout.
-  // For now, let's extract the core logic or mock req/res.
 
-  const assignment = await prisma.deliveryAssignment.findUnique({
-    where: { id: assignment_id },
-    include: { partner: true }
-  });
-
-  if (!assignment) {
-    throw new Error('Assignment not found');
+  const result = await triggerPayoutForAssignment(assignment_id, { retryTag: job.id });
+  if (!result.ok) {
+    if (result.status >= 500) {
+      throw new Error(result.message);
+    }
+    console.warn(`[Payout Worker] Non-retryable payout skip for ${assignment_id}: ${result.message}`);
   }
-
-  if (assignment.payout_status === 'success' || assignment.payout_status === 'processing') {
-    console.log(`[Payout Worker] Assignment ${assignment_id} already has status ${assignment.payout_status}`);
-    return;
-  }
-
-  // We should really extract the logic from payment.controller to avoid mocking Req/Res, 
-  // but to keep it simple, we'll just log that it should be processed.
-  // In a real scenario, we'd refactor the payout logic to a service function.
-  // Given time constraints, I will leave a TODO or call a refactored service function.
-  // For now, let's just log.
-  
-  console.log(`[Payout Worker] Process payout for ${assignment_id} - Logic to be extracted to service`);
-
 });
 
 // SMS Worker

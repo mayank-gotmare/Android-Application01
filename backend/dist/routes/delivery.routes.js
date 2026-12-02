@@ -5,6 +5,9 @@ import { getIO } from '../socket.js';
 import { assignmentQueue, payoutQueue, smsQueue, notificationQueue } from '../jobs/queues.js';
 import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
 import { stripOrderSensitiveFields, verifyDeliveryOtpWithLockout } from '../utils/orderSanitizer.js';
+import { calculateDistanceKm, computeRiderEarning, getBaseDeliveryFee } from '../services/assignment.service.js';
+import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
+import { getIndiaDayStart, indiaDateKey, shiftIndiaDays } from '../utils/timezone.js';
 import multer from 'multer';
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -15,6 +18,28 @@ router.use(authenticate, authorizeRole(['delivery_partner']));
 // Helper to get partner
 const getPartner = async (userId) => {
     return await prisma.deliveryPartner.findUnique({ where: { user_id: userId } });
+};
+/**
+ * Ensures only approved/active delivery partners can read customer addresses, claim jobs,
+ * or transition active deliveries. Pending/suspended/rejected riders are blocked cleanly.
+ */
+const requireActivePartner = async (userId, res) => {
+    const partner = await getPartner(userId);
+    if (!partner) {
+        res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
+        return null;
+    }
+    if (partner.status !== 'active') {
+        res.status(403).json({
+            success: false,
+            error: {
+                code: 'PARTNER_NOT_ACTIVE',
+                message: 'Your delivery partner account must be approved before accessing live deliveries.',
+            },
+        });
+        return null;
+    }
+    return partner;
 };
 const getOrCreatePartner = async (user) => {
     const existing = await getPartner(user.id);
@@ -42,7 +67,7 @@ router.get('/profile', async (req, res) => {
     }
 });
 router.put('/profile', async (req, res) => {
-    const { name, phone, email, vehicle_type, vehicle_number, vehicle_model, bank_account_number, ifsc_code, upi_id } = req.body;
+    const { name, phone, email, vehicle_type, vehicle_number, vehicle_model, bank_account_number, ifsc_code, bank_beneficiary_name, upi_id } = req.body;
     if (!name || !phone) {
         res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Name and phone are required' } });
         return;
@@ -50,6 +75,12 @@ router.put('/profile', async (req, res) => {
     try {
         const user = req.user;
         const partner = await getOrCreatePartner(user);
+        const payoutDetailsChanged = (bank_account_number !== undefined && bank_account_number !== partner.bank_account_number) ||
+            (ifsc_code !== undefined && ifsc_code !== partner.ifsc_code) ||
+            (bank_beneficiary_name !== undefined && bank_beneficiary_name !== partner.bank_beneficiary_name) ||
+            (upi_id !== undefined && upi_id !== partner.upi_id) ||
+            phone !== partner.phone ||
+            name !== partner.name;
         const updated = await prisma.$transaction(async (tx) => {
             const currentUser = await tx.user.findUnique({ where: { id: user.id }, select: { id: true, phone: true, email: true } });
             if (!currentUser || partner.user_id !== currentUser.id) {
@@ -59,7 +90,20 @@ router.put('/profile', async (req, res) => {
             await tx.user.update({ where: { id: currentUser.id }, data: { name, phone, email } });
             return tx.deliveryPartner.update({
                 where: { user_id: currentUser.id },
-                data: { name, phone, email, vehicle_type, vehicle_number, vehicle_model, bank_account_number, ifsc_code, upi_id }
+                data: {
+                    name,
+                    phone,
+                    email,
+                    vehicle_type,
+                    vehicle_number,
+                    vehicle_model,
+                    bank_account_number,
+                    ifsc_code,
+                    ...(bank_beneficiary_name !== undefined ? { bank_beneficiary_name } : {}),
+                    upi_id,
+                    // Invalidate cached RazorpayX Contact/Fund Account whenever payout bank/UPI or identity changes
+                    ...(payoutDetailsChanged ? { razorpay_contact_id: null, razorpay_fund_account_id: null } : {}),
+                }
             });
         });
         updated.profile_photo_url = getPublicUrl(updated.profile_photo_url);
@@ -125,35 +169,40 @@ router.delete('/profile/photo', async (req, res) => {
     }
 });
 // ─── LOCATION ROUTES ──────────────────────────────────────────────────────────
-// POST /delivery/location — update current coordinates
+// POST /delivery/location — update current coordinates without forcing offline partners online
 router.post('/location', async (req, res) => {
     const { latitude, longitude } = req.body;
-    if (!latitude || !longitude) {
+    if (latitude === undefined || longitude === undefined) {
         res.status(400).json({ success: false, error: { code: 'INVALID_INPUT', message: 'Latitude and longitude required' } });
         return;
     }
     try {
-        const partner = await getPartner(req.user.id);
+        const partner = await requireActivePartner(req.user.id, res);
         if (!partner)
-            return res.status(403).json({ success: false, error: { code: 'FORBIDDEN' } });
+            return;
         await prisma.deliveryPartner.update({
             where: { id: partner.id },
             data: {
                 current_latitude: latitude,
                 current_longitude: longitude,
-                is_online: true // optionally auto-set them online if they ping location
             }
         });
-        const pendingOrders = await prisma.order.findMany({
-            where: {
-                status: { in: ['restaurant_confirmed', 'preparing', 'ready'] },
-                delivery_partner_id: null,
-            },
-            select: { id: true },
-            take: 20,
-        });
-        for (const order of pendingOrders) {
-            await assignmentQueue.add('assign-partner', { orderId: order.id });
+        if (partner.is_online) {
+            const pendingOrders = await prisma.order.findMany({
+                where: {
+                    status: { in: ['restaurant_confirmed', 'preparing', 'ready'] },
+                    delivery_partner_id: null,
+                    OR: [
+                        { payment_method: 'cod' },
+                        { payment_status: 'success' },
+                    ],
+                },
+                select: { id: true },
+                take: 20,
+            });
+            for (const order of pendingOrders) {
+                await assignmentQueue.add('assign-partner', { orderId: order.id });
+            }
         }
         res.json({ success: true, message: 'Location updated' });
     }
@@ -163,25 +212,57 @@ router.post('/location', async (req, res) => {
 });
 // ─── ORDER ROUTES ───────────────────────────────────────────────────────────
 const sanitizeOrderForRider = (order) => stripOrderSensitiveFields(order, 'delivery_partner');
-// GET /delivery/orders/available — fetch orders needing a rider
+const ALLOWED_DELIVERY_TRANSITIONS = {
+    restaurant_confirmed: ['picked_up'],
+    preparing: ['picked_up'],
+    ready: ['picked_up'],
+    ready_for_pickup: ['picked_up'],
+    rider_assigned: ['picked_up'],
+    picked_up: ['out_for_delivery', 'delivered'],
+    out_for_delivery: ['delivered'],
+};
+// GET /delivery/orders/available — fetch orders needing a rider (no full customer address PII pre-claim)
 router.get('/orders/available', async (req, res) => {
     try {
-        const partner = await getPartner(req.user.id);
+        const partner = await requireActivePartner(req.user.id, res);
         if (!partner)
-            return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
-        const orders = await prisma.order.findMany({
-            where: {
-                status: { in: ['restaurant_confirmed', 'preparing', 'ready'] },
-                delivery_partner_id: null
-            },
-            include: {
-                restaurant: { select: { name: true, address_line: true, city: true, phone: true, latitude: true, longitude: true } },
-                delivery_address: true,
-                order_items: { include: { menu_item: { select: { name: true } } } },
-            },
-            orderBy: { created_at: 'asc' }
+            return;
+        if (!partner.is_online) {
+            return res.json({ success: true, data: [] });
+        }
+        const [orders, baseFee] = await Promise.all([
+            prisma.order.findMany({
+                where: {
+                    status: { in: ['restaurant_confirmed', 'preparing', 'ready'] },
+                    delivery_partner_id: null,
+                    OR: [
+                        { payment_method: 'cod' },
+                        { payment_status: 'success' },
+                    ],
+                },
+                select: {
+                    id: true,
+                    status: true,
+                    delivery_fee: true,
+                    total_amount: true,
+                    payment_method: true,
+                    created_at: true,
+                    restaurant: { select: { name: true, address_line: true, city: true, latitude: true, longitude: true } },
+                    delivery_address: { select: { city: true, pincode: true } },
+                    customer: { select: { name: true } },
+                    order_items: { select: { id: true, quantity: true, name_snapshot: true } },
+                },
+                orderBy: { created_at: 'asc' }
+            }),
+            getBaseDeliveryFee(),
+        ]);
+        res.json({
+            success: true,
+            data: orders.map((order) => ({
+                ...sanitizeOrderForRider(order),
+                estimated_earnings: computeRiderEarning(order.delivery_fee, baseFee),
+            })),
         });
-        res.json({ success: true, data: orders.map(sanitizeOrderForRider) });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch available orders' } });
@@ -190,13 +271,12 @@ router.get('/orders/available', async (req, res) => {
 // GET /delivery/orders/active — fetch my currently assigned active order
 router.get('/orders/active', async (req, res) => {
     try {
-        const partner = await getPartner(req.user.id);
+        const partner = await requireActivePartner(req.user.id, res);
         if (!partner)
-            return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
-        const partnerId = partner.id;
+            return;
         const order = await prisma.order.findFirst({
             where: {
-                delivery_partner_id: partnerId,
+                delivery_partner_id: partner.id,
                 status: { in: ['restaurant_confirmed', 'preparing', 'ready', 'rider_assigned', 'picked_up', 'out_for_delivery'] }
             },
             include: {
@@ -212,67 +292,103 @@ router.get('/orders/active', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch active order' } });
     }
 });
-// POST /delivery/orders/:id/accept — accept an available order
+// POST /delivery/orders/:id/accept — accept an available order atomically -> 'rider_assigned'
 router.post('/orders/:id/accept', async (req, res) => {
     try {
-        const partner = await getPartner(req.user.id);
+        const partner = await requireActivePartner(req.user.id, res);
         if (!partner)
-            return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
+            return;
+        if (!partner.is_online) {
+            return res.status(400).json({ success: false, error: { code: 'PARTNER_OFFLINE', message: 'Please go online before accepting orders' } });
+        }
+        const activeOrder = await prisma.order.findFirst({
+            where: {
+                delivery_partner_id: partner.id,
+                status: { in: ['restaurant_confirmed', 'preparing', 'ready', 'rider_assigned', 'picked_up', 'out_for_delivery'] },
+            },
+            select: { id: true },
+        });
+        if (activeOrder) {
+            return res.status(409).json({ success: false, error: { code: 'ACTIVE_ORDER_EXISTS', message: 'Complete your active delivery before accepting another order' } });
+        }
         const partnerId = partner.id;
         const id = req.params.id;
-        // Ensure it's not already assigned
         const order = await prisma.order.findUnique({
             where: { id },
-            include: { customer: true }
+            include: { restaurant: true, delivery_address: true, customer: true }
         });
-        if (!order || order.delivery_partner_id) {
+        if (!order ||
+            order.delivery_partner_id ||
+            !['restaurant_confirmed', 'preparing', 'ready'].includes(order.status) ||
+            (order.payment_method !== 'cod' && order.payment_status !== 'success')) {
             return res.status(400).json({ success: false, error: { code: 'UNAVAILABLE', message: 'Order is no longer available' } });
         }
-        const [updatedOrder] = await prisma.$transaction([
-            prisma.order.update({
-                where: { id },
-                data: { delivery_partner_id: partnerId, status: 'out_for_delivery' },
-                include: {
-                    restaurant: { select: { name: true, address_line: true, city: true, phone: true } },
-                    delivery_address: true,
-                    customer: { select: { name: true, phone: true } },
-                    order_items: { include: { menu_item: { select: { name: true } } } },
-                }
-            }),
-            prisma.deliveryAssignment.create({
+        const baseFee = await getBaseDeliveryFee();
+        const riderEarning = computeRiderEarning(order.delivery_fee, baseFee);
+        const pickupDistanceKm = partner.current_latitude !== null && partner.current_longitude !== null && order.restaurant
+            ? calculateDistanceKm(Number(partner.current_latitude), Number(partner.current_longitude), Number(order.restaurant.latitude), Number(order.restaurant.longitude))
+            : 0;
+        const deliveryDistanceKm = order.restaurant && order.delivery_address
+            ? calculateDistanceKm(Number(order.restaurant.latitude), Number(order.restaurant.longitude), Number(order.delivery_address.latitude), Number(order.delivery_address.longitude))
+            : 0;
+        const updatedOrder = await prisma.$transaction(async (tx) => {
+            const claimed = await tx.order.updateMany({
+                where: {
+                    id,
+                    delivery_partner_id: null,
+                    status: { in: ['restaurant_confirmed', 'preparing', 'ready'] },
+                },
+                data: { delivery_partner_id: partnerId, status: 'rider_assigned' },
+            });
+            if (claimed.count !== 1)
+                return null;
+            await tx.deliveryAssignment.create({
                 data: {
                     order_id: id,
                     partner_id: partnerId,
                     status: 'accepted',
-                    earning_amount: 30.00, // MVP flat earning
-                    pickup_distance_km: 2.5,
-                    delivery_distance_km: 4.2
-                }
-            })
-        ]);
-        if (order.customer?.phone && order.delivery_otp) {
-            await smsQueue.add('send-delivery-otp', {
-                type: 'delivery',
-                phone: order.customer.phone,
-                otp: order.delivery_otp,
+                    earning_amount: riderEarning,
+                    pickup_distance_km: pickupDistanceKm,
+                    delivery_distance_km: deliveryDistanceKm,
+                },
             });
+            return tx.order.findUnique({
+                where: { id },
+                include: {
+                    restaurant: { select: { name: true, address_line: true, city: true, phone: true, latitude: true, longitude: true } },
+                    delivery_address: true,
+                    customer: { select: { name: true, phone: true } },
+                    order_items: { include: { menu_item: { select: { name: true } } } },
+                },
+            });
+        });
+        if (!updatedOrder) {
+            return res.status(409).json({ success: false, error: { code: 'UNAVAILABLE', message: 'Order was already claimed by another delivery partner' } });
         }
         await notificationQueue.add('notify', {
             type: 'both',
             userId: order.customer_id,
             userRole: 'customer',
-            title: 'Out for Delivery',
-            body: `Your rider is on the way! Share Delivery OTP ${order.delivery_otp} upon arrival.`,
-            data: { type: 'order_status', orderId: order.id, status: 'out_for_delivery', delivery_otp: order.delivery_otp },
+            title: 'Rider Assigned',
+            body: `${partner.name} is heading to the restaurant to pick up your order.`,
+            data: { type: 'order_status', orderId: order.id, status: 'rider_assigned' },
         });
         try {
             const io = getIO();
-            const eventPayload = { orderId: updatedOrder.id, status: 'out_for_delivery' };
-            io.to(`customer_${order.customer_id}`).emit('order:out_for_delivery', eventPayload);
-            io.to(`restaurant_${order.restaurant_id}`).emit('order:out_for_delivery', eventPayload);
-            io.to('admin').emit('order:out_for_delivery', eventPayload);
+            const eventPayload = {
+                orderId: updatedOrder.id,
+                status: 'rider_assigned',
+                partnerName: partner.name,
+                partnerPhone: partner.phone,
+                earningAmount: riderEarning,
+            };
+            io.to(`delivery_${partnerId}`).emit('delivery:assigned', eventPayload);
+            io.to(`delivery_partner_${partner.user_id}`).emit('delivery:assigned', eventPayload);
+            io.to(`customer_${order.customer_id}`).emit('order:rider_assigned', eventPayload);
+            io.to(`restaurant_${order.restaurant_id}`).emit('order:rider_assigned', eventPayload);
+            io.to('admin').emit('order:rider_assigned', eventPayload);
         }
-        catch (_) { }
+        catch { }
         res.json({ success: true, data: sanitizeOrderForRider(updatedOrder) });
     }
     catch (error) {
@@ -284,9 +400,9 @@ router.post('/orders/:id/verify-otp', async (req, res) => {
     try {
         const id = req.params.id;
         const rawOtp = String(req.body?.otp || '').trim();
-        const partner = await getPartner(req.user.id);
+        const partner = await requireActivePartner(req.user.id, res);
         if (!partner)
-            return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
+            return;
         const order = await prisma.order.findFirst({
             where: { id, delivery_partner_id: partner.id },
         });
@@ -320,14 +436,14 @@ router.post('/orders/:id/verify-otp', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to verify delivery OTP' } });
     }
 });
-// PATCH /delivery/orders/:id/status — Step 2: verify OTP, record COD payment collection, and complete order
+// PATCH /delivery/orders/:id/status — Step 2: state-machine transition, OTP verify, COD settle, Route release & payout
 router.patch('/orders/:id/status', async (req, res) => {
     try {
         const { status, otp } = req.body;
         const id = req.params.id;
-        const partner = await getPartner(req.user.id);
+        const partner = await requireActivePartner(req.user.id, res);
         if (!partner)
-            return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a delivery partner' } });
+            return;
         // Ensure the order is assigned to this partner
         const order = await prisma.order.findFirst({
             where: { id, delivery_partner_id: partner.id },
@@ -335,6 +451,21 @@ router.patch('/orders/:id/status', async (req, res) => {
         });
         if (!order) {
             return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found or not assigned to you' } });
+        }
+        if (!ALLOWED_DELIVERY_TRANSITIONS[order.status]?.includes(status)) {
+            return res.status(400).json({
+                success: false,
+                error: {
+                    code: 'INVALID_TRANSITION',
+                    message: `Cannot transition order from ${order.status} to ${status}`,
+                },
+            });
+        }
+        if (order.payment_method !== 'cod' && order.payment_status !== 'success') {
+            return res.status(400).json({
+                success: false,
+                error: { code: 'PAYMENT_PENDING', message: 'Cannot process an unpaid online order' },
+            });
         }
         if (status === 'delivered') {
             const otpCheck = await verifyDeliveryOtpWithLockout(order.id, order.delivery_otp, otp);
@@ -354,6 +485,20 @@ router.patch('/orders/:id/status', async (req, res) => {
                     : {}),
             }
         });
+        if (status === 'picked_up') {
+            await prisma.deliveryAssignment.updateMany({
+                where: { order_id: id, status: { not: 'delivered' } },
+                data: { status: 'picked_up' },
+            });
+            await notificationQueue.add('notify', {
+                type: 'both',
+                userId: order.customer_id,
+                userRole: 'customer',
+                title: 'Order Picked Up',
+                body: 'Your delivery partner picked up your order from the restaurant.',
+                data: { type: 'order_status', orderId: order.id, status: 'picked_up' },
+            });
+        }
         if (status === 'out_for_delivery' && order.status !== 'out_for_delivery') {
             if (order.customer?.phone && order.delivery_otp) {
                 await smsQueue.add('send-delivery-otp', {
@@ -371,14 +516,15 @@ router.patch('/orders/:id/status', async (req, res) => {
                 data: { type: 'order_status', orderId: order.id, status: 'out_for_delivery', delivery_otp: order.delivery_otp },
             });
         }
-        // If delivered, update assignment status & trigger payout + notifications
+        // If delivered, update assignment status, release held Route transfer & trigger payout + notifications
         if (status === 'delivered') {
+            await prisma.deliveryAssignment.updateMany({
+                where: { order_id: id, status: { not: 'delivered' } },
+                data: { status: 'delivered' },
+            });
+            await releaseOrderTransferIfHeld(order.id);
             const assignment = await prisma.deliveryAssignment.findUnique({ where: { order_id: id } });
             if (assignment) {
-                await prisma.deliveryAssignment.update({
-                    where: { order_id: id },
-                    data: { status: 'delivered' }
-                });
                 await payoutQueue.add('delivery-payout', { assignment_id: assignment.id }, {
                     jobId: `payout-${assignment.id}`,
                     attempts: 3,
@@ -405,7 +551,7 @@ router.patch('/orders/:id/status', async (req, res) => {
             io.to(`restaurant_${order.restaurant_id}`).emit(`order:${updatedOrder.status}`, eventPayload);
             io.to('admin').emit(`order:${updatedOrder.status}`, eventPayload);
         }
-        catch (_) { }
+        catch { }
         res.json({ success: true, data: sanitizeOrderForRider(updatedOrder) });
     }
     catch (error) {
@@ -417,9 +563,12 @@ router.patch('/status', async (req, res) => {
     const user = req.user;
     const { is_online } = req.body;
     try {
+        const existing = await requireActivePartner(user.id, res);
+        if (!existing)
+            return;
         const partner = await prisma.deliveryPartner.update({
             where: { user_id: user.id },
-            data: { is_online }
+            data: { is_online: Boolean(is_online) }
         });
         res.json({ success: true, data: partner });
     }
@@ -427,22 +576,20 @@ router.patch('/status', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update availability status' } });
     }
 });
-// GET /delivery/dashboard — partner home stats
+// GET /delivery/dashboard — partner home stats (IST calendar day)
 router.get('/dashboard', async (req, res) => {
     const user = req.user;
     try {
-        const partner = await prisma.deliveryPartner.findUnique({ where: { user_id: user.id } });
-        if (!partner) {
-            return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Delivery partner profile not found' } });
-        }
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const partner = await requireActivePartner(user.id, res);
+        if (!partner)
+            return;
+        const todayStart = getIndiaDayStart();
         const [todayDeliveries, todayEarnings] = await Promise.all([
             prisma.deliveryAssignment.count({
-                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: today } }
+                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: todayStart } }
             }),
             prisma.deliveryAssignment.aggregate({
-                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: today } },
+                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: todayStart } },
                 _sum: { earning_amount: true }
             }),
         ]);
@@ -452,7 +599,7 @@ router.get('/dashboard', async (req, res) => {
                 is_online: partner.is_online,
                 status: partner.status,
                 today_deliveries: todayDeliveries,
-                today_earnings: todayEarnings._sum.earning_amount || 0,
+                today_earnings: Number(todayEarnings._sum.earning_amount || 0),
             }
         });
     }
@@ -460,30 +607,27 @@ router.get('/dashboard', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch dashboard' } });
     }
 });
-// GET /delivery/earnings — aggregated earnings summary
+// GET /delivery/earnings — aggregated earnings summary in Asia/Kolkata (includes today T-0)
 router.get('/earnings', async (req, res) => {
     const user = req.user;
     try {
-        const partner = await getPartner(user.id);
+        const partner = await requireActivePartner(user.id, res);
         if (!partner)
-            return res.status(404).json({ success: false, error: { code: 'NOT_FOUND' } });
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
+            return;
+        const todayStart = getIndiaDayStart();
+        const sevenDaysStart = shiftIndiaDays(todayStart, -6);
+        const thirtyDaysStart = shiftIndiaDays(todayStart, -29);
         const [todayAgg, weekAgg, monthAgg, totalAgg, recentAssignments] = await Promise.all([
             prisma.deliveryAssignment.aggregate({
                 where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: todayStart } },
                 _sum: { earning_amount: true }, _count: true
             }),
             prisma.deliveryAssignment.aggregate({
-                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: sevenDaysAgo } },
+                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: sevenDaysStart } },
                 _sum: { earning_amount: true }, _count: true
             }),
             prisma.deliveryAssignment.aggregate({
-                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: thirtyDaysAgo } },
+                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: thirtyDaysStart } },
                 _sum: { earning_amount: true }, _count: true
             }),
             prisma.deliveryAssignment.aggregate({
@@ -491,19 +635,18 @@ router.get('/earnings', async (req, res) => {
                 _sum: { earning_amount: true }, _count: true
             }),
             prisma.deliveryAssignment.findMany({
-                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: sevenDaysAgo } },
+                where: { partner_id: partner.id, status: 'delivered', updated_at: { gte: sevenDaysStart } },
                 select: { earning_amount: true, updated_at: true },
                 orderBy: { updated_at: 'asc' }
             })
         ]);
         const dailyData = {};
         for (let i = 0; i <= 6; i++) {
-            const d = new Date(sevenDaysAgo);
-            d.setDate(d.getDate() + i);
-            dailyData[d.toISOString().split('T')[0]] = { earnings: 0, deliveries: 0 };
+            const dateStr = indiaDateKey(shiftIndiaDays(sevenDaysStart, i));
+            dailyData[dateStr] = { earnings: 0, deliveries: 0 };
         }
         recentAssignments.forEach(a => {
-            const dateStr = new Date(a.updated_at).toISOString().split('T')[0];
+            const dateStr = indiaDateKey(new Date(a.updated_at));
             if (dailyData[dateStr]) {
                 dailyData[dateStr].earnings += Number(a.earning_amount || 0);
                 dailyData[dateStr].deliveries += 1;
@@ -530,9 +673,9 @@ router.get('/orders/history', async (req, res) => {
     const page = parseInt(req.query.page || '1');
     const limit = parseInt(req.query.limit || '20');
     try {
-        const partner = await getPartner(user.id);
+        const partner = await requireActivePartner(user.id, res);
         if (!partner)
-            return res.status(403).json({ success: false, error: { code: 'FORBIDDEN' } });
+            return;
         const [assignments, total] = await Promise.all([
             prisma.deliveryAssignment.findMany({
                 where: { partner_id: partner.id, status: 'delivered' },

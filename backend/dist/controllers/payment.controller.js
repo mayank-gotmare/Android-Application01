@@ -1,18 +1,23 @@
 import { prisma } from '../utils/prisma.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
+import { redisClient } from '../utils/redis.js';
+import { confirmPaidOrder, getRazorpayAuthHeader, isRazorpayConfigured, verifyRazorpayWebhookSignature, } from '../services/paymentLifecycle.service.js';
+import { triggerPayoutForAssignment } from '../services/payout.service.js';
 import Razorpay from 'razorpay';
-import { randomUUID, createHmac } from 'crypto';
 import axios from 'axios';
 const razorpay = new Razorpay({
     key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
     key_secret: process.env.RAZORPAY_KEY_SECRET || 'rzp_secret_mock',
 });
-const razorpayAuthHeader = () => 'Basic ' + Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString('base64');
 // ─── STEP 1: Create Linked Account ─────────────────────────────────────────────
 // POST /api/payments/linked-account
 export const createLinkedAccount = async (req, res) => {
-    const { email, phone, name, business_type, pan_number } = req.body;
+    const { email, name, business_type, pan_number } = req.body;
     const user = req.user;
+    if (!isRazorpayConfigured()) {
+        res.status(503).json({ success: false, error: 'Razorpay is not configured on the server.' });
+        return;
+    }
     try {
         const partner = await findRestaurantPartner(user);
         if (!partner) {
@@ -70,6 +75,10 @@ export const createLinkedAccount = async (req, res) => {
 export const createStakeholder = async (req, res) => {
     const { name, email, phone, relationship, ownership_percentage } = req.body;
     const user = req.user;
+    if (!isRazorpayConfigured()) {
+        res.status(503).json({ success: false, error: 'Razorpay is not configured on the server.' });
+        return;
+    }
     try {
         const partner = await findRestaurantPartner(user);
         if (!partner) {
@@ -87,7 +96,7 @@ export const createStakeholder = async (req, res) => {
             relationship: { director: relationship === 'director' },
             phone: { primary: phone || restaurant.phone },
             ownership_percentage: ownership_percentage || 100
-        }, { headers: { Authorization: razorpayAuthHeader() } });
+        }, { headers: { Authorization: getRazorpayAuthHeader() } });
         const stakeholder_id = sth.data.id;
         await prisma.restaurant.update({
             where: { id: restaurant.id },
@@ -105,6 +114,10 @@ export const createStakeholder = async (req, res) => {
 export const configureRouteProduct = async (req, res) => {
     const { account_number, ifsc_code, beneficiary_name } = req.body;
     const user = req.user;
+    if (!isRazorpayConfigured()) {
+        res.status(503).json({ success: false, error: 'Razorpay is not configured on the server.' });
+        return;
+    }
     try {
         const partner = await findRestaurantPartner(user);
         if (!partner) {
@@ -125,10 +138,11 @@ export const configureRouteProduct = async (req, res) => {
             where: { id: restaurant.id },
             data: { bank_account_number: account_number, ifsc_code, bank_beneficiary_name: beneficiary_name }
         });
+        const authHeader = getRazorpayAuthHeader();
         // Request Route product access
-        await axios.post(`https://api.razorpay.com/v2/accounts/${restaurant.razorpay_account_id}/products`, { requested_product: 'route' }, { headers: { Authorization: razorpayAuthHeader() } });
+        await axios.post(`https://api.razorpay.com/v2/accounts/${restaurant.razorpay_account_id}/products`, { requested_product: 'route' }, { headers: { Authorization: authHeader } });
         // Attach bank details to product
-        await axios.patch(`https://api.razorpay.com/v2/accounts/${restaurant.razorpay_account_id}/products/route`, { settlements: { account_number, ifsc_code, beneficiary_name }, tnc_accepted: true }, { headers: { Authorization: razorpayAuthHeader() } });
+        await axios.patch(`https://api.razorpay.com/v2/accounts/${restaurant.razorpay_account_id}/products/route`, { settlements: { account_number, ifsc_code, beneficiary_name }, tnc_accepted: true }, { headers: { Authorization: authHeader } });
         const newStatus = 'verification_pending';
         await prisma.restaurant.update({
             where: { id: restaurant.id },
@@ -155,109 +169,24 @@ export const triggerPayout = async (req, res) => {
         return;
     }
     try {
-        const assignment = await prisma.deliveryAssignment.findUnique({
-            where: { id: assignment_id },
-            include: { partner: true }
+        const result = await triggerPayoutForAssignment(String(assignment_id || ''));
+        if (!result.ok) {
+            res.status(result.status).json({
+                success: false,
+                error: result.message,
+                code: result.code,
+                details: result.details,
+            });
+            return;
+        }
+        res.json({
+            success: true,
+            message: result.message,
+            data: { payout_id: result.payout_id },
         });
-        if (!assignment) {
-            res.status(404).json({ success: false, error: 'Delivery assignment not found' });
-            return;
-        }
-        if (assignment.payout_status === 'success' || assignment.payout_status === 'processing') {
-            res.status(409).json({ success: false, error: 'Payout already processed or in progress' });
-            return;
-        }
-        if (!assignment.partner?.bank_account_number || !assignment.partner?.ifsc_code) {
-            res.status(400).json({ success: false, error: 'Delivery partner bank details missing' });
-            return;
-        }
-        // Atomic lock
-        const updateCount = await prisma.deliveryAssignment.updateMany({
-            where: { id: assignment_id, payout_status: { notIn: ['success', 'processing'] } },
-            data: { payout_status: 'processing' }
-        });
-        if (updateCount.count === 0) {
-            res.status(409).json({ success: false, error: 'Payout already initiated concurrently' });
-            return;
-        }
-        const deliveryPartner = assignment.partner;
-        const amount = Number(assignment.earning_amount) || 0;
-        if (amount <= 0) {
-            await prisma.deliveryAssignment.update({ where: { id: assignment_id }, data: { payout_status: 'failed' } });
-            res.status(400).json({ success: false, error: 'Invalid payout amount' });
-            return;
-        }
-        // Deterministic idempotency key (<36 chars limit for RazorpayX)
-        const idempotencyKey = `payout_assignment_${assignment_id}`.substring(0, 36);
-        if (!process.env.RAZORPAYX_ACCOUNT_NUMBER) {
-            await prisma.deliveryAssignment.update({ where: { id: assignment_id }, data: { payout_status: 'failed' } });
-            res.status(400).json({ success: false, error: 'RAZORPAYX_ACCOUNT_NUMBER is not configured.' });
-            return;
-        }
-        const authHeader = razorpayAuthHeader();
-        // Reuse contact_id if already stored
-        let contactId = deliveryPartner.razorpay_contact_id;
-        if (!contactId) {
-            const contactRes = await axios.post('https://api.razorpay.com/v1/contacts', {
-                name: deliveryPartner.bank_beneficiary_name || deliveryPartner.name,
-                contact: deliveryPartner.phone,
-                type: 'employee',
-                reference_id: deliveryPartner.id
-            }, { headers: { Authorization: authHeader } });
-            contactId = contactRes.data.id;
-            await prisma.deliveryPartner.update({ where: { id: deliveryPartner.id }, data: { razorpay_contact_id: contactId } });
-        }
-        // Reuse fund_account_id if already stored
-        let fundAccountId = deliveryPartner.razorpay_fund_account_id;
-        if (!fundAccountId) {
-            const fundAccRes = await axios.post('https://api.razorpay.com/v1/fund_accounts', {
-                contact_id: contactId,
-                account_type: 'bank_account',
-                bank_account: {
-                    name: deliveryPartner.bank_beneficiary_name || deliveryPartner.name,
-                    ifsc: deliveryPartner.ifsc_code,
-                    account_number: deliveryPartner.bank_account_number
-                }
-            }, { headers: { Authorization: authHeader } });
-            fundAccountId = fundAccRes.data.id;
-            await prisma.deliveryPartner.update({ where: { id: deliveryPartner.id }, data: { razorpay_fund_account_id: fundAccountId } });
-        }
-        // FIX-002: Mandatory X-Payout-Idempotency header
-        const payoutRes = await axios.post('https://api.razorpay.com/v1/payouts', {
-            account_number: process.env.RAZORPAYX_ACCOUNT_NUMBER,
-            fund_account_id: fundAccountId,
-            amount: Math.round(amount * 100),
-            currency: 'INR',
-            mode: 'IMPS',
-            purpose: 'payout',
-            queue_if_low_balance: true,
-            reference_id: idempotencyKey,
-            narration: 'Tastifyy Delivery Payout'
-        }, {
-            headers: {
-                Authorization: authHeader,
-                'X-Payout-Idempotency': idempotencyKey
-            }
-        });
-        // Keep status as 'processing' — webhook finalises it
-        await prisma.deliveryAssignment.update({
-            where: { id: assignment_id },
-            data: {
-                payout_status: 'processing',
-                payout_reference_id: payoutRes.data.id,
-                payout_idempotency_key: idempotencyKey
-            }
-        });
-        res.json({ success: true, message: 'Payout triggered. Awaiting webhook confirmation.', data: { payout_id: payoutRes.data.id } });
     }
     catch (error) {
-        const errorMsg = error?.response?.data?.error?.description || error.message;
-        console.error('RazorpayX Payout Error:', error?.response?.data || error.message);
-        await prisma.deliveryAssignment.updateMany({
-            where: { id: req.body.assignment_id, payout_status: 'processing' },
-            data: { payout_status: 'failed', payout_failure_reason: errorMsg }
-        }).catch(console.error);
-        res.status(500).json({ success: false, error: 'Failed to trigger payout', details: error?.response?.data || error.message });
+        res.status(500).json({ success: false, error: 'Failed to trigger payout', details: error?.message });
     }
 };
 // ─── WEBHOOK HANDLER ─────────────────────────────────────────────────────────────
@@ -274,10 +203,18 @@ export const handleRazorpayWebhook = async (req, res) => {
         return;
     }
     try {
-        const expected = createHmac('sha256', secret).update(req.body).digest('hex');
-        if (expected !== signature) {
+        if (!verifyRazorpayWebhookSignature(req.body, signature, secret)) {
             res.status(400).send('Invalid signature');
             return;
+        }
+        const eventId = String(req.headers['x-razorpay-event-id'] || '').trim();
+        if (eventId) {
+            const seen = await redisClient.get(`rzp_webhook_event:${eventId}`);
+            if (seen) {
+                res.status(200).send('OK');
+                return;
+            }
+            await redisClient.setex(`rzp_webhook_event:${eventId}`, 24 * 60 * 60, '1');
         }
         const payload = JSON.parse(req.body.toString());
         const event = payload.event;
@@ -290,7 +227,7 @@ export const handleRazorpayWebhook = async (req, res) => {
             }
             const order = await prisma.order.findFirst({
                 where: { razorpay_order_id: paymentEntity.order_id },
-                include: { order_items: true }
+                include: { restaurant: true, order_items: true, customer: true }
             });
             // Always return 200 to prevent Razorpay retries
             if (!order) {
@@ -303,16 +240,18 @@ export const handleRazorpayWebhook = async (req, res) => {
                 res.status(200).send('OK');
                 return;
             }
-            if (order.payment_status !== 'success') {
-                await prisma.order.update({
-                    where: { id: order.id },
-                    data: { payment_status: 'success', razorpay_payment_id: paymentEntity.id, status: 'restaurant_confirmed' }
-                });
-                const { getIO } = await import('../socket.js');
-                getIO().to(`restaurant_${order.restaurant_id}`).emit('order:status_update', {
-                    orderId: order.id, status: 'restaurant_confirmed', payment_status: 'success'
-                });
+            if (paymentEntity.amount !== undefined) {
+                const expectedPaise = Math.round(Number(order.total_amount || 0) * 100);
+                if (Math.abs(Number(paymentEntity.amount) - expectedPaise) > 100) {
+                    console.error(`[Webhook] Amount mismatch for order ${order.id}: got ${paymentEntity.amount}, expected ${expectedPaise}`);
+                    res.status(200).send('OK');
+                    return;
+                }
             }
+            await confirmPaidOrder({
+                order,
+                razorpayPaymentId: paymentEntity.id,
+            });
         }
         else if (event === 'payment.failed') {
             const paymentEntity = payload.payload?.payment?.entity;
@@ -322,33 +261,75 @@ export const handleRazorpayWebhook = async (req, res) => {
             }
             const order = await prisma.order.findFirst({
                 where: { razorpay_order_id: paymentEntity.order_id },
-                include: { order_items: true }
             });
             if (!order) {
                 res.status(200).send('OK');
                 return;
             }
-            if (order.payment_status !== 'success' && order.status !== 'cancelled') {
-                await prisma.order.update({
-                    where: { id: order.id },
-                    data: { payment_status: 'failed', status: 'cancelled', cancellation_reason: 'Payment failed' }
-                });
-                for (const item of order.order_items) {
-                    await prisma.menuItem.updateMany({
-                        where: { id: item.menu_item_id, stock_quantity: { not: null } },
-                        data: { stock_quantity: { increment: item.quantity } }
-                    });
-                }
-            }
+            // Keep the order in 'pending' while checkout retry / 5-min timeout timer remain valid.
+            await prisma.order.updateMany({
+                where: {
+                    id: order.id,
+                    status: 'pending',
+                    payment_status: { notIn: ['success', 'refunded'] },
+                },
+                data: { payment_status: 'failed' },
+            });
         }
-        // ── Route Transfer Events (FIX-007: store transfer_id) ─────────────────
+        // ── Route Transfer Events ───────────────────────────────────────────────
         else if (event === 'transfer.processed') {
             const transferEntity = payload.payload?.transfer?.entity;
             if (transferEntity?.source) {
-                const order = await prisma.order.findFirst({ where: { razorpay_order_id: transferEntity.source } });
+                const order = await prisma.order.findFirst({
+                    where: {
+                        OR: [
+                            { razorpay_order_id: transferEntity.source },
+                            { razorpay_payment_id: transferEntity.source },
+                        ],
+                    },
+                });
                 if (order) {
-                    await prisma.order.update({ where: { id: order.id }, data: { razorpay_transfer_id: transferEntity.id } });
+                    await prisma.order.update({
+                        where: { id: order.id },
+                        data: { razorpay_transfer_id: transferEntity.id },
+                    });
                     console.log(`[Webhook] TRANSFER_PROCESSED: Order ${order.id} — transfer ${transferEntity.id}`);
+                }
+            }
+        }
+        // ── Refund Events ───────────────────────────────────────────────────────
+        else if (event === 'refund.processed' || event === 'refund.failed') {
+            const refundEntity = payload.payload?.refund?.entity;
+            if (refundEntity?.id || refundEntity?.payment_id) {
+                const order = await prisma.order.findFirst({
+                    where: {
+                        OR: [
+                            ...(refundEntity.id ? [{ razorpay_refund_id: refundEntity.id }] : []),
+                            ...(refundEntity.payment_id ? [{ razorpay_payment_id: refundEntity.payment_id }] : []),
+                        ],
+                    },
+                });
+                if (order) {
+                    if (event === 'refund.processed') {
+                        await prisma.order.update({
+                            where: { id: order.id },
+                            data: {
+                                payment_status: 'refunded',
+                                refund_status: 'refunded',
+                                razorpay_refund_id: refundEntity.id || order.razorpay_refund_id,
+                                refund_failure_reason: null,
+                            },
+                        });
+                    }
+                    else {
+                        await prisma.order.update({
+                            where: { id: order.id },
+                            data: {
+                                refund_status: 'refund_failed',
+                                refund_failure_reason: refundEntity.failure_reason || 'Razorpay refund failed',
+                            },
+                        });
+                    }
                 }
             }
         }
@@ -420,6 +401,16 @@ export const processRefund = async (order_id, reason = 'Order cancelled', isPart
     if (!order || !order.razorpay_payment_id || order.payment_status !== 'success') {
         return { success: false, error: 'No captured payment to refund' };
     }
+    if (!isRazorpayConfigured()) {
+        await prisma.order.update({
+            where: { id: order_id },
+            data: {
+                refund_status: 'refund_failed',
+                refund_failure_reason: 'Razorpay credentials not configured',
+            },
+        });
+        return { success: false, error: 'Razorpay credentials not configured' };
+    }
     const amountToRefund = refundAmount || Math.round(Number(order.total_amount) * 100);
     try {
         let reversalId = null;
@@ -427,7 +418,7 @@ export const processRefund = async (order_id, reason = 'Order cancelled', isPart
         // Use manual reversal ONLY for partial refunds where reverse_all cannot be used
         if (isPartialRefund && order.razorpay_transfer_id) {
             try {
-                const reversalRes = await axios.post(`https://api.razorpay.com/v1/transfers/${order.razorpay_transfer_id}/reversals`, { amount: amountToRefund }, { headers: { Authorization: razorpayAuthHeader() } });
+                const reversalRes = await axios.post(`https://api.razorpay.com/v1/transfers/${order.razorpay_transfer_id}/reversals`, { amount: amountToRefund }, { headers: { Authorization: getRazorpayAuthHeader() } });
                 reversalId = reversalRes.data.id;
                 reversalStatus = 'success';
                 console.log(`[Refund] Manual transfer reversal successful for order ${order_id}`);

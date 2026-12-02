@@ -9,6 +9,7 @@ import { refundQueue } from '../jobs/queues.js';
 import { getLaunchDaySettings } from '../utils/launchDay.js';
 import { isSocketActive } from '../socket.js';
 import { stripOrderSensitiveFields } from '../utils/orderSanitizer.js';
+import { getIndiaDayStart } from '../utils/timezone.js';
 
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
@@ -230,11 +231,8 @@ router.get('/config', async (_req: Request, res: Response) => {
 
 router.get('/launch-status', async (_req: Request, res: Response) => {
   try {
-    const [settings, todayStart] = await Promise.all([
-      getLaunchDaySettings(),
-      Promise.resolve(new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })))
-    ]);
-    todayStart.setHours(0, 0, 0, 0);
+    const todayStart = getIndiaDayStart();
+    const settings = await getLaunchDaySettings();
     const statuses = ['pending', 'restaurant_confirmed', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'] as const;
     const counts = await Promise.all(statuses.map(status => prisma.order.count({ where: { status, created_at: { gte: todayStart } } })));
     res.json({
@@ -709,6 +707,7 @@ router.post('/payouts/:id/retry', async (req: Request, res: Response) => {
 
     if (!assignment) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Assignment not found' } });
     if (assignment.payout_status === 'success') return res.status(400).json({ success: false, error: { code: 'ALREADY_PAID', message: 'Payout already processed' } });
+    if (assignment.payout_status === 'processing') return res.status(409).json({ success: false, error: { code: 'PAYOUT_IN_PROGRESS', message: 'Payout is currently processing' } });
 
     // Reset status and re-enqueue
     await prisma.deliveryAssignment.update({
@@ -737,6 +736,72 @@ router.post('/payouts/:id/retry', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Payout retry error:', error);
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to retry payout' } });
+  }
+});
+
+// ─── FAILED REFUNDS MANAGEMENT ────────────────────────────────────────────────
+
+// GET /admin/refunds/failed — surface orders whose Razorpay refund failed
+router.get('/refunds/failed', async (_req: Request, res: Response) => {
+  try {
+    const orders = await prisma.order.findMany({
+      where: { refund_status: 'refund_failed' },
+      include: {
+        customer: { select: { name: true, phone: true } },
+        restaurant: { select: { name: true } },
+      },
+      orderBy: { updated_at: 'desc' },
+      take: 50,
+    });
+    res.json({
+      success: true,
+      data: orders.map((order) => stripOrderSensitiveFields(order, 'admin')),
+    });
+  } catch (error) {
+    console.error('Failed refunds fetch error:', error);
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch failed refunds' } });
+  }
+});
+
+// POST /admin/refunds/:id/retry — re-queue a failed refund
+router.post('/refunds/:id/retry', async (req: Request, res: Response) => {
+  const orderId = req.params.id as string;
+  try {
+    const order = await prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    }
+    if (order.payment_status === 'refunded' || order.refund_status === 'refunded') {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_REFUNDED', message: 'Order is already refunded' } });
+    }
+    if (!order.razorpay_payment_id || order.payment_status !== 'success') {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_STATE', message: 'Order has no captured online payment to refund' } });
+    }
+
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { refund_status: 'refund_pending', refund_failure_reason: null },
+    });
+
+    await refundQueue.add('refund-order', {
+      orderId,
+      reason: order.cancellation_reason || 'Admin manual refund retry',
+    });
+
+    await prisma.adminAuditLog.create({
+      data: {
+        admin_id: (req.user as any).id,
+        action: 'REFUND_RETRY',
+        target_type: 'Order',
+        target_id: orderId,
+        details: { previous_failure: order.refund_failure_reason },
+      },
+    });
+
+    res.json({ success: true, message: 'Refund retry queued successfully' });
+  } catch (error) {
+    console.error('Refund retry error:', error);
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to retry refund' } });
   }
 });
 

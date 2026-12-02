@@ -111,7 +111,7 @@ export default function RestaurantDashboard() {
   // Group orders for Kanban board
   const newOrders = useMemo(() => orders.filter(o => o.status === 'pending' || o.status === 'restaurant_confirmed'), [orders]);
   const preparingOrders = useMemo(() => orders.filter(o => o.status === 'preparing'), [orders]);
-  const readyOrders = useMemo(() => orders.filter(o => o.status === 'ready' || o.status === 'out_for_delivery'), [orders]);
+  const readyOrders = useMemo(() => orders.filter(o => ['ready', 'rider_assigned', 'picked_up', 'out_for_delivery'].includes(o.status)), [orders]);
 
   // Stat calculation
   const totalActive = orders.length;

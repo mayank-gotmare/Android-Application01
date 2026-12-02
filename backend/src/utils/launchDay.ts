@@ -1,4 +1,5 @@
 import { prisma } from './prisma.js';
+import { indiaDateKey } from './timezone.js';
 
 export type LaunchDaySettings = {
   onlinePaymentEnabled: boolean;
@@ -9,10 +10,6 @@ export type LaunchDaySettings = {
 };
 
 const DEFAULT_LAUNCH_DAY_END_DATE = '2026-09-20';
-
-function indiaDateKey(date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);
-}
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;

@@ -4,17 +4,17 @@ import { prisma } from '../utils/prisma.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { Prisma, PaymentStatus } from '@prisma/client';
 import type { Request, Response } from 'express';
+import { getIndiaDayEnd, getIndiaDayStart, indiaDateKey, shiftIndiaDays } from '../utils/timezone.js';
 
 const router = Router();
 
 router.use(authenticate);
 
-// GET /api/analytics/admin — platform-wide revenue analytics
+// GET /api/analytics/admin — platform-wide revenue analytics (Asia/Kolkata boundaries)
 router.get('/admin', authorizeRole(['admin']), async (_req: Request, res: Response) => {
   try {
-    const today = new Date();
-    const thirtyDaysAgo = new Date(today);
-    thirtyDaysAgo.setDate(today.getDate() - 30);
+    const todayStart = getIndiaDayStart();
+    const thirtyDaysAgo = shiftIndiaDays(todayStart, -30);
 
     const recentOrders = await prisma.order.findMany({
       where: { created_at: { gte: thirtyDaysAgo }, status: 'delivered' },
@@ -28,14 +28,12 @@ router.get('/admin', authorizeRole(['admin']), async (_req: Request, res: Respon
 
     const dailyData: Record<string, { revenue: number; orders: number; commission: number; refunds: number }> = {};
     for (let i = 0; i <= 30; i++) {
-      const d = new Date(thirtyDaysAgo);
-      d.setDate(d.getDate() + i);
-      const dateStr = d.toISOString().split('T')[0] as string;
+      const dateStr = indiaDateKey(shiftIndiaDays(thirtyDaysAgo, i));
       dailyData[dateStr] = { revenue: 0, orders: 0, commission: 0, refunds: 0 };
     }
 
     recentOrders.forEach(o => {
-      const dateStr = new Date(o.created_at).toISOString().split('T')[0] as string;
+      const dateStr = indiaDateKey(new Date(o.created_at));
       if (dailyData[dateStr]) {
         dailyData[dateStr].revenue += Number(o.total_amount);
         dailyData[dateStr].orders += 1;
@@ -44,7 +42,7 @@ router.get('/admin', authorizeRole(['admin']), async (_req: Request, res: Respon
     });
 
     refundedOrders.forEach(o => {
-      const dateStr = new Date(o.created_at).toISOString().split('T')[0] as string;
+      const dateStr = indiaDateKey(new Date(o.created_at));
       if (dailyData[dateStr]) {
         dailyData[dateStr].refunds += Number(o.total_amount);
       }
@@ -75,36 +73,28 @@ router.get('/admin', authorizeRole(['admin']), async (_req: Request, res: Respon
 function parseDateRange(query: any): { from: Date; to: Date } {
   const period = query.period as string;
   const now = new Date();
-  const todayStart = new Date(now);
-  todayStart.setHours(0, 0, 0, 0);
-  const todayEnd = new Date(now);
-  todayEnd.setHours(23, 59, 59, 999);
+  const todayStart = getIndiaDayStart(now);
+  const todayEnd = getIndiaDayEnd(now);
 
   if (period === 'today') {
     return { from: todayStart, to: todayEnd };
   }
   if (period === 'yesterday') {
-    const yStart = new Date(todayStart);
-    yStart.setDate(yStart.getDate() - 1);
-    const yEnd = new Date(todayStart);
-    yEnd.setMilliseconds(-1);
+    const yStart = shiftIndiaDays(todayStart, -1);
+    const yEnd = getIndiaDayEnd(yStart);
     return { from: yStart, to: yEnd };
   }
   if (period === '7d') {
-    const from = new Date(todayStart);
-    from.setDate(from.getDate() - 6);
-    return { from, to: todayEnd };
+    return { from: shiftIndiaDays(todayStart, -6), to: todayEnd };
   }
   if (period === 'custom' && query.from && query.to) {
     return {
-      from: new Date(query.from as string),
-      to: new Date(query.to as string)
+      from: getIndiaDayStart(new Date(query.from as string)),
+      to: getIndiaDayEnd(new Date(query.to as string))
     };
   }
   // Default: last 30 days
-  const from = new Date(todayStart);
-  from.setDate(from.getDate() - 29);
-  return { from, to: todayEnd };
+  return { from: shiftIndiaDays(todayStart, -29), to: todayEnd };
 }
 
 // GET /api/analytics/restaurant — restaurant-scoped earnings analytics
@@ -117,12 +107,9 @@ router.get('/restaurant', authorizeRole(['restaurant_partner']), async (req: Req
 
     const { from, to } = parseDateRange(req.query);
 
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const todayStart = getIndiaDayStart();
+    const sevenDaysAgo = shiftIndiaDays(todayStart, -6);
+    const thirtyDaysAgo = shiftIndiaDays(todayStart, -29);
 
     // Base filter for the selected date range (delivered + successful payment)
     const rangeOrderFilter: Prisma.OrderWhereInput = {
@@ -263,13 +250,11 @@ router.get('/restaurant', authorizeRole(['restaurant_partner']), async (req: Req
     const diffDays = Math.ceil((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24));
     const dailyData: Record<string, { revenue: number; net_revenue: number; orders: number }> = {};
     for (let i = 0; i <= Math.min(diffDays, 365); i++) {
-      const d = new Date(from);
-      d.setDate(d.getDate() + i);
-      const dateStr = d.toISOString().split('T')[0] as string;
+      const dateStr = indiaDateKey(shiftIndiaDays(from, i));
       dailyData[dateStr] = { revenue: 0, net_revenue: 0, orders: 0 };
     }
     recentForChart.forEach(o => {
-      const dateStr = new Date(o.created_at).toISOString().split('T')[0] as string;
+      const dateStr = indiaDateKey(new Date(o.created_at));
       if (dailyData[dateStr]) {
         dailyData[dateStr].revenue += Number(o.total_amount);
         dailyData[dateStr].net_revenue += Number(o.restaurant_transfer || 0);
