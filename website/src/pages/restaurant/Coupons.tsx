@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/axios';
 import { Plus, Ticket, Power } from 'lucide-react';
+import { popup, toast } from '../../store/popupStore';
 
 interface Coupon {
   id: string;
@@ -79,9 +80,10 @@ export default function RestaurantCoupons() {
           code: '', discount_type: 'percentage', discount_value: '', min_order_value: '',
           max_discount_cap: '', max_uses_per_user: '1', max_uses_total: '100', valid_until: ''
         });
+        toast.success('Coupon created successfully');
       }
     } catch (err: any) {
-      alert(err.response?.data?.error?.message || 'Failed to create coupon');
+      popup.error('Coupon Error', err.response?.data?.error?.message || 'Failed to create coupon');
     }
   };
 

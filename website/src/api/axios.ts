@@ -1,7 +1,28 @@
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
 
 const apiBaseUrl =
   import.meta.env.VITE_API_URL || 'https://tastifyyps.onrender.com/api';
+
+type UnauthorizedHandler = () => void;
+let onUnauthorized: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
+  onUnauthorized = handler;
+}
+
+const AUTH_EXEMPT_PATHS = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/google',
+  '/auth/send-otp',
+  '/auth/verify-otp',
+  '/auth/logout',
+];
+
+function isAuthRequest(url?: string): boolean {
+  if (!url) return false;
+  return AUTH_EXEMPT_PATHS.some((path) => url.includes(path));
+}
 
 const api = axios.create({
   baseURL: apiBaseUrl,
@@ -16,23 +37,34 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Auto-retry idempotent GET requests on cold start timeout or 502/503/504
+// Auto-retry idempotent GET requests on cold start timeout or 502/503/504,
+// and clear expired session tokens on 401 responses for authenticated calls.
 const MAX_RETRIES = 2;
 
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const config = error.config as (typeof error.config & { __retryCount?: number }) | undefined;
-    if (!config) {
+    if (!axios.isAxiosError(error) || !error.config) {
+      return Promise.reject(error);
+    }
+
+    const config = error.config as AxiosRequestConfig & { __retryCount?: number };
+    const status = error.response?.status;
+
+    if (status === 401 && !isAuthRequest(config.url)) {
+      const hadToken = Boolean(localStorage.getItem('token'));
+      if (hadToken) {
+        localStorage.removeItem('token');
+        onUnauthorized?.();
+      }
       return Promise.reject(error);
     }
 
     const isGet = (config.method || 'get').toLowerCase() === 'get';
     const isTimeout =
       error.code === 'ECONNABORTED' ||
-      error.message?.toLowerCase().includes('timeout');
-    const isServerError =
-      Boolean(error.response && [502, 503, 504].includes(error.response.status));
+      error.message.toLowerCase().includes('timeout');
+    const isServerError = Boolean(status && [502, 503, 504].includes(status));
 
     config.__retryCount = config.__retryCount || 0;
 

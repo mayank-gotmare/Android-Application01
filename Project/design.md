@@ -193,6 +193,7 @@ Status: Current (describes implemented design)
 | Customer Floating Order Bar | IMPLEMENTED | Renders exclusively on Home & Orders tabs; persists dismissal (`dismissed_active_order_id`) across sessions until customer taps `LiveOrderTrackingCard` or places a new order |
 | Customer Order Detail | IMPLEMENTED | Full live tracking screen: pulsing `LIVE UPDATES` banner, stage progress bar, animated route tracker (Restaurant → Rider → Customer) with live Haversine distance & map link, 4-digit OTP, partner call & cancel/rating |
 | Customer Profile | IMPLEMENTED | Photo upload, address management |
+| Customer Favorites (web) | IMPLEMENTED | `/customer/favorites` page, heart toggles across Home/Restaurants/Detail, header & profile links |
 | Restaurant Dashboard | IMPLEMENTED | Sidebar layout, live order cards |
 | Restaurant Menu Manager | IMPLEMENTED | Category/item CRUD with image upload |
 | Restaurant Profile | IMPLEMENTED | Editable profile + hours |

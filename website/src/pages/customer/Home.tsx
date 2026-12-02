@@ -7,6 +7,8 @@ import RestaurantCard from '../../components/customer/RestaurantCard';
 import { Search, ArrowRight, ChevronLeft, ChevronRight, Sparkles, MapPin } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { useLocationStore } from '../../store/locationStore';
+import { useFavoriteStore } from '../../store/favoriteStore';
+import { toast } from '../../store/popupStore';
 import SeoMetadata from '../../components/SeoMetadata';
 import { DEFAULT_DESCRIPTION } from '../../lib/seo';
 
@@ -98,7 +100,9 @@ function normalizeRestaurant(restaurant: Record<string, unknown>): Restaurant {
     latitude: toFiniteNumber(restaurant.latitude),
     longitude: toFiniteNumber(restaurant.longitude),
     distance_km: toFiniteNumber(restaurant.distance_km) ?? toFiniteNumber(restaurant.distance),
-    menu_items: Array.isArray(restaurant.menu_items) ? (restaurant.menu_items as any) : undefined,
+    menu_items: Array.isArray(restaurant.menu_items)
+      ? (restaurant.menu_items as Restaurant['menu_items'])
+      : undefined,
   };
 }
 
@@ -146,7 +150,22 @@ export default function CustomerHome() {
 
   const { user } = useAuthStore();
   const { coords, selectedZone, fullAddress, shortName, isLocating, detectLiveLocation } = useLocationStore();
+  const { favoriteIds, fetchFavorites, toggleFavorite } = useFavoriteStore();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (user?.role === 'customer') {
+      void fetchFavorites();
+    }
+  }, [user?.id, user?.role, fetchFavorites]);
+
+  const handleToggleFavorite = (restaurantId: string) => {
+    if (user?.role !== 'customer') {
+      toast.info('Please sign in to save favorite restaurants');
+      return;
+    }
+    void toggleFavorite(restaurantId);
+  };
 
   // Reuse a saved delivery address before requesting GPS on a first visit.
   useEffect(() => {
@@ -156,17 +175,25 @@ export default function CustomerHome() {
       if (user) {
         try {
           const res = await api.get('/customer/addresses');
-          const list = res.data?.data;
+          const list = res.data?.data as Array<{
+            address_line?: string;
+            city?: string;
+            state?: string;
+            pincode?: string;
+            latitude?: number;
+            longitude?: number;
+            is_default?: boolean;
+          }>;
           if (!cancelled && Array.isArray(list) && list.length > 0) {
-            const defaultAddr = list.find((a: any) => a.is_default) || list[0];
+            const defaultAddr = list.find((a) => a.is_default) || list[0];
             if (defaultAddr && !useLocationStore.getState().coords) {
-              const full = `${defaultAddr.address_line}, ${defaultAddr.city}, ${defaultAddr.state} - ${defaultAddr.pincode}`;
+              const full = `${defaultAddr.address_line || ''}, ${defaultAddr.city || ''}, ${defaultAddr.state || ''} - ${defaultAddr.pincode || ''}`;
               useLocationStore.getState().setDetectedAddress({
                 displayName: full,
-                shortName: `${defaultAddr.address_line?.split(',')[0] || defaultAddr.city}, ${defaultAddr.city}`,
-                city: defaultAddr.city,
-                state: defaultAddr.state,
-                pincode: defaultAddr.pincode,
+                shortName: `${defaultAddr.address_line?.split(',')[0] || defaultAddr.city || ''}, ${defaultAddr.city || ''}`,
+                city: defaultAddr.city || '',
+                state: defaultAddr.state || '',
+                pincode: defaultAddr.pincode || '',
                 latitude: defaultAddr.latitude || 21.0833,
                 longitude: defaultAddr.longitude || 79.9833,
               });
@@ -265,7 +292,7 @@ export default function CustomerHome() {
       <SeoMetadata
         title="Tastifyy | Discover Restaurants & Order Food in Sakoli"
         description={DEFAULT_DESCRIPTION}
-        canonicalPath="/"
+        canonicalPath="/customer/home"
       />
       <Header showSearch={false} />
 
@@ -532,6 +559,8 @@ export default function CustomerHome() {
                   distance={restaurant.distance_km ? `${restaurant.distance_km < 10 ? restaurant.distance_km.toFixed(1) : Math.round(restaurant.distance_km)} km` : undefined}
                   isOpen={restaurant.is_open}
                   reviewsCount={restaurant.reviews_count ? String(restaurant.reviews_count) : undefined}
+                  isFavorite={favoriteIds.includes(restaurant.id)}
+                  onToggleFavorite={() => handleToggleFavorite(restaurant.id)}
                   menuItems={restaurant.menu_items}
                 />
               ))}
@@ -571,6 +600,8 @@ export default function CustomerHome() {
                     distance={restaurant.distance_km ? `${restaurant.distance_km < 10 ? restaurant.distance_km.toFixed(1) : Math.round(restaurant.distance_km)} km` : undefined}
                     isOpen={restaurant.is_open}
                     reviewsCount={restaurant.reviews_count ? String(restaurant.reviews_count) : undefined}
+                    isFavorite={favoriteIds.includes(restaurant.id)}
+                    onToggleFavorite={() => handleToggleFavorite(restaurant.id)}
                     menuItems={restaurant.menu_items}
                   />
                 </div>

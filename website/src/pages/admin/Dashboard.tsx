@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { ImageUploadButton } from '../../components/ui/ImageUploadButton';
 import CompanyAttribution from '../../components/ui/CompanyAttribution';
+import { popup, toast } from '../../store/popupStore';
 
 type Tab = 'overview' | 'restaurants' | 'orders' | 'delivery' | 'users' | 'payouts' | 'support' | 'audit' | 'config' | 'profile';
 
@@ -208,12 +209,23 @@ function RestaurantsTab() {
     // eslint-disable-next-line
   }, [statusFilter]);
 
-  const handleAction = async (id: string, action: 'approve' | 'reject' | 'suspend') => {
-    if (window.confirm(`Are you sure you want to ${action} this restaurant?`)) {
-      const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
-      await api.patch(`/admin/restaurants/${id}/${action}`, payload);
-      fetchRestaurants();
-    }
+  const handleAction = (id: string, action: 'approve' | 'reject' | 'suspend') => {
+    popup.confirm({
+      title: `${action.charAt(0).toUpperCase() + action.slice(1)} Restaurant?`,
+      message: `Are you sure you want to ${action} this restaurant?`,
+      confirmText: action.charAt(0).toUpperCase() + action.slice(1),
+      destructive: action !== 'approve',
+      onConfirm: async () => {
+        try {
+          const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
+          await api.patch(`/admin/restaurants/${id}/${action}`, payload);
+          toast.success(`Restaurant ${action}ed`);
+          fetchRestaurants();
+        } catch (err: any) {
+          popup.error('Action Failed', err?.response?.data?.error?.message || `Failed to ${action} restaurant`);
+        }
+      },
+    });
   };
 
   return (
@@ -323,12 +335,23 @@ function DeliveryTab() {
     // eslint-disable-next-line
   }, [statusFilter]);
 
-  const handleAction = async (id: string, action: 'approve' | 'reject') => {
-    if (window.confirm(`Are you sure you want to ${action} this partner?`)) {
-      const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
-      await api.patch(`/admin/delivery-partners/${id}/${action}`, payload);
-      fetchPartners();
-    }
+  const handleAction = (id: string, action: 'approve' | 'reject') => {
+    popup.confirm({
+      title: `${action === 'approve' ? 'Approve' : 'Reject'} Delivery Partner?`,
+      message: `Are you sure you want to ${action} this partner?`,
+      confirmText: action === 'approve' ? 'Approve' : 'Reject',
+      destructive: action !== 'approve',
+      onConfirm: async () => {
+        try {
+          const payload = action === 'reject' ? { reason: 'Admin rejected' } : {};
+          await api.patch(`/admin/delivery-partners/${id}/${action}`, payload);
+          toast.success(`Partner ${action}ed`);
+          fetchPartners();
+        } catch (err: any) {
+          popup.error('Action Failed', err?.response?.data?.error?.message || `Failed to ${action} partner`);
+        }
+      },
+    });
   };
 
   return (
@@ -423,11 +446,23 @@ function UsersTab() {
     // eslint-disable-next-line
   }, [search]);
 
-  const handleBlock = async (id: string, currentlyBlocked: boolean) => {
-    if (window.confirm(`Are you sure you want to ${currentlyBlocked ? 'unblock' : 'block'} this user?`)) {
-      await api.patch(`/admin/users/${id}/block`, { block: !currentlyBlocked });
-      fetchUsers();
-    }
+  const handleBlock = (id: string, currentlyBlocked: boolean) => {
+    const actionLabel = currentlyBlocked ? 'unblock' : 'block';
+    popup.confirm({
+      title: `${currentlyBlocked ? 'Unblock' : 'Block'} User?`,
+      message: `Are you sure you want to ${actionLabel} this user?`,
+      confirmText: currentlyBlocked ? 'Unblock' : 'Block',
+      destructive: !currentlyBlocked,
+      onConfirm: async () => {
+        try {
+          await api.patch(`/admin/users/${id}/block`, { block: !currentlyBlocked });
+          toast.success(`User ${actionLabel}ed`);
+          fetchUsers();
+        } catch (err: any) {
+          popup.error('Action Failed', err?.response?.data?.error?.message || `Failed to ${actionLabel} user`);
+        }
+      },
+    });
   };
 
   return (
@@ -511,6 +546,11 @@ function UsersTab() {
 function SupportTab() {
   const [tickets, setTickets] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [resolvingTicket, setResolvingTicket] = useState<{ id: string; order_id?: string | null; category?: string } | null>(null);
+  const [resolutionNotes, setResolutionNotes] = useState('');
+  const [issueRefund, setIssueRefund] = useState(false);
+  const [resolveError, setResolveError] = useState('');
+  const [resolving, setResolving] = useState(false);
 
   const fetchTickets = () => {
     api.get(`/admin/support?status=${statusFilter === 'all' ? '' : statusFilter}`).then((res) => setTickets(res.data.data));
@@ -521,20 +561,32 @@ function SupportTab() {
     // eslint-disable-next-line
   }, [statusFilter]);
 
-  const handleResolve = async (id: string, orderId: string) => {
-    const notes = window.prompt("Enter resolution notes:");
-    if (notes === null) return;
-    
-    let issue_refund = false;
-    if (orderId) {
-      issue_refund = window.confirm("Do you want to issue a refund for this order?");
-    }
+  const openResolveModal = (ticket: any) => {
+    setResolvingTicket({ id: ticket.id, order_id: ticket.order_id, category: ticket.category });
+    setResolutionNotes('');
+    setIssueRefund(false);
+    setResolveError('');
+  };
 
+  const handleResolveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolvingTicket) return;
+    setResolveError('');
+    setResolving(true);
     try {
-      await api.patch(`/admin/support/${id}/resolve`, { resolution_notes: notes, issue_refund });
+      await api.patch(`/admin/support/${resolvingTicket.id}/resolve`, {
+        resolution_notes: resolutionNotes.trim() || 'Resolved by admin',
+        issue_refund: resolvingTicket.order_id ? issueRefund : false,
+      });
+      toast.success('Support ticket resolved');
+      setResolvingTicket(null);
       fetchTickets();
-    } catch (err) {
-      alert("Failed to resolve ticket");
+    } catch (err: any) {
+      const msg = err?.response?.data?.error?.message || 'Failed to resolve ticket';
+      setResolveError(msg);
+      popup.error('Resolution Failed', msg);
+    } finally {
+      setResolving(false);
     }
   };
 
@@ -598,7 +650,7 @@ function SupportTab() {
                   <td className="px-6 py-4 text-right">
                     {t.status === 'open' ? (
                       <button
-                        onClick={() => handleResolve(t.id, t.order_id)}
+                        onClick={() => openResolveModal(t)}
                         className="bg-brand-primary text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-brand-secondary shadow-sm shadow-brand-primary/20"
                       >
                         Resolve Ticket
@@ -619,6 +671,58 @@ function SupportTab() {
           </table>
         </div>
       </div>
+
+      {resolvingTicket && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <form onSubmit={handleResolveSubmit} className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl space-y-4">
+            <h3 className="text-xl font-black text-gray-900">Resolve Support Ticket</h3>
+            {resolveError && (
+              <div className="p-3 bg-red-50 border border-red-100 text-red-600 rounded-xl text-sm font-bold">
+                {resolveError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-gray-600 uppercase tracking-wider mb-1.5">Resolution Notes</label>
+              <textarea
+                required
+                rows={4}
+                value={resolutionNotes}
+                onChange={(e) => setResolutionNotes(e.target.value)}
+                placeholder="Describe actions taken or refund details..."
+                className="w-full border border-gray-200 rounded-xl p-3 bg-gray-50 font-medium text-sm focus:ring-2 focus:ring-brand-primary outline-none resize-none"
+              />
+            </div>
+            {resolvingTicket.order_id && (
+              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-orange-50/70 border border-orange-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={issueRefund}
+                  onChange={(e) => setIssueRefund(e.target.checked)}
+                  className="w-4 h-4 text-brand-primary rounded border-gray-300"
+                />
+                <span className="text-sm font-bold text-gray-800">Cancel &amp; issue refund for linked order</span>
+              </label>
+            )}
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setResolvingTicket(null)}
+                disabled={resolving}
+                className="flex-1 py-2.5 rounded-xl bg-gray-100 text-gray-700 font-bold hover:bg-gray-200 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={resolving}
+                className="flex-1 py-2.5 rounded-xl bg-brand-primary text-white font-bold hover:bg-brand-secondary disabled:opacity-50"
+              >
+                {resolving ? 'Resolving...' : 'Confirm Resolve'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -854,19 +958,27 @@ function ProfileTab() {
     }
   };
 
-  const handlePhotoDelete = async () => {
-    if (!window.confirm('Are you sure you want to delete your profile photo?')) return;
-    setError(null);
-    setUploadingPhoto(true);
-    try {
-      await api.delete('/admin/profile/photo');
-      setProfile(prev => ({ ...prev, profile_photo_url: null }));
-      setSuccess('Photo removed successfully');
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Failed to remove photo');
-    } finally {
-      setUploadingPhoto(false);
-    }
+  const handlePhotoDelete = () => {
+    popup.confirm({
+      title: 'Delete Profile Photo?',
+      message: 'Are you sure you want to delete your profile photo?',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        setError(null);
+        setUploadingPhoto(true);
+        try {
+          await api.delete('/admin/profile/photo');
+          setProfile(prev => ({ ...prev, profile_photo_url: null }));
+          setSuccess('Photo removed successfully');
+          toast.success('Photo removed successfully');
+        } catch (err: any) {
+          setError(err.response?.data?.error?.message || 'Failed to remove photo');
+        } finally {
+          setUploadingPhoto(false);
+        }
+      },
+    });
   };
 
   if (loading) {
@@ -1263,35 +1375,47 @@ function PayoutsTab() {
     // eslint-disable-next-line
   }, [statusFilter]);
 
-  const handlePay = async (assignmentId: string) => {
-    if (!window.confirm('Are you sure you want to trigger payout for this assignment?')) return;
-    setProcessingId(assignmentId);
-    try {
-      await api.post('/payments/payout', { assignment_id: assignmentId });
-      alert('Payout triggered successfully');
-      fetchPayouts();
-    } catch (err: any) {
-      const msg = err.response?.data?.error?.message || err.response?.data?.error || 'Failed to trigger payout';
-      alert(msg);
-      fetchPayouts(); // refresh state in case of duplicate click
-    } finally {
-      setProcessingId(null);
-    }
+  const handlePay = (assignmentId: string) => {
+    popup.confirm({
+      title: 'Trigger Partner Payout?',
+      message: 'Are you sure you want to trigger payout for this assignment?',
+      confirmText: 'Trigger Payout',
+      onConfirm: async () => {
+        setProcessingId(assignmentId);
+        try {
+          await api.post('/payments/payout', { assignment_id: assignmentId });
+          toast.success('Payout triggered successfully');
+          fetchPayouts();
+        } catch (err: any) {
+          const msg = err.response?.data?.error?.message || err.response?.data?.error || 'Failed to trigger payout';
+          popup.error('Payout Failed', msg);
+          fetchPayouts(); // refresh state in case of duplicate click
+        } finally {
+          setProcessingId(null);
+        }
+      },
+    });
   };
 
-  const handleRetryRefund = async (orderId: string) => {
-    if (!window.confirm('Re-queue Razorpay refund for this order?')) return;
-    setRetryingRefundId(orderId);
-    try {
-      await api.post(`/admin/refunds/${orderId}/retry`);
-      alert('Refund retry queued successfully');
-      fetchPayouts();
-    } catch (err: any) {
-      const msg = err.response?.data?.error?.message || err.response?.data?.error || 'Failed to retry refund';
-      alert(msg);
-    } finally {
-      setRetryingRefundId(null);
-    }
+  const handleRetryRefund = (orderId: string) => {
+    popup.confirm({
+      title: 'Retry Razorpay Refund?',
+      message: 'Re-queue Razorpay refund for this order?',
+      confirmText: 'Queue Refund',
+      onConfirm: async () => {
+        setRetryingRefundId(orderId);
+        try {
+          await api.post(`/admin/refunds/${orderId}/retry`);
+          toast.success('Refund retry queued successfully');
+          fetchPayouts();
+        } catch (err: any) {
+          const msg = err.response?.data?.error?.message || err.response?.data?.error || 'Failed to retry refund';
+          popup.error('Refund Retry Failed', msg);
+        } finally {
+          setRetryingRefundId(null);
+        }
+      },
+    });
   };
 
   return (

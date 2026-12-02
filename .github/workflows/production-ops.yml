@@ -1,0 +1,98 @@
+name: Production Security, Container & Smoke Checks
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: Target API base URL (without trailing /api)
+        required: true
+        type: string
+        default: https://tastifyyps.onrender.com
+      web_base_url:
+        description: Target Website base URL
+        required: true
+        type: string
+        default: https://tastifyy.in
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-ops-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-audit:
+    name: Production Dependency Audit (High/Critical)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Audit backend production dependencies
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Audit website production dependencies
+        working-directory: website
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Audit mobile production dependencies
+        working-directory: tastifyyApp
+        run: npm audit --omit=dev --audit-level=high
+
+  docker-production-check:
+    name: Backend Docker Production Image Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production Dockerfile image
+        run: |
+          docker build -f backend/Dockerfile -t tastifyy-backend:prod-check backend
+          docker run --rm --entrypoint node tastifyy-backend:prod-check -e "
+            const fs = require('fs');
+            fs.accessSync('/app/dist/index.js');
+            fs.accessSync('/app/prisma/schema.prisma');
+            console.log('Production container verified successfully');
+          "
+
+  live-smoke-probe:
+    name: Live Endpoint Smoke Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe live backend and website endpoints
+        env:
+          API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://tastifyyps.onrender.com' }}
+          WEB_BASE_URL: ${{ github.event.inputs.web_base_url || 'https://tastifyy.in' }}
+        run: |
+          check_url() {
+            local name="$1"
+            local url="$2"
+            local status
+            status=$(curl -sS -o /dev/null -w "%{http_code}" --retry 2 --retry-delay 5 --max-time 30 "$url" || echo "000")
+            echo "| $name | \`$url\` | $status |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$status" != "200" ]; then
+              echo "::warning::$name returned HTTP $status ($url)"
+            fi
+          }
+
+          {
+            echo "### Production Smoke Probe"
+            echo "| Check | URL | HTTP Status |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          check_url "API Root" "${API_BASE_URL}/"
+          check_url "API Health" "${API_BASE_URL}/health"
+          check_url "Public Restaurants" "${API_BASE_URL}/api/restaurants"
+          check_url "Sitemap XML" "${API_BASE_URL}/api/seo/sitemap.xml"
+          check_url "Website Home" "${WEB_BASE_URL}/"

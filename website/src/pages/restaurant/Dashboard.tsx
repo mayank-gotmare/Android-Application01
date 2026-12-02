@@ -1,38 +1,84 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { isAxiosError } from 'axios';
 import api from '../../api/axios';
 import { Package, Clock, Check, X, ChefHat, TrendingUp, AlertCircle, Calendar } from 'lucide-react';
 import socketService from '../../api/socket';
+import { popup, toast } from '../../store/popupStore';
+
+interface DashboardOrderItem {
+  id: string;
+  quantity: number;
+  name_snapshot: string;
+}
+
+interface DashboardOrder {
+  id: string;
+  status: string;
+  created_at: string;
+  total_amount: number | string;
+  customer?: {
+    name?: string;
+    phone?: string;
+  };
+  order_items?: DashboardOrderItem[];
+}
+
+interface RestaurantAnalytics {
+  completed_orders?: number;
+  today_revenue?: number;
+  total_sales?: number;
+}
+
+interface OrderSocketPayload {
+  orderId?: string;
+  status?: string;
+  created_at?: string;
+  totalAmount?: number | string;
+  customer?: { name?: string; phone?: string };
+  order_items?: DashboardOrderItem[];
+}
+
+const READY_COLUMN_STATUS_LABELS: Record<string, string> = {
+  ready: 'Ready for rider pickup',
+  rider_assigned: 'Rider assigned — on the way to pickup',
+  picked_up: 'Picked up by rider',
+  out_for_delivery: 'Out for delivery',
+};
 
 export default function RestaurantDashboard() {
-  const [orders, setOrders] = useState<any[]>([]);
+  const [orders, setOrders] = useState<DashboardOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [isOpen, setIsOpen] = useState(false);
-  const [analytics, setAnalytics] = useState<any>(null);
+  const [analytics, setAnalytics] = useState<RestaurantAnalytics | null>(null);
 
-  const fetchProfileStatus = async () => {
+  const fetchProfileStatus = useCallback(async () => {
     try {
       const { data } = await api.get('/profile');
       if (data.success && data.data) {
-        setIsOpen(data.data.is_open);
+        setIsOpen(Boolean(data.data.is_open));
         if (data.data.id) {
           socketService.joinRestaurant(data.data.id);
         }
       }
-    } catch (e) {}
-  };
+    } catch {
+      // Ignore profile fetch error on initial mount
+    }
+  }, []);
 
   const toggleAcceptingOrders = async () => {
     const newVal = !isOpen;
     setIsOpen(newVal);
     try {
       await api.patch('/profile/accepting-orders', { is_open: newVal });
+      toast.success(newVal ? 'Store is now open for orders' : 'Store marked as closed');
     } catch {
       setIsOpen(!newVal);
+      toast.error('Failed to update store availability');
     }
   };
 
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async () => {
     try {
       const { data } = await api.get('/orders/restaurant/active');
       if (data.success) {
@@ -40,14 +86,17 @@ export default function RestaurantDashboard() {
       } else {
         setError('Failed to fetch orders');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Something went wrong');
+    } catch (err: unknown) {
+      const message = isAxiosError<{ error?: { message?: string } }>(err)
+        ? err.response?.data?.error?.message
+        : undefined;
+      setError(message || 'Something went wrong');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const fetchAnalytics = async () => {
+  const fetchAnalytics = useCallback(async () => {
     try {
       const { data } = await api.get('/analytics/restaurant');
       if (data.success) {
@@ -56,67 +105,122 @@ export default function RestaurantDashboard() {
     } catch (err) {
       console.error('Failed to fetch analytics', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchOrders();
-    fetchProfileStatus();
-    fetchAnalytics();
+    let cancelled = false;
+    const initTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        void fetchOrders();
+        void fetchProfileStatus();
+        void fetchAnalytics();
+      }
+    }, 0);
 
-    // WebSocket room is now joined inside fetchProfileStatus
-
-    socketService.setReconnectCallback(fetchOrders);
+    socketService.setReconnectCallback(() => {
+      void fetchOrders();
+    });
 
     const socket = socketService.getSocket();
-    if (socket) {
-      const handleNewOrder = (payload: any) => {
-        setOrders(prev => {
-          if (prev.find(o => o.id === payload.orderId)) return prev;
-          const newOrder = {
-            id: payload.orderId,
-            status: payload.status,
-            created_at: payload.created_at,
-            total_amount: payload.totalAmount,
-            customer: payload.customer,
-            order_items: payload.order_items,
-          };
-          return [...prev, newOrder];
-        });
-      };
-
-      socket.on('order:created', handleNewOrder);
+    if (!socket) {
       return () => {
-        socket.off('order:created', handleNewOrder);
-        socketService.setReconnectCallback(null as any);
+        cancelled = true;
+        window.clearTimeout(initTimer);
+        socketService.setReconnectCallback(null);
       };
     }
-  }, []);
+
+    const handleNewOrder = (payload: OrderSocketPayload) => {
+      if (!payload?.orderId) return;
+      setOrders((prev) => {
+        if (prev.find((o) => o.id === payload.orderId)) return prev;
+        const newOrder: DashboardOrder = {
+          id: payload.orderId!,
+          status: payload.status || 'pending',
+          created_at: payload.created_at || new Date().toISOString(),
+          total_amount: payload.totalAmount ?? 0,
+          customer: payload.customer,
+          order_items: payload.order_items,
+        };
+        return [...prev, newOrder];
+      });
+      toast.brand('New incoming order received!');
+    };
+
+    const handleOrderLifecycle = (payload: OrderSocketPayload) => {
+      if (!payload?.orderId || !payload?.status) return;
+      const nextStatus = payload.status;
+      if (['delivered', 'cancelled', 'rejected'].includes(nextStatus)) {
+        setOrders((prev) => prev.filter((o) => o.id !== payload.orderId));
+        void fetchAnalytics();
+        return;
+      }
+
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === payload.orderId);
+        if (!exists) {
+          void fetchOrders();
+          return prev;
+        }
+        return prev.map((o) => (o.id === payload.orderId ? { ...o, status: nextStatus } : o));
+      });
+    };
+
+    const lifecycleEvents = [
+      'order:restaurant_confirmed',
+      'order:preparing',
+      'order:ready',
+      'order:rider_assigned',
+      'order:picked_up',
+      'order:out_for_delivery',
+      'order:delivered',
+      'order:cancelled',
+      'order:rejected',
+    ];
+
+    socket.on('order:created', handleNewOrder);
+    lifecycleEvents.forEach((event) => socket.on(event, handleOrderLifecycle));
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      socket.off('order:created', handleNewOrder);
+      lifecycleEvents.forEach((event) => socket.off(event, handleOrderLifecycle));
+      socketService.setReconnectCallback(null);
+    };
+  }, [fetchOrders, fetchProfileStatus, fetchAnalytics]);
 
   const updateOrderStatus = async (orderId: string, status: string) => {
     try {
       const { data } = await api.put(`/orders/${orderId}/status`, { status });
       if (data.success) {
-        const terminalStatuses = ['delivered', 'cancelled'];
+        const terminalStatuses = ['delivered', 'cancelled', 'rejected'];
         if (terminalStatuses.includes(status)) {
-          setOrders(prev => prev.filter(o => o.id !== orderId));
+          setOrders((prev) => prev.filter((o) => o.id !== orderId));
         } else {
-          setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status } : o));
+          setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
         }
+        toast.success(`Order updated to ${status.replace(/_/g, ' ')}`);
       }
-    } catch (err) {
-      alert('Failed to update order status');
+    } catch (err: unknown) {
+      const message = isAxiosError<{ error?: { message?: string } }>(err)
+        ? err.response?.data?.error?.message
+        : undefined;
+      popup.error('Order Update Failed', message || 'Failed to update order status');
     }
   };
 
   // Group orders for Kanban board
-  const newOrders = useMemo(() => orders.filter(o => o.status === 'pending' || o.status === 'restaurant_confirmed'), [orders]);
-  const preparingOrders = useMemo(() => orders.filter(o => o.status === 'preparing'), [orders]);
-  const readyOrders = useMemo(() => orders.filter(o => ['ready', 'rider_assigned', 'picked_up', 'out_for_delivery'].includes(o.status)), [orders]);
+  const newOrders = useMemo(() => orders.filter((o) => o.status === 'pending' || o.status === 'restaurant_confirmed'), [orders]);
+  const preparingOrders = useMemo(() => orders.filter((o) => o.status === 'preparing'), [orders]);
+  const readyOrders = useMemo(
+    () => orders.filter((o) => ['ready', 'rider_assigned', 'picked_up', 'out_for_delivery'].includes(o.status)),
+    [orders]
+  );
 
-  // Stat calculation
   const totalActive = orders.length;
 
-  const renderOrderCard = (order: any, actionButton: React.ReactNode) => (
+  const renderOrderCard = (order: DashboardOrder, actionButton: React.ReactNode) => (
     <div key={order.id} className="bg-white rounded-xl p-4 shadow-sm border border-gray-200 flex flex-col mb-3 hover:shadow-md transition-shadow">
       <div className="flex justify-between items-start mb-3">
         <div>
@@ -134,7 +238,7 @@ export default function RestaurantDashboard() {
       <div className="flex-1 mb-4">
         <div className="font-bold text-gray-900 mb-2 truncate">{order.customer?.name}</div>
         <div className="bg-gray-50 rounded-xl p-3 text-sm space-y-2 border border-gray-100">
-          {order.order_items?.map((item: any) => (
+          {order.order_items?.map((item) => (
             <div key={item.id} className="flex justify-between font-medium text-gray-700">
               <span className="truncate pr-2"><span className="font-bold text-gray-900">{item.quantity}x</span> {item.name_snapshot}</span>
             </div>
@@ -204,7 +308,7 @@ export default function RestaurantDashboard() {
                 <TrendingUp className="w-6 h-6" />
               </div>
               <div>
-                <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Today's Sales</p>
+                <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Today&apos;s Sales</p>
                 <p className="text-2xl font-black text-gray-900 leading-none">₹{analytics?.today_revenue || 0}</p>
               </div>
             </div>
@@ -228,7 +332,7 @@ export default function RestaurantDashboard() {
           </div>
         ) : error ? (
           <div className="bg-red-50 border border-red-200 text-red-700 px-6 py-4 rounded-xl font-medium flex items-center shadow-sm">
-            <AlertCircle className="w-6 h-6 mr-3" /> {typeof error === 'object' ? (error as any).message || JSON.stringify(error) : String(error)}
+            <AlertCircle className="w-6 h-6 mr-3" /> {error}
           </div>
         ) : (
           <div className="flex-1 flex gap-6 overflow-x-auto pb-4 scrollbar-hide snap-x">
@@ -326,7 +430,7 @@ export default function RestaurantDashboard() {
                 ) : (
                   readyOrders.map(order => renderOrderCard(order, 
                     <div className="w-full rounded-xl border border-green-200 bg-green-50 px-3 py-2.5 text-center text-sm font-bold text-green-700">
-                      Ready for rider pickup
+                      {READY_COLUMN_STATUS_LABELS[order.status] || 'Ready for rider pickup'}
                     </div>
                   ))
                 )}

@@ -34,6 +34,7 @@ const Cuisines = lazy(() => import('./pages/customer/Cuisines'));
 const Offers = lazy(() => import('./pages/customer/Offers'));
 const Search = lazy(() => import('./pages/customer/Search'));
 const Checkout = lazy(() => import('./pages/customer/Checkout'));
+const Favorites = lazy(() => import('./pages/customer/Favorites'));
 const Orders = lazy(() => import('./pages/customer/Orders'));
 const OrderDetails = lazy(() => import('./pages/customer/OrderDetails'));
 const CustomerProfile = lazy(() => import('./pages/customer/Profile'));
@@ -109,6 +110,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['customer']}>
             <CustomerProfile />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/customer/favorites"
+        element={
+          <ProtectedRoute allowedRoles={['customer']}>
+            <Favorites />
           </ProtectedRoute>
         }
       />

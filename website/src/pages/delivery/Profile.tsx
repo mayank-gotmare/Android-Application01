@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import api from '../../api/axios';
 import { User, Phone, Mail, Truck, Save, Loader2, AlertCircle, Hash, Building2 } from 'lucide-react';
 import { ImageUploadButton } from '../../components/ui/ImageUploadButton';
+import { popup, toast } from '../../store/popupStore';
 
 export default function DeliveryProfile() {
   const [loading, setLoading] = useState(true);
@@ -90,19 +91,27 @@ export default function DeliveryProfile() {
     }
   };
 
-  const handlePhotoDelete = async () => {
-    if (!window.confirm('Are you sure you want to delete your profile photo?')) return;
-    setError(null);
-    setUploadingPhoto(true);
-    try {
-      await api.delete('/delivery/profile/photo');
-      setProfile(prev => ({ ...prev, profile_photo_url: null }));
-      setSuccess('Photo removed successfully');
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Failed to remove photo');
-    } finally {
-      setUploadingPhoto(false);
-    }
+  const handlePhotoDelete = () => {
+    popup.confirm({
+      title: 'Delete Profile Photo?',
+      message: 'Are you sure you want to delete your profile photo?',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        setError(null);
+        setUploadingPhoto(true);
+        try {
+          await api.delete('/delivery/profile/photo');
+          setProfile(prev => ({ ...prev, profile_photo_url: null }));
+          setSuccess('Photo removed successfully');
+          toast.success('Photo removed successfully');
+        } catch (err: any) {
+          setError(err.response?.data?.error?.message || 'Failed to remove photo');
+        } finally {
+          setUploadingPhoto(false);
+        }
+      },
+    });
   };
 
   if (loading) {

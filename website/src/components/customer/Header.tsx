@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { useCartStore } from '../../store/cartStore';
 import { useLocationStore } from '../../store/locationStore';
-import { Search, User, ChevronDown, Receipt, Menu, ShoppingCart, Phone, MapPin } from 'lucide-react';
+import { Search, User, ChevronDown, Receipt, Menu, ShoppingCart, Phone, MapPin, Heart } from 'lucide-react';
 import { Logo } from '../ui/Logo';
 import MobileNav from './MobileNav';
 import LocationModal from './LocationModal';
@@ -179,6 +179,12 @@ export default function Header({ showSearch = true, searchQuery = '', onSearchCh
                       </div>
                       <span className="text-xs sm:text-sm font-bold text-gray-700">Orders</span>
                     </Link>
+                    <Link to="/customer/favorites" className="flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-gray-50 transition-colors group/item">
+                      <div className="w-7 h-7 rounded-lg bg-gray-50 flex items-center justify-center group-hover/item:bg-white group-hover/item:shadow-sm border border-transparent group-hover/item:border-gray-100 transition-all">
+                        <Heart className="w-3.5 h-3.5 text-gray-600" />
+                      </div>
+                      <span className="text-xs sm:text-sm font-bold text-gray-700">Favorites</span>
+                    </Link>
                     <button onClick={handleLogout} className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-red-50 transition-colors group/item text-left mt-1">
                       <div className="w-7 h-7 rounded-lg bg-red-50 flex items-center justify-center group-hover/item:bg-white group-hover/item:shadow-sm border border-transparent group-hover/item:border-red-100 transition-all">
                         <User className="w-3.5 h-3.5 text-red-600" />
@@ -246,6 +252,7 @@ export default function Header({ showSearch = true, searchQuery = '', onSearchCh
             <Link to="/customer/restaurants" onClick={() => setIsMobileMenuOpen(false)} className="px-3.5 py-2.5 rounded-xl font-semibold text-gray-600 hover:bg-gray-50 hover:text-gray-900 text-sm">Restaurants</Link>
             <Link to="/customer/offers" onClick={() => setIsMobileMenuOpen(false)} className="px-3.5 py-2.5 rounded-xl font-semibold text-gray-600 hover:bg-gray-50 hover:text-gray-900 text-sm">Offers & Deals</Link>
             <Link to="/customer/orders" onClick={() => setIsMobileMenuOpen(false)} className="px-3.5 py-2.5 rounded-xl font-semibold text-gray-600 hover:bg-gray-50 hover:text-gray-900 text-sm">My Orders</Link>
+            <Link to="/customer/favorites" onClick={() => setIsMobileMenuOpen(false)} className="px-3.5 py-2.5 rounded-xl font-semibold text-gray-600 hover:bg-gray-50 hover:text-gray-900 text-sm">Saved Favorites</Link>
             <Link to="/customer/profile" onClick={() => setIsMobileMenuOpen(false)} className="px-3.5 py-2.5 rounded-xl font-semibold text-gray-600 hover:bg-gray-50 hover:text-gray-900 text-sm">Profile & Settings</Link>
             {!user && (
               <Link to="/customer/login" onClick={() => setIsMobileMenuOpen(false)} className="mt-2 w-full text-center py-2.5 bg-brand-primary text-white rounded-xl font-bold text-sm shadow-md">

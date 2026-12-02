@@ -10,12 +10,12 @@ export default function CustomerBottomCards() {
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const { items, getTotals } = useCartStore();
-  const { 
-    activeOrder, 
-    isOrderDismissed, 
-    setIsOrderDismissed, 
-    fetchActiveOrder, 
-    setupSocketListeners 
+  const {
+    activeOrder,
+    isOrderDismissed,
+    dismissActiveOrderBar,
+    fetchActiveOrder,
+    setupSocketListeners,
   } = useActiveOrderStore();
 
   const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
@@ -29,12 +29,12 @@ export default function CustomerBottomCards() {
 
   // Fetch active orders and bind sockets if customer is logged in
   useEffect(() => {
-    if (user) {
-      fetchActiveOrder();
+    if (user?.id) {
+      void fetchActiveOrder();
       const cleanup = setupSocketListeners();
       return cleanup;
     }
-  }, [user]);
+  }, [user?.id, fetchActiveOrder, setupSocketListeners]);
 
   const showCartCard = totalItems > 0 && !isCheckoutPage;
   const showActiveOrderCard = Boolean(activeOrder && !isOrderDismissed && !isTrackingActiveOrder);
@@ -47,10 +47,18 @@ export default function CustomerBottomCards() {
     const s = status.toLowerCase();
     if (s.includes('delivery') || s.includes('picked')) {
       return {
-        label: 'Out for delivery',
+        label: s.includes('picked') && !s.includes('delivery') ? 'Order picked up' : 'Out for delivery',
         icon: <Bike className="w-4 h-4 text-emerald-600 animate-pulse" />,
         color: 'border-emerald-200 bg-emerald-50/90 text-emerald-900',
         badge: 'bg-emerald-500 text-white',
+      };
+    }
+    if (s === 'rider_assigned') {
+      return {
+        label: 'Rider assigned',
+        icon: <Bike className="w-4 h-4 text-orange-600 animate-pulse" />,
+        color: 'border-orange-200 bg-orange-50/90 text-orange-900',
+        badge: 'bg-brand-primary text-white',
       };
     }
     if (s.includes('ready')) {
@@ -61,7 +69,7 @@ export default function CustomerBottomCards() {
         badge: 'bg-blue-500 text-white',
       };
     }
-    if (s.includes('prep') || s.includes('accepted')) {
+    if (s.includes('prep')) {
       return {
         label: 'Preparing food',
         icon: <ChefHat className="w-4 h-4 text-amber-600 animate-bounce" />,
@@ -69,8 +77,16 @@ export default function CustomerBottomCards() {
         badge: 'bg-amber-500 text-white',
       };
     }
+    if (s.includes('confirmed') || s.includes('accepted')) {
+      return {
+        label: 'Order confirmed',
+        icon: <Clock className="w-4 h-4 text-orange-600 animate-pulse" />,
+        color: 'border-orange-200 bg-orange-50/90 text-orange-900',
+        badge: 'bg-orange-500 text-white',
+      };
+    }
     return {
-      label: 'Order confirmed',
+      label: 'Awaiting restaurant',
       icon: <Clock className="w-4 h-4 text-orange-600 animate-spin" />,
       color: 'border-orange-200 bg-orange-50/90 text-orange-900',
       badge: 'bg-orange-500 text-white',
@@ -114,7 +130,7 @@ export default function CustomerBottomCards() {
             </button>
             <button
               type="button"
-              onClick={() => setIsOrderDismissed(true)}
+              onClick={() => dismissActiveOrderBar(activeOrder.id)}
               className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
               title="Dismiss for now"
             >

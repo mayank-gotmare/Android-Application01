@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Star, ChevronRight } from 'lucide-react';
+import { Star, ChevronRight, Heart } from 'lucide-react';
 import { getStorageUrl } from '../../lib/supabase';
 
 interface RestaurantCardProps {
@@ -137,6 +137,8 @@ export default function RestaurantCard({
   isOpen = true,
   distance,
   reviewsCount,
+  isFavorite = false,
+  onToggleFavorite,
   menuItems,
 }: RestaurantCardProps) {
   const theme = getCuisineTheme(cuisineTags, name);
@@ -227,8 +229,26 @@ export default function RestaurantCard({
           </div>
         </div>
 
-        {/* Right: Open Badge & Chevron */}
-        <div className="shrink-0 flex items-center gap-1">
+        {/* Right: Favorite Toggle, Open Badge & Chevron */}
+        <div className="shrink-0 flex items-center gap-1.5">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onToggleFavorite(e);
+              }}
+              aria-label={isFavorite ? `Remove ${name} from favorites` : `Save ${name} to favorites`}
+              className={`p-1.5 rounded-full border transition-colors ${
+                isFavorite
+                  ? 'bg-red-50 border-red-200 text-red-500'
+                  : 'bg-gray-50 border-gray-200 text-gray-400 hover:text-red-500 hover:border-red-200'
+              }`}
+            >
+              <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} />
+            </button>
+          )}
           <span
             className={`text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-md ${
               isOpen ? 'bg-emerald-500 text-white' : 'bg-gray-400 text-white'

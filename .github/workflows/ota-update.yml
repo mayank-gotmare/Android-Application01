@@ -17,6 +17,13 @@ on:
         type: string
         default: Fast JS/UI update
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-${{ inputs.channel }}
+  cancel-in-progress: false
+
 jobs:
   ota-update:
     name: OTA (${{ inputs.channel }})
@@ -45,14 +52,29 @@ jobs:
 
       - name: Install dependencies
         working-directory: tastifyyApp
-        run: npm ci
+        run: npm ci --prefer-offline
+
+      - name: Preflight TypeScript & runtime version gate
+        working-directory: tastifyyApp
+        env:
+          EXPO_NO_TELEMETRY: "1"
+        run: |
+          npx tsc --noEmit
+          npx expo config --type public | grep -q "86321b7d-d937-4998-af38-cfc9be6d2960"
 
       - name: Publish OTA update to EAS channel
         working-directory: tastifyyApp
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_NO_TELEMETRY: "1"
         run: |
           npx --yes eas-cli update \
             --channel "${{ inputs.channel }}" \
             --message "${{ inputs.message }}" \
             --non-interactive
+          {
+            echo "### Expo OTA Update Published"
+            echo "- Channel: \`${{ inputs.channel }}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Message: ${{ inputs.message }}"
+          } >> "$GITHUB_STEP_SUMMARY"

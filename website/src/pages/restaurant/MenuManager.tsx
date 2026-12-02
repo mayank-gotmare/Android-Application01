@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import api from '../../api/axios';
 import { getStorageUrl } from '../../lib/supabase';
 import { Plus, Trash2, Search, ChevronDown, ChevronUp, MoreVertical, Camera, Loader2, X, AlertCircle, Edit2, Upload, Download, Copy, PlusCircle, Layers, ShoppingBag, Check } from 'lucide-react';
+import { popup, toast } from '../../store/popupStore';
 
 // ─── Image Placeholder ────────────────────────────────────────────────────────
 
@@ -331,17 +332,28 @@ function VariantBuilder({ itemId }: { itemId: string }) {
       setNewGroupName('Size');
       setNewOptions([{ label: '', additional_price: '' }]);
       fetchVariants();
+      toast.success('Variant group added');
     } catch (e: any) {
-      alert(e.response?.data?.error?.message || 'Failed to save variants');
+      popup.error('Save Failed', e.response?.data?.error?.message || 'Failed to save variants');
     } finally { setSaving(false); }
   };
 
-  const handleDeleteGroup = async (groupId: string) => {
-    if (!confirm('Delete this variant group?')) return;
-    try {
-      await api.delete(`/menu/items/${itemId}/variants/${groupId}`);
-      fetchVariants();
-    } catch { alert('Failed to delete'); }
+  const handleDeleteGroup = (groupId: string) => {
+    popup.confirm({
+      title: 'Delete Variant Group?',
+      message: 'Are you sure you want to delete this variant group?',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/menu/items/${itemId}/variants/${groupId}`);
+          toast.success('Variant group deleted');
+          fetchVariants();
+        } catch {
+          popup.error('Delete Failed', 'Failed to delete variant group');
+        }
+      },
+    });
   };
 
   return (
@@ -642,30 +654,50 @@ export default function MenuManager() {
       setEditingCategory(null);
       setShowCatModal(false);
       fetchMenu();
+      toast.success('Category saved');
     } catch (err: any) {
-      alert(err.response?.data?.error?.message || 'Failed to save category');
+      popup.error('Save Failed', err.response?.data?.error?.message || 'Failed to save category');
     }
   };
 
-  const handleDeleteCategory = async (id: string, itemCount: number) => {
-    if (itemCount > 0) { alert('Cannot delete category with items.'); return; }
-    if (!window.confirm('Delete this category?')) return;
-    try {
-      await api.delete(`/menu/categories/${id}`);
-      fetchMenu();
-    } catch {
-      alert('Failed to delete category');
+  const handleDeleteCategory = (id: string, itemCount: number) => {
+    if (itemCount > 0) {
+      popup.error('Cannot Delete Category', 'Remove or move existing menu items before deleting this category.');
+      return;
     }
+    popup.confirm({
+      title: 'Delete Category?',
+      message: 'Are you sure you want to delete this empty category?',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/menu/categories/${id}`);
+          toast.success('Category deleted');
+          fetchMenu();
+        } catch {
+          popup.error('Delete Failed', 'Failed to delete category');
+        }
+      },
+    });
   };
 
-  const handleDeleteItem = async (id: string) => {
-    if (!window.confirm('Delete this menu item?')) return;
-    try {
-      await api.delete(`/menu/items/${id}`);
-      fetchMenu();
-    } catch {
-      alert('Failed to delete item');
-    }
+  const handleDeleteItem = (id: string) => {
+    popup.confirm({
+      title: 'Delete Menu Item?',
+      message: 'Are you sure you want to remove this dish from your menu?',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/menu/items/${id}`);
+          toast.success('Menu item deleted');
+          fetchMenu();
+        } catch {
+          popup.error('Delete Failed', 'Failed to delete item');
+        }
+      },
+    });
   };
 
   const toggleItemAvailability = async (id: string, currentStatus: boolean) => {
@@ -673,7 +705,7 @@ export default function MenuManager() {
       await api.patch(`/menu/items/${id}/status`, { is_available: !currentStatus });
       fetchMenu();
     } catch {
-      alert('Failed to update status');
+      popup.error('Update Failed', 'Failed to update status');
     }
   };
 
@@ -692,8 +724,9 @@ export default function MenuManager() {
   const handleDuplicateItem = async (id: string) => {
     try {
       await api.post(`/menu/items/${id}/duplicate`);
+      toast.success('Menu item duplicated');
       fetchMenu();
-    } catch { alert('Failed to duplicate item'); }
+    } catch { popup.error('Duplicate Failed', 'Failed to duplicate item'); }
   };
 
   const filteredCategories = categories.map(cat => ({
@@ -1058,12 +1091,22 @@ function AddonsManager() {
     } finally { setSaving(false); }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Delete this add-on group?')) return;
-    try {
-      await api.delete(`/menu/addons/${id}`);
-      fetchAddons();
-    } catch { alert('Failed to delete'); }
+  const handleDelete = (id: string) => {
+    popup.confirm({
+      title: 'Delete Add-on Group?',
+      message: 'Are you sure you want to delete this add-on group?',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/menu/addons/${id}`);
+          toast.success('Add-on group deleted');
+          fetchAddons();
+        } catch {
+          popup.error('Delete Failed', 'Failed to delete add-on group');
+        }
+      },
+    });
   };
 
   if (loading) return <div className="flex justify-center py-12"><div className="w-8 h-8 border-4 border-brand-primary border-t-transparent rounded-full animate-spin" /></div>;

@@ -1,6 +1,10 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { isAxiosError } from 'axios';
 import api from '../../api/axios';
+import { useAuthStore } from '../../store/authStore';
+import { useFavoriteStore } from '../../store/favoriteStore';
+import { toast } from '../../store/popupStore';
 import Header from '../../components/customer/Header';
 import RestaurantCard from '../../components/customer/RestaurantCard';
 import LoadingSkeleton from '../../components/ui/LoadingSkeleton';
@@ -22,7 +26,6 @@ interface Restaurant {
   rating?: number;
   reviews_count?: number;
   has_offer?: boolean;
-  active_offer?: any;
 }
 
 type Filter = 'all' | 'for_you' | 'trending' | 'top_rated' | 'fast_delivery' | 'offers' | 'veg';
@@ -49,26 +52,47 @@ export default function Restaurants() {
   const [activeFilter, setActiveFilter] = useState<Filter>((searchParams.get('filter') as Filter) || 'all');
   const [isOpenOnly, setIsOpenOnly] = useState(false);
 
-  const fetchRestaurants = useCallback(async (filter: Filter) => {
-    setLoading(true);
+  const { user } = useAuthStore();
+  const { favoriteIds, fetchFavorites, toggleFavorite } = useFavoriteStore();
+
+  useEffect(() => {
+    if (user?.role === 'customer') {
+      void fetchFavorites();
+    }
+  }, [user?.id, user?.role, fetchFavorites]);
+
+  const fetchRestaurants = useCallback(async (filter: Filter, showLoader = true) => {
+    if (showLoader) setLoading(true);
     setError('');
     try {
       const { data } = await api.get('/customer/restaurants', { params: { filter } });
       setRestaurants(data.data || []);
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Failed to fetch restaurants');
+    } catch (err: unknown) {
+      const message = isAxiosError<{ error?: { message?: string } }>(err)
+        ? err.response?.data?.error?.message
+        : undefined;
+      setError(message || 'Failed to fetch restaurants');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchRestaurants(activeFilter);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void fetchRestaurants(activeFilter);
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [activeFilter, fetchRestaurants]);
 
   // Sync search and filter to URL
   useEffect(() => {
-    const params: any = {};
+    const params: Record<string, string> = {};
     if (searchQuery) params.search = searchQuery;
     if (activeFilter !== 'all') params.filter = activeFilter;
     setSearchParams(params);
@@ -254,6 +278,14 @@ export default function Restaurants() {
                 city={restaurant.city}
                 rating={restaurant.rating}
                 prepTime={restaurant.avg_preparation_time_mins}
+                isFavorite={favoriteIds.includes(restaurant.id)}
+                onToggleFavorite={() => {
+                  if (user?.role !== 'customer') {
+                    toast.info('Please sign in to save favorite restaurants');
+                    return;
+                  }
+                  void toggleFavorite(restaurant.id);
+                }}
               />
             ))}
           </div>

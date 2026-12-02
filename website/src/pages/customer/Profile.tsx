@@ -3,9 +3,10 @@ import { Link } from 'react-router-dom';
 import api from '../../api/axios';
 import { 
   User, Phone, Mail, Calendar, Camera, Loader2, Save, AlertCircle, Trash2,
-  MapPin, Plus, Package, ChevronRight, Check, X
+  MapPin, Plus, Package, ChevronRight, Check, X, Heart
 } from 'lucide-react';
 import Header from '../../components/customer/Header';
+import { popup, toast } from '../../store/popupStore';
 
 async function geocodeAddress(addressLine: string, city: string, state: string, pincode: string) {
   const query = [addressLine, city, state, pincode].filter(Boolean).join(', ');
@@ -140,18 +141,27 @@ export default function CustomerProfile() {
     }
   };
 
-  const handlePhotoDelete = async () => {
-    if (!window.confirm('Are you sure you want to delete your profile photo?')) return;
-    setError(null); setUploadingPhoto(true);
-    try {
-      await api.delete('/customer/profile/photo');
-      setProfile(prev => ({ ...prev, profile_photo_url: null }));
-      setSuccess('Photo removed successfully');
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Failed to remove photo');
-    } finally {
-      setUploadingPhoto(false);
-    }
+  const handlePhotoDelete = () => {
+    popup.confirm({
+      title: 'Delete Profile Photo?',
+      message: 'Are you sure you want to delete your profile photo?',
+      confirmText: 'Delete Photo',
+      destructive: true,
+      onConfirm: async () => {
+        setError(null);
+        setUploadingPhoto(true);
+        try {
+          await api.delete('/customer/profile/photo');
+          setProfile((prev) => ({ ...prev, profile_photo_url: null }));
+          setSuccess('Photo removed successfully');
+          toast.success('Photo removed successfully');
+        } catch (err: any) {
+          setError(err.response?.data?.error?.message || 'Failed to remove photo');
+        } finally {
+          setUploadingPhoto(false);
+        }
+      },
+    });
   };
 
   const handleAddAddress = async (e: React.FormEvent) => {
@@ -173,15 +183,23 @@ export default function CustomerProfile() {
     }
   };
 
-  const handleDeleteAddress = async (id: string) => {
-    if (!window.confirm('Delete this address?')) return;
-    try {
-      await api.delete(`/customer/addresses/${id}`);
-      setAddresses(addresses.filter(a => a.id !== id));
-      setSuccess('Address deleted');
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Failed to delete address');
-    }
+  const handleDeleteAddress = (id: string) => {
+    popup.confirm({
+      title: 'Delete Address?',
+      message: 'Are you sure you want to remove this saved delivery address?',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete(`/customer/addresses/${id}`);
+          setAddresses((prev) => prev.filter((a) => a.id !== id));
+          setSuccess('Address deleted');
+          toast.success('Address deleted');
+        } catch (err: any) {
+          setError(err.response?.data?.error?.message || 'Failed to delete address');
+        }
+      },
+    });
   };
 
   const handleSetDefaultAddress = async (id: string) => {
@@ -255,6 +273,11 @@ export default function CustomerProfile() {
               <Link to="/customer/orders" className="flex items-center gap-3 w-full p-4 rounded-2xl font-bold transition-all text-left text-gray-600 hover:bg-orange-50 hover:text-brand-primary">
                 <Package className="w-5 h-5" />
                 My Orders
+                <ChevronRight className="w-5 h-5 ml-auto opacity-50" />
+              </Link>
+              <Link to="/customer/favorites" className="flex items-center gap-3 w-full p-4 rounded-2xl font-bold transition-all text-left text-gray-600 hover:bg-orange-50 hover:text-brand-primary">
+                <Heart className="w-5 h-5" />
+                Saved Favorites
                 <ChevronRight className="w-5 h-5 ml-auto opacity-50" />
               </Link>
             </div>

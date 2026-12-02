@@ -1,26 +1,42 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { isAxiosError } from 'axios';
 import api from '../../api/axios';
 import { Clock, ChevronRight, ArrowLeft, ReceiptText, Star, RotateCcw } from 'lucide-react';
 import { useCartStore } from '../../store/cartStore';
+import { ACTIVE_STATUSES, useActiveOrderStore } from '../../store/activeOrderStore';
 import socketService from '../../api/socket';
 import ImageWithFallback from '../../components/ui/ImageWithFallback';
 import MobileNav from '../../components/customer/MobileNav';
 import CustomerBottomCards from '../../components/customer/CustomerBottomCards';
 import FoodieBot from '../../components/customer/FoodieBot';
 
+interface OrderSummary {
+  id: string;
+  status: string;
+  created_at: string;
+  total_amount: number;
+  restaurant_id: string;
+  cancellation_reason?: string;
+  rating?: { food_rating?: number } | null;
+  ratings?: { food_rating?: number } | null;
+  restaurant?: { name: string; logo_url?: string };
+  order_items?: Array<{ menu_item_id: string; name_snapshot: string; price_snapshot: number | string; quantity: number }>;
+}
+
 export default function Orders() {
-  const [orders, setOrders] = useState<any[]>([]);
+  const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<'all' | 'active' | 'past'>('all');
   const navigate = useNavigate();
   const cart = useCartStore();
+  const restoreActiveOrderBar = useActiveOrderStore((s) => s.restoreActiveOrderBar);
 
-  const handleReorder = (e: React.MouseEvent, order: any) => {
+  const handleReorder = (e: React.MouseEvent, order: OrderSummary) => {
     e.preventDefault();
     cart.clearCart();
-    order.order_items.forEach((item: any) => {
+    order.order_items?.forEach((item) => {
       cart.addItem({
         menu_item_id: item.menu_item_id,
         name: item.name_snapshot,
@@ -40,8 +56,11 @@ export default function Orders() {
         } else {
           setError('Failed to fetch orders');
         }
-      } catch (err: any) {
-        setError(err.response?.data?.error?.message || 'Something went wrong');
+      } catch (err: unknown) {
+        const message = isAxiosError<{ error?: { message?: string } }>(err)
+          ? err.response?.data?.error?.message
+          : undefined;
+        setError(message || 'Something went wrong');
       } finally {
         setLoading(false);
       }
@@ -54,20 +73,21 @@ export default function Orders() {
     // Real-time Socket Event Listeners
     const socket = socketService.getSocket();
     if (socket) {
-      const handleStatusUpdate = (payload: any) => {
-        setOrders(prev => prev.map(o => o.id === payload.orderId ? { ...o, status: payload.status, cancellation_reason: payload.cancellation_reason || o.cancellation_reason } : o));
+      const handleStatusUpdate = (payload: { orderId?: string; status?: string; cancellation_reason?: string }) => {
+        if (!payload?.orderId || !payload?.status) return;
+        setOrders(prev => prev.map(o => o.id === payload.orderId ? { ...o, status: payload.status!, cancellation_reason: payload.cancellation_reason || o.cancellation_reason } : o));
       };
 
       const events = [
-        'order:restaurant_confirmed', 'order:preparing', 'order:ready',
+        'order:restaurant_confirmed', 'order:accepted', 'order:preparing', 'order:ready',
         'order:rider_assigned', 'order:picked_up', 'order:out_for_delivery',
-        'order:delivered', 'order:rejected', 'order:cancelled'
+        'order:delivered', 'order:rejected', 'order:cancelled', 'order_status_update'
       ];
       events.forEach(event => socket.on(event, handleStatusUpdate));
 
       return () => {
         events.forEach(event => socket.off(event, handleStatusUpdate));
-        socketService.setReconnectCallback(null as any);
+        socketService.setReconnectCallback(null);
       };
     }
   }, []);
@@ -78,6 +98,8 @@ export default function Orders() {
       restaurant_confirmed: 'bg-blue-100 text-blue-800',
       preparing: 'bg-purple-100 text-purple-800',
       ready: 'bg-indigo-100 text-indigo-800',
+      rider_assigned: 'bg-cyan-100 text-cyan-800',
+      picked_up: 'bg-teal-100 text-teal-800',
       out_for_delivery: 'bg-orange-100 text-orange-800',
       delivered: 'bg-green-100 text-green-800',
       cancelled: 'bg-red-100 text-red-800',
@@ -123,7 +145,7 @@ export default function Orders() {
           {['all', 'active', 'past'].map((tab) => (
             <button
               key={tab}
-              onClick={() => setActiveTab(tab as any)}
+              onClick={() => setActiveTab(tab as 'all' | 'active' | 'past')}
               className={`flex-1 min-w-[100px] py-2.5 px-4 rounded-lg font-bold text-sm capitalize transition-all ${
                 activeTab === tab 
                   ? 'bg-white text-gray-900 shadow-sm' 
@@ -165,6 +187,11 @@ export default function Orders() {
               <Link 
                 key={order.id} 
                 to={`/customer/orders/${order.id}`}
+                onClick={() => {
+                  if (ACTIVE_STATUSES.includes((order.status || '').toLowerCase())) {
+                    restoreActiveOrderBar(order);
+                  }
+                }}
                 className="block bg-white rounded-xl p-4 shadow-sm border border-gray-100 hover:border-brand-primary/30 transition-all hover:shadow-md group"
               >
                 <div className="flex justify-between items-start mb-4">
@@ -195,7 +222,7 @@ export default function Orders() {
 
                 <div className="bg-gray-50 rounded-xl p-4 mb-4">
                   <p className="text-sm font-medium text-gray-600 line-clamp-2">
-                    {order.order_items?.map((item: any) => `${item.quantity} x ${item.name_snapshot}`).join(', ')}
+                    {order.order_items?.map((item) => `${item.quantity} x ${item.name_snapshot}`).join(', ')}
                   </p>
                 </div>
 
@@ -203,7 +230,7 @@ export default function Orders() {
                   <span className="font-bold text-gray-900">₹{order.total_amount}</span>
                   <div className="flex items-center gap-3">
                     {order.status === 'delivered' && (
-                      order.rating ? (
+                      (order.ratings || order.rating) ? (
                         <span className="text-xs font-bold text-gray-500 bg-gray-100 px-2 py-1 rounded flex items-center gap-1">
                           <Star className="w-3 h-3 text-yellow-400 fill-yellow-400" /> Rated
                         </span>

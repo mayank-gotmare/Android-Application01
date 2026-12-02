@@ -1,7 +1,9 @@
 import { create } from 'zustand';
-import api from '../api/axios';
-
+import { isAxiosError } from 'axios';
+import api, { setUnauthorizedHandler } from '../api/axios';
 import socketService from '../api/socket';
+import { useActiveOrderStore } from './activeOrderStore';
+import { useFavoriteStore } from './favoriteStore';
 
 export type UserRole = 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
 
@@ -44,6 +46,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   clearAuth: () => {
     localStorage.removeItem('token');
     set({ user: null, token: null, initialized: true });
+    useActiveOrderStore.getState().setActiveOrder(null);
+    useFavoriteStore.getState().clearFavorites();
     socketService.disconnect();
   },
 
@@ -65,9 +69,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         get().clearAuth();
         set({ loading: false });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       // 401/403 = expired/invalid token
-      if (err.response?.status === 401 || err.response?.status === 403) {
+      const status = isAxiosError(err) ? err.response?.status : undefined;
+      if (status === 401 || status === 403) {
         get().clearAuth();
       }
       set({ loading: false, initialized: true });
@@ -77,9 +82,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   logout: async () => {
     try {
       await api.post('/auth/logout');
-    } catch (_) {
+    } catch {
       // Best-effort — clear locally regardless
     }
     get().clearAuth();
   },
 }));
+
+setUnauthorizedHandler(() => {
+  const state = useAuthStore.getState();
+  if (state.token || state.user) {
+    state.clearAuth();
+  }
+});

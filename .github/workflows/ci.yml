@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -67,13 +70,36 @@ jobs:
           NODE_ENV: test
         run: npm test
 
-      - name: Verify seed dry-run safety guard
+      - name: Verify seed dry-run & production safety guard
         env:
           DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
-        run: npx tsx prisma/seed.ts
+        run: |
+          npx tsx prisma/seed.ts
+          if NODE_ENV=production CONFIRM_SEED=YES npx tsx prisma/seed.ts --execute; then
+            echo "::error::Seed script must refuse execution in production!"
+            exit 1
+          fi
+
+  backend-docker-ci:
+    name: Backend Docker Production Image Verification
+    runs-on: ubuntu-latest
+    needs: [backend-ci]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and verify production Docker container
+        run: |
+          docker build -f backend/Dockerfile -t tastifyy-backend:ci backend
+          docker run --rm --entrypoint node tastifyy-backend:ci -e "
+            const fs = require('fs');
+            fs.accessSync('/app/dist/index.js');
+            fs.accessSync('/app/prisma/schema.prisma');
+            console.log('Backend production Docker image verified');
+          "
 
   website-ci:
-    name: Website Typecheck, Targeted Lint & Vite Build
+    name: Website Lint, Tests & Production Build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -92,11 +118,49 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Lint hardened websocket & notification modules
-        run: npx eslint src/api/socket.ts src/components/NotificationBell.tsx
+      - name: Lint hardened API, store, component & Phase 5 modules
+        run: >-
+          npx eslint
+          src/api/axios.ts
+          src/api/socket.ts
+          src/components/NotificationBell.tsx
+          src/components/customer/CustomerBottomCards.tsx
+          src/components/customer/LocationModal.tsx
+          src/components/customer/RestaurantCard.tsx
+          src/store/activeOrderStore.ts
+          src/store/authStore.ts
+          src/store/cartStore.ts
+          src/store/favoriteStore.ts
+          src/store/popupStore.ts
+          src/pages/customer/Checkout.tsx
+          src/pages/customer/Favorites.tsx
+          src/pages/customer/Home.tsx
+          src/pages/customer/OrderDetails.tsx
+          src/pages/customer/Orders.tsx
+          src/pages/customer/RestaurantDetails.tsx
+          src/pages/customer/Restaurants.tsx
+          src/pages/restaurant/Dashboard.tsx
+
+      - name: Run website unit & regression tests
+        run: npm test
 
       - name: TypeScript & Vite production build
         run: npm run build
+
+      - name: Verify production bundle & static metadata outputs
+        run: |
+          test -s dist/index.html
+          test -s dist/robots.txt
+          test -s dist/manifest.json
+          node -e "
+            const fs = require('fs');
+            const cfg = JSON.parse(fs.readFileSync('vercel.json', 'utf8'));
+            const sitemapRewrite = (cfg.rewrites || []).find((r) => r.source === '/sitemap.xml');
+            if (!sitemapRewrite || !String(sitemapRewrite.destination).includes('/api/seo/sitemap.xml')) {
+              console.error('Missing valid /sitemap.xml rewrite in vercel.json');
+              process.exit(1);
+            }
+          "
 
   mobile-ci:
     name: Mobile Typecheck, Expo Config & Fingerprint
@@ -121,13 +185,28 @@ jobs:
       - name: Verify TypeScript compilation
         run: npx tsc --noEmit
 
-      - name: Verify Expo config, arm64 ABI & Gradle JVM properties plugin
+      - name: Verify Expo config, EAS profiles, arm64 ABI & Gradle JVM plugin
         env:
           EXPO_NO_TELEMETRY: '1'
         run: |
           CONFIG_JSON=$(npx expo config --type introspect)
           echo "$CONFIG_JSON" | grep -q "MaxMetaspaceSize=1536m"
           echo "$CONFIG_JSON" | grep -q "arm64-v8a"
+          node -e "
+            const fs = require('fs');
+            const eas = JSON.parse(fs.readFileSync('eas.json', 'utf8'));
+            const app = JSON.parse(fs.readFileSync('app.json', 'utf8'));
+            for (const profile of ['preview', 'production-apk', 'production']) {
+              if (!eas.build?.[profile]) {
+                console.error('Missing EAS build profile:', profile);
+                process.exit(1);
+              }
+            }
+            if (app.expo?.android?.package !== 'com.tastifyy.app') {
+              console.error('Unexpected Android package:', app.expo?.android?.package);
+              process.exit(1);
+            }
+          "
 
       - name: Verify EAS Android project fingerprint
         env:

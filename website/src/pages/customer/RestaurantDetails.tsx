@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import { isAxiosError } from 'axios';
 import { useCartStore } from '../../store/cartStore';
+import { useAuthStore } from '../../store/authStore';
+import { useFavoriteStore } from '../../store/favoriteStore';
+import { popup, toast } from '../../store/popupStore';
 import api from '../../api/axios';
 import Header from '../../components/customer/Header';
 import FoodCard from '../../components/customer/FoodCard';
@@ -10,7 +14,7 @@ import EmptyState from '../../components/ui/EmptyState';
 import ImageWithFallback from '../../components/ui/ImageWithFallback';
 import SeoMetadata from '../../components/SeoMetadata';
 import { canonicalUrl, publicImageUrl, restaurantSeoPath } from '../../lib/seo';
-import { Clock, Star } from 'lucide-react';
+import { Clock, Heart, Star } from 'lucide-react';
 
 interface CustomizationOption {
   id: string;
@@ -63,6 +67,8 @@ export default function RestaurantDetails() {
   const { id, seoSlug } = useParams();
   const restaurantId = id || seoSlug?.match(/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i)?.[1];
   const cart = useCartStore();
+  const { user } = useAuthStore();
+  const { favoriteIds, fetchFavorites, toggleFavorite } = useFavoriteStore();
   
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [menu, setMenu] = useState<MenuCategory[]>([]);
@@ -71,6 +77,12 @@ export default function RestaurantDetails() {
   
   // Customization State
   const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
+
+  useEffect(() => {
+    if (user?.role === 'customer') {
+      void fetchFavorites();
+    }
+  }, [user?.id, user?.role, fetchFavorites]);
 
   useEffect(() => {
     const fetchMenu = async () => {
@@ -82,8 +94,11 @@ export default function RestaurantDetails() {
         } else {
           setError('Failed to fetch menu');
         }
-      } catch (err: any) {
-        setError(err.response?.data?.error?.message || 'Failed to load menu');
+      } catch (err: unknown) {
+        const message = isAxiosError<{ error?: { message?: string } }>(err)
+          ? err.response?.data?.error?.message
+          : undefined;
+        setError(message || 'Failed to load menu');
       } finally {
         setLoading(false);
       }
@@ -93,26 +108,54 @@ export default function RestaurantDetails() {
     }
   }, [restaurantId]);
 
-  const handleAddToCart = (item: MenuItem) => {
-    if (cart.restaurantId && cart.restaurantId !== restaurantId) {
-      const confirm = window.confirm("Your cart contains items from another restaurant. Do you want to clear it and add this item?");
-      if (!confirm) return;
-    }
-    
-    // Open modal if customizations exist
+  const addItemProceed = (item: MenuItem) => {
     if (item.customizations && item.customizations.length > 0) {
       setSelectedItem(item);
       return;
     }
-    
-    // Add directly if no customizations
-    cart.addItem({
-      menu_item_id: item.id,
-      name: item.name,
-      price: item.price,
-      quantity: 1,
-      image_url: item.image_url
-    }, restaurantId!);
+
+    cart.addItem(
+      {
+        menu_item_id: item.id,
+        name: item.name,
+        price: item.price,
+        quantity: 1,
+        image_url: item.image_url,
+      },
+      restaurantId!
+    );
+    toast.success(`${item.name} added to cart`);
+  };
+
+  const handleAddToCart = (item: MenuItem) => {
+    if (cart.restaurantId && cart.restaurantId !== restaurantId) {
+      popup.confirm({
+        title: 'Replace Cart Items?',
+        message:
+          'Your cart contains items from another restaurant. Clear the existing cart and add this item?',
+        confirmText: 'Clear & Add',
+        cancelText: 'Keep Existing',
+        destructive: true,
+        onConfirm: () => {
+          cart.clearCart();
+          addItemProceed(item);
+        },
+      });
+      return;
+    }
+
+    addItemProceed(item);
+  };
+
+  const isFavorite = Boolean(restaurantId && favoriteIds.includes(restaurantId));
+
+  const handleFavoriteClick = () => {
+    if (!restaurantId) return;
+    if (user?.role !== 'customer') {
+      toast.info('Please sign in to save favorite restaurants');
+      return;
+    }
+    void toggleFavorite(restaurantId);
   };
 
   const handleCustomizedAddToCart = (itemId: string, selectedOptions: Record<string, string[]>, finalPrice: number) => {
@@ -291,8 +334,24 @@ export default function RestaurantDetails() {
           </div>
           
           <div className="pt-4 sm:pt-6 pb-6 px-4 sm:px-6 sm:pl-36">
-            <h1 className="text-2xl font-black text-gray-900 mb-1">{restaurant.name}</h1>
-            <p className="text-sm text-gray-500 font-medium mb-3">{restaurant.cuisine_tags?.join(', ')}</p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h1 className="text-2xl font-black text-gray-900 mb-1">{restaurant.name}</h1>
+                <p className="text-sm text-gray-500 font-medium mb-3">{restaurant.cuisine_tags?.join(', ')}</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleFavoriteClick}
+                aria-label={isFavorite ? 'Remove from favorites' : 'Save to favorites'}
+                className={`p-2.5 rounded-full border transition-colors shrink-0 ${
+                  isFavorite
+                    ? 'bg-red-50 border-red-200 text-red-500'
+                    : 'bg-gray-50 border-gray-200 text-gray-500 hover:text-red-500 hover:border-red-200'
+                }`}
+              >
+                <Heart className={`w-5 h-5 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} />
+              </button>
+            </div>
             
             <div className="flex flex-wrap items-center gap-3 sm:gap-6 text-sm">
               <div className="flex items-center text-gray-900 font-bold">

@@ -7,7 +7,7 @@ export interface CartItem {
   price: number;
   quantity: number;
   image_url?: string;
-  customizations?: any;
+  customizations?: string[] | Record<string, string[]>;
 }
 
 interface CartTotals {

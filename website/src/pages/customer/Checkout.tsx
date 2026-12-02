@@ -1,10 +1,72 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { isAxiosError } from 'axios';
 import { useCartStore } from '../../store/cartStore';
+import { useActiveOrderStore } from '../../store/activeOrderStore';
+import { popup, toast } from '../../store/popupStore';
 import api from '../../api/axios';
 import Header from '../../components/customer/Header';
 import { useLocationStore } from '../../store/locationStore';
 import { CreditCard, Banknote, MapPin, Receipt, CheckCircle, Tag, Wallet, Landmark, Plus, Check } from 'lucide-react';
+
+interface CheckoutAddress {
+  id: string;
+  label: string;
+  address_line: string;
+  city: string;
+  state: string;
+  pincode: string;
+  latitude?: number;
+  longitude?: number;
+  is_default?: boolean;
+}
+
+interface CheckoutProfile {
+  phone?: string;
+  email?: string;
+}
+
+interface LaunchSettings {
+  onlinePaymentEnabled?: boolean;
+  freeDeliveryEnabled?: boolean;
+  deliveryCharge?: number;
+  launchDayActive?: boolean;
+}
+
+interface RazorpayResponse {
+  razorpay_order_id?: string;
+  razorpay_payment_id?: string;
+  razorpay_signature?: string;
+}
+
+interface RazorpayFailureEvent {
+  error?: {
+    description?: string;
+  };
+}
+
+interface RazorpayConstructor {
+  new (options: Record<string, unknown>): {
+    on: (event: string, cb: (res: RazorpayFailureEvent) => void) => void;
+    open: () => void;
+  };
+}
+
+function flattenCustomizations(customizations?: string[] | Record<string, string[]>): string[] | undefined {
+  if (!customizations) return undefined;
+  const ids = Array.isArray(customizations)
+    ? customizations
+    : Object.values(customizations).flat();
+  const uniqueIds = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+  return uniqueIds.length > 0 ? uniqueIds : undefined;
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (isAxiosError<{ error?: { message?: string } }>(err)) {
+    return err.response?.data?.error?.message || fallback;
+  }
+  return fallback;
+}
 
 async function geocodeAddress(addressLine: string, city: string, state: string, pincode: string) {
   const query = [addressLine, city, state, pincode].filter(Boolean).join(', ');
@@ -38,7 +100,7 @@ export default function Checkout() {
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [placedOrderId, setPlacedOrderId] = useState<string | null>(null);
 
-  const [addresses, setAddresses] = useState<any[]>([]);
+  const [addresses, setAddresses] = useState<CheckoutAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [showAddressModal, setShowAddressModal] = useState(false);
   const [showAddAddressForm, setShowAddAddressForm] = useState(false);
@@ -48,14 +110,8 @@ export default function Checkout() {
   });
   const [isAddressConfirmed, setIsAddressConfirmed] = useState(false);
   
-  const [profile, setProfile] = useState<any>(null);
-  const [launchSettings, setLaunchSettings] = useState<any>(null);
-
-  useEffect(() => {
-    fetchAddresses();
-    fetchProfile();
-    api.get('/orders/checkout-config').then(res => setLaunchSettings(res.data.data)).catch(() => undefined);
-  }, []);
+  const [profile, setProfile] = useState<CheckoutProfile | null>(null);
+  const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
 
   const fetchProfile = async () => {
     try {
@@ -69,10 +125,10 @@ export default function Checkout() {
   const fetchAddresses = async () => {
     try {
       const res = await api.get('/customer/addresses');
-      const data = res.data.data;
+      const data: CheckoutAddress[] = Array.isArray(res.data?.data) ? res.data.data : [];
       setAddresses(data);
       if (data.length > 0) {
-        const defaultAddr = data.find((a: any) => a.is_default) || data[0];
+        const defaultAddr = data.find((a) => a.is_default) || data[0];
         setSelectedAddressId(defaultAddr.id);
         setIsAddressConfirmed(true);
       }
@@ -81,10 +137,32 @@ export default function Checkout() {
     }
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void fetchAddresses();
+        void fetchProfile();
+        api.get('/orders/checkout-config').then(res => setLaunchSettings(res.data.data)).catch(() => undefined);
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
   const rawTotals = cart.getTotals();
-  const totals = launchSettings?.freeDeliveryEnabled
-    ? { ...rawTotals, deliveryFee: 0, totalAmount: rawTotals.totalAmount - rawTotals.deliveryFee }
-    : rawTotals;
+  const resolvedDeliveryFee = launchSettings?.freeDeliveryEnabled
+    ? 0
+    : (typeof launchSettings?.deliveryCharge === 'number' && rawTotals.itemSubtotal > 0
+      ? launchSettings.deliveryCharge
+      : rawTotals.deliveryFee);
+  const totals = {
+    ...rawTotals,
+    deliveryFee: resolvedDeliveryFee,
+    totalAmount: rawTotals.itemSubtotal + resolvedDeliveryFee + rawTotals.platformFee + rawTotals.taxAmount,
+  };
   const grandTotal = Math.max(0, totals.totalAmount - (appliedCoupon?.discountAmount || 0));
 
   const handleAddAddress = async (e: React.FormEvent) => {
@@ -95,14 +173,15 @@ export default function Checkout() {
         ? await geocodeAddress(newAddress.address_line, newAddress.city, newAddress.state, newAddress.pincode)
         : { latitude: newAddress.latitude, longitude: newAddress.longitude };
       const { data } = await api.post('/customer/addresses', { ...newAddress, ...coordinates });
-      const address = data.data;
+      const address = data.data as CheckoutAddress;
       setAddresses(prev => [address, ...prev]);
       setSelectedAddressId(address.id);
       setIsAddressConfirmed(false);
       setShowAddAddressForm(false);
       setNewAddress({ label: 'Home', address_line: '', city: '', state: '', pincode: '', latitude: 0, longitude: 0, is_default: true });
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Failed to add delivery address');
+      toast.success('Delivery address saved');
+    } catch (err: unknown) {
+      setError(extractErrorMessage(err, 'Failed to add delivery address'));
     }
   };
 
@@ -162,11 +241,12 @@ export default function Checkout() {
       });
       if (data.success) {
         setAppliedCoupon({ code: data.data.code, discountAmount: data.data.discount_amount });
+        toast.success(`Coupon "${data.data.code}" applied!`);
       } else {
         setCouponError('Invalid coupon code');
       }
-    } catch (err: any) {
-      setCouponError(err.response?.data?.error?.message || 'Failed to validate coupon');
+    } catch (err: unknown) {
+      setCouponError(extractErrorMessage(err, 'Failed to validate coupon'));
     }
   };
 
@@ -200,6 +280,7 @@ export default function Checkout() {
           name: i.name,
           quantity: i.quantity,
           price: i.price,
+          customizations: flattenCustomizations(i.customizations),
         })),
         payment_method: paymentMethod,
         idempotency_key: idempotencyKey,
@@ -210,10 +291,17 @@ export default function Checkout() {
 
       if (data.success) {
         if (data.data.razorpay_order_id) {
+          const RazorpaySDK = (window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay;
+          if (!RazorpaySDK) {
+            setError('Payment gateway failed to load. Please refresh or use Cash on Delivery.');
+            setLoading(false);
+            return;
+          }
+
           // Real Razorpay flow
           const options = {
             key: data.data.razorpay_key_id || import.meta.env.VITE_RAZORPAY_KEY_ID,
-            amount: data.data.total_amount * 100,
+            amount: Math.round(Number(data.data.total_amount || 0) * 100),
             currency: 'INR',
             name: 'Tastifyy',
             description: 'Food Order',
@@ -223,7 +311,7 @@ export default function Checkout() {
               email: profile?.email || '',
               method: paymentMethod === 'upi' ? 'upi' : undefined
             },
-            handler: async function (response: any) {
+            handler: async function (response: RazorpayResponse) {
               try {
                 setLoading(true);
                 const verifyRes = await api.post('/orders/verify-payment', {
@@ -234,11 +322,14 @@ export default function Checkout() {
                 
                 if (verifyRes.data.success) {
                   cart.clearCart();
+                  useActiveOrderStore.getState().setActiveOrder(data.data, true);
                   setPlacedOrderId(data.data.id);
                   setOrderPlaced(true);
                 }
-              } catch (verifyErr: any) {
-                setError(verifyErr.response?.data?.error?.message || 'Payment verification failed');
+              } catch (verifyErr: unknown) {
+                const msg = extractErrorMessage(verifyErr, 'Payment verification failed');
+                setError(msg);
+                popup.error('Transaction Unsuccessful', msg);
               } finally {
                 setLoading(false);
               }
@@ -246,23 +337,27 @@ export default function Checkout() {
             theme: { color: '#FF7900' },
             modal: {
               ondismiss: function() {
-                setError('Transaction unsuccessful. Please try again or choose Cash on Delivery.');
+                const msg = 'Transaction unsuccessful. Payment was cancelled. Please try again or choose Cash on Delivery.';
+                setError(msg);
+                popup.error('Transaction Unsuccessful', 'Payment was cancelled. You can retry payment or switch to Cash on Delivery.');
                 setLoading(false);
               }
             }
           };
-          const rzp = new (window as any).Razorpay(options);
-          rzp.on('payment.failed', function (response: any) {
+          const rzp = new RazorpaySDK(options);
+          rzp.on('payment.failed', function (response: RazorpayFailureEvent) {
             const desc = response?.error?.description;
-            setError(
-              desc && desc !== 'undefined'
-                ? `Transaction unsuccessful: ${desc}`
-                : 'Transaction unsuccessful. Please try again.'
-            );
+            const msg = desc && desc !== 'undefined'
+              ? `Transaction unsuccessful: ${desc}`
+              : 'Transaction unsuccessful. Please try again.';
+            setError(msg);
+            setLoading(false);
+            popup.error('Transaction Unsuccessful', msg);
           });
           rzp.open();
         } else if (paymentMethod === 'cod') {
           cart.clearCart();
+          useActiveOrderStore.getState().setActiveOrder(data.data, true);
           setPlacedOrderId(data.data.id);
           setOrderPlaced(true);
           setLoading(false);
@@ -271,8 +366,10 @@ export default function Checkout() {
           setLoading(false);
         }
       }
-    } catch (err: any) {
-      setError(err.response?.data?.error?.message || 'Failed to place order');
+    } catch (err: unknown) {
+      const msg = extractErrorMessage(err, 'Failed to place order');
+      setError(msg);
+      popup.error('Order Failed', msg);
       setLoading(false);
     }
   };
@@ -563,7 +660,7 @@ export default function Checkout() {
                       name="payment" 
                       value={method.id} 
                       checked={paymentMethod === method.id} 
-                      onChange={() => setPaymentMethod(method.id as any)}
+                      onChange={() => setPaymentMethod(method.id as 'cod' | 'card' | 'upi' | 'net_banking' | 'wallet')}
                       className="w-5 h-5 text-brand-primary border-gray-300 focus:ring-brand-primary shrink-0" 
                     />
                     <div className="ml-4 flex items-center justify-center text-gray-600 w-6">

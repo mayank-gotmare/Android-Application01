@@ -4,6 +4,7 @@ import { useAuthStore } from '../../store/authStore';
 import socketService from '../../api/socket';
 import { MapPin, Phone, Package, CheckCircle, Navigation, Loader2, ShieldCheck, KeyRound, IndianRupee } from 'lucide-react';
 import StatusBadge from '../../components/ui/StatusBadge';
+import { popup, toast } from '../../store/popupStore';
 
 export default function DeliveryDashboard() {
   const { user } = useAuthStore();
@@ -121,7 +122,7 @@ export default function DeliveryDashboard() {
       fetchData(); // refresh pool
     } catch (err: any) {
       setIsOnline(!newVal); // revert
-      alert(err.response?.data?.error?.message || 'Failed to update online status');
+      popup.error('Status Error', err.response?.data?.error?.message || 'Failed to update online status');
     }
   };
 
@@ -129,9 +130,10 @@ export default function DeliveryDashboard() {
     setActionLoading(true);
     try {
       await api.post(`/delivery/orders/${id}/accept`);
+      toast.success('Order claimed!');
       await fetchData();
     } catch (err: any) {
-      alert(err.response?.data?.error?.message || 'Failed to accept order');
+      popup.error('Claim Failed', err.response?.data?.error?.message || 'Failed to accept order');
     } finally {
       setActionLoading(false);
     }
@@ -149,7 +151,7 @@ export default function DeliveryDashboard() {
         paymentMethod: info?.payment_method || activeOrder.payment_method || 'cod',
       });
     } catch (err: any) {
-      alert(err.response?.data?.error?.message || 'Invalid OTP');
+      popup.error('OTP Verification Failed', err.response?.data?.error?.message || 'Invalid OTP');
     } finally {
       setActionLoading(false);
     }
@@ -170,9 +172,10 @@ export default function DeliveryDashboard() {
         setShowOtpModal(false);
         setOtp('');
         setVerifiedPaymentInfo(null);
+        toast.success('Order marked as delivered!');
       }
     } catch (err: any) {
-      alert(err.response?.data?.error?.message || 'Failed to update status');
+      popup.error('Update Failed', err.response?.data?.error?.message || 'Failed to update status');
     } finally {
       setActionLoading(false);
     }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, MapPin, Search, Target } from 'lucide-react';
 import { useLocationStore, DELIVERY_ZONES } from '../../store/locationStore';
 import type { City } from '../../store/locationStore';
+import { toast } from '../../store/popupStore';
 
 interface LocationModalProps {
   isOpen: boolean;
@@ -35,7 +36,7 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
     } else {
       const err = useLocationStore.getState().locationError;
       if (err) {
-        alert(err);
+        toast.error(err);
       }
     }
   };
