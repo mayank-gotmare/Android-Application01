@@ -1,8 +1,8 @@
 # Design System — Tastifyy
 
 ```
-Last Updated: 2026-11-23
-Source of Truth: website/src/index.css, website/src/pages/**, tastifyyApp/app/**
+Last Updated: 2026-12-03
+Source of Truth: website/src/index.css, website/src/pages/**, tastifyyApp/constants/theme.ts, tastifyyApp/app/**
 Status: Current (describes implemented design)
 ```
 
@@ -14,10 +14,10 @@ Status: Current (describes implemented design)
 |---|---|
 | Brand Name | Tastifyy |
 | Brand Symbol | "T" in a rounded orange square |
-| Primary Color | `#E86A22` (warm orange) |
-| Secondary Color | `#C1531A` (darker orange) |
+| Primary Color | `#FF7900` (vibrant warm orange) |
+| Secondary Color | `#E36D00` (darker orange) / `#269B24` (fresh green accent) |
 | Dark/Text Color | `#171717` (near-black) |
-| Background Light | `#FFF8F5` (warm cream) |
+| Background Light | `#FFF5E8` (warm cream) |
 | Brand Voice | Premium, energetic, warm, food-forward |
 
 ---
@@ -26,10 +26,10 @@ Status: Current (describes implemented design)
 
 | Token | HEX | Usage |
 |---|---|---|
-| `brand-primary` | `#E86A22` | Buttons, icons, active states, accents |
-| `brand-secondary` | `#C1531A` | Button hover, secondary actions |
+| `brand-primary` | `#FF7900` | Buttons, icons, active states, accents |
+| `brand-secondary` | `#E36D00` | Button hover, secondary accents (`#269B24` veg/online green) |
 | `brand-dark` | `#171717` | Text, headings |
-| `brand-light` | `#FFF8F5` | Page backgrounds |
+| `brand-light` | `#FFF5E8` | Page backgrounds |
 | White | `#FFFFFF` | Cards, modals |
 | Gray 200 | `#E5E7EB` | Borders, dividers |
 | Gray 500 | `#6B7280` | Secondary text |
@@ -95,7 +95,7 @@ Status: Current (describes implemented design)
 ## Mobile Design (tastifyyApp)
 
 ### Splash Screen
-- Cream background (`#FFF8F5`)
+- Cream background (`#FFF5E8`)
 - Orange rounded square with "T" (72x72, radius 20)
 - "Tastifyy" brand name (28px, fontWeight 900)
 - Orange spinner
@@ -107,12 +107,12 @@ Status: Current (describes implemented design)
   - Main headline: "Multiple Restaurants \nOne Platform" (accentuated with brand primary orange)
   - Description: "Explore a variety of cuisines from your favorite restaurants."
   - Embedded Search Input: Rounded pill search bar with search icon and placeholder "Search for restaurants or cuisines..."
-- **Horizontal Cuisine Filter Carousel:** Circular category icon badges with active underline indicator:
-  - "All", "Burgers", "Pizza", "Indian", "Sushi", "Desserts", "Beverages".
+- **Horizontal Filter & Cuisine Carousel:** Circular category icon badges with active underline indicator:
+  - "All", "Favorites", and live restaurant cuisine chips (e.g., "North Indian", "Biryani", "Chinese", "Fast Food", "South Indian", "Desserts", "Beverages").
 - **Top Restaurants Section:**
   - Section header: "Top Restaurants" (bold), subtitle "Discover the best food from top restaurants near you.", and right-aligned "View All →".
 - **Dynamic Restaurant Card with Menu Items Preview Carousel:**
-  - Header Row: Circular restaurant logo/monogram, Restaurant name, cuisine tags, star rating with reviews count (`★ 4.5 (1.2k+)`), delivery time (`🛵 30-40 min`), "Open" status badge, and chevron.
+  - Header Row: Circular restaurant logo/monogram, Restaurant name, cuisine tags, live star rating (`★ {avg_rating}` + review count, or `★ New` when zero reviews), delivery time (`🛵 30-40 min`), "Open" status badge, Favorite heart toggle, and chevron.
   - Preview Dish Carousel: Horizontal scroll of real menu items belonging to that restaurant, showing dish photo with rounded corners, dish title, and bold brand orange price (`₹${price}`).
 - **Bottom Navigation Bar (Mobile Customer):** 5 aligned items in `(customer)/_layout.tsx`:
   - 1. Home (active brand orange)
@@ -129,14 +129,15 @@ Status: Current (describes implemented design)
 - No shared bottom nav component — each role group has its own layout
 
 ### Colors (same brand, React Native)
-- Primary: `#E86A22`
-- Background: `#FFF8F5`, `#FFFFFF`
+- Primary: `#FF7900` (`primaryDark`: `#E36D00`)
+- Secondary / Fresh Accent: `#269B24`
+- Background: `#FFF5E8`, `#FFFFFF`
 - Text: `#171717`
 
 ### Pop-up Message & Toast Notification System (Mobile & Web)
 - **Design Philosophy:** Replaces static, unbranded OS dialogs (`Alert.alert`) and static labels with animated, on-brand micro-interactions.
 - **Visual Palette:**
-  - `primary` / `brand`: `#FF7900` / `#E86A22` (vibrant warm orange) with `#FFF5E8` badge background
+  - `primary` / `brand`: `#FF7900` (vibrant warm orange) with `#FFF5E8` badge background
   - `success`: `#269B24` (food-fresh green) with `#EAF7E8` badge background
   - `danger` / `error`: `#DC2626` (crimson red) with `#FFF1F2` badge background
   - `warning`: `#D97706` (warm amber) with `#FEF3C7` badge background

@@ -1,7 +1,7 @@
-﻿# API Reference — Tastifyy
+# API Reference — Tastifyy
 
 ```
-Last Updated: 2026-11-23
+Last Updated: 2026-12-03
 Source of Truth: Current codebase (backend/src/routes/, backend/src/controllers/)
 Status: Current
 ```
@@ -10,15 +10,15 @@ Status: Current
 
 ## Global Conventions
 
-- **Base URL:** `https://tastifyy.onrender.com/api`
-- **Auth Header:** `Authorization: Bearer <JWT>` (Custom HS256 JWT, signed with JWT_SECRET)
+- **Base URL:** `https://tastifyyps.onrender.com/api`
+- **Auth Header:** `Authorization: Bearer <JWT>` (Custom HS256 JWT, signed with `JWT_SECRET`; supports Redis JWT revocation blacklist on logout)
 - **Content-Type:** `application/json` (except file uploads: `multipart/form-data`)
 - **Response Format:**
   ```json
   { "success": true, "data": {...} }
-  { "success": false, "error": { "code": "ERROR_CODE", "message": "Human readable" } }
+  { "success": false, error: { "code": "ERROR_CODE", "message": "Human readable" } }
   ```
-- **Rate Limiting:** Global: 100 req / 15 min / IP. Auth routes: 20 req / 15 min / IP.
+- **Rate Limiting:** Global: 1000 req / 15 min / IP. Auth routes: 60 req / 15 min / IP (`/` and `/health` unthrottled).
 
 ---
 
@@ -56,7 +56,7 @@ Status: Current
 
 ### POST `/auth/otp/send`
 - **Body:** `{ phone, role? }`
-- **OTP Storage:** In-memory Map (server restart clears all OTPs — NOT production-safe for distributed/restarting servers)
+- **OTP Storage:** Redis (`REDIS_URL` with TTL-based in-memory fallback when Redis is absent; atomic send-lock released on dispatch failure)
 - **Expiry:** 5 minutes
 
 ### POST `/auth/otp/verify`
@@ -127,9 +127,10 @@ rejected -> (terminal)
 
 ### Pricing Logic
 - **Delivery Fee:** Distance-based (<=2km: Rs20, 2-5km: Rs22, >5km: Rs25, max Rs25)
-- **Tax:** 5% of item subtotal
+- **Tax:** 2% of item subtotal
 - **Platform Fee:** Capped at Rs5
 - **Idempotency:** `idempotency_key` enforced at DB level (unique constraint)
+- **Coupons:** `POST /orders/validate-coupon` & `POST /orders` enforce `max_uses_per_user` (`MAX_USES_REACHED`) and `max_uses_total` (`COUPON_DEPLETED`) via `coupon.service.ts`
 
 ---
 
@@ -248,9 +249,9 @@ All require `admin` role.
 
 ---
 
-## Payment Routes (`/api/payments`)
+## Payment Routes (`/api/payments` & `/api/payment`)
 
-Restaurant partner auth for linked account steps.
+Restaurant partner auth for linked account steps. Webhook uses singular `/api/payment/webhook`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -258,7 +259,7 @@ Restaurant partner auth for linked account steps.
 | POST | `/payments/stakeholder` | Add stakeholder |
 | POST | `/payments/product-config` | Configure Route product |
 | POST | `/payments/bank-account` | Add bank account |
-| POST | `/payments/webhook` | Razorpay webhook handler (raw body) |
+| POST | `/payment/webhook` | Razorpay webhook handler (raw body HMAC verification, `index.ts`) |
 
 ---
 
@@ -270,17 +271,16 @@ Restaurant partner auth for linked account steps.
 | POST | `/reviews` | customer | Submit review for delivered order |
 | GET | `/support` | customer | List my support tickets |
 | POST | `/support` | customer | Create support ticket |
-| POST | `/ai/recommend` | Any | NLP-based food recommendation (mock parser, no LLM) |
+| POST | `/ai/recommend` | Any | Rule-based dish matcher + optional live Gemini (`GEMINI_API_KEY`) |
 
 ---
 
-## Known API Issues / Gaps
+## Operational API Notes
 
-| Issue | Severity | Status |
+| Item | Severity | Status |
 |---|---|---|
-| OTP stored in-memory — lost on server restart | HIGH | Known, not fixed |
-| FCM push requires FIREBASE_SERVICE_ACCOUNT_KEY — currently logs to console only | HIGH | Needs production config |
-| No GET for single support ticket | LOW | Missing endpoint |
-| GET /restaurants (public) duplicates GET /customer/restaurants (auth) | LOW | Redundant |
-| restaurant/transactions uses mock 7-day payout logic, not real payout tracking | MEDIUM | Not real |
-| No coupon redemption count enforcement at order creation | MEDIUM | Potential abuse |
+| `REDIS_URL` needed in Render prod for persistent BullMQ queues, OTP & JWT blacklist | HIGH | Code ready (`redis.ts`); falls back cleanly in dev |
+| `FIREBASE_SERVICE_ACCOUNT_KEY` required on Render for live FCM delivery | HIGH | Code ready (`notification.service.ts`); mock-logs if unset |
+| Live Render deploy pending for `GET /customer/offers` (currently 404 until `main` redeploy) | MEDIUM | Verified in repo & unit tests |
+| No GET for single support ticket | LOW | List endpoint covers customer history |
+| GET /restaurants (public) duplicates GET /customer/restaurants (optional auth) | LOW | Preserved for backwards compatibility |

@@ -1,8 +1,8 @@
 ﻿# Payments — Tastifyy
 
 ```
-Last Updated: 2026-09-12
-Source of Truth: backend/src/routes/order.routes.ts, backend/src/controllers/payment.controller.ts
+Last Updated: 2026-12-03
+Source of Truth: backend/src/routes/order.routes.ts, backend/src/controllers/payment.controller.ts, backend/src/services/payout.service.ts, backend/src/jobs/sweeper.ts
 Status: Current
 ```
 
@@ -24,11 +24,12 @@ Tastifyy uses **Razorpay** for all online payment processing. The integration in
 1. Customer builds cart and reaches checkout
        |
 2. POST /api/orders
-   - Validates address, items, stock, service radius
-   - Calculates: item_subtotal, delivery_fee, tax(5%), platform_fee(cap Rs5), discount
+   - Validates address, items, stock, service radius, and coupon usage limits
+   - Calculates: item_subtotal, delivery_fee, tax(2%), platform_fee(cap Rs5), discount
    - Creates Razorpay Order (razorpay.orders.create) with total amount in paise
    - If restaurant has active Route account: adds transfer with on_hold=1
    - Creates Order record in DB (status=pending, payment_status=processing)
+   - Schedules 10-minute response timeout job (`order-timeout` queue + durable DB sweeper)
    - Emits order:created to restaurant + admin via Socket.io
    - Returns order.id + razorpay_order_id to frontend
        |
@@ -74,7 +75,7 @@ delivery_fee  = distance-based:
                 2-5km   → Rs22
                 > 5km   → Rs25
                 (max Rs25)
-tax_amount    = item_subtotal * 0.05 (5% GST)
+tax_amount    = item_subtotal * 0.02 (2% GST)
 platform_fee  = min(PLATFORM_FEE config, Rs5)
 discount      = coupon discount (if applicable)
 total_amount  = item_subtotal + delivery_fee + platform_fee + tax_amount - discount
@@ -109,16 +110,14 @@ total_amount  = item_subtotal + delivery_fee + platform_fee + tax_amount - disco
 
 ## Scenario: Payment Succeeds + Restaurant Does Not Respond
 
-**NOT IMPLEMENTED.** There is no timeout mechanism. If a restaurant never accepts or rejects, the order stays in `pending` or `restaurant_confirmed` indefinitely. No auto-cancel, no auto-refund. This is a known production gap.
+**Implemented via `order-timeout` queue + durable DB sweeper (`backend/src/jobs/sweeper.ts`).** Every 60 seconds, unaccepted `pending` orders older than 10 minutes are atomically auto-cancelled (`status: cancelled`, `cancelled_by: system`), item stock is restored, `AdminAuditLog` records `ORDER_TIMEOUT_AUTO_CANCEL` (`admin_id: null`), and captured online payments trigger an idempotent Razorpay refund via `refundQueue`.
 
 ---
 
 ## Scenario: Payment Fails
 
-- Razorpay Checkout SDK handles failure on client side
-- If customer closes/abandons: `verify-payment` is never called
-- DB Order record remains with `payment_status: "processing"` and `status: "pending"`
-- **These orphaned orders are never cleaned up** (no background job)
+- Razorpay Checkout SDK handles failure on client side (`payment.failed` webhook or client dismissal)
+- Unpaid online orders (`payment_method != cod`, `payment_status in [pending, processing, failed]`) older than 30 minutes are automatically cleaned up as `cancelled` with stock restored by `backend/src/jobs/sweeper.ts`
 
 ---
 
@@ -181,23 +180,23 @@ Default commission: 15%
 
 ## RazorpayX Payouts (Delivery Partners)
 
-**PARTIALLY IMPLEMENTED.** The `DeliveryAssignment` table has `payout_status`, `payout_reference_id`, `payout_idempotency_key` fields. The `payment.controller.ts` has logic for RazorpayX payouts. However, **automatic delivery partner payout is not triggered in the order lifecycle**. Payouts must be manually initiated via admin or a batch job (not yet implemented).
+**Automated via `payout.service.ts` + `payoutQueue`.** Delivery fee / minimum Rs30 base earning (`max(30, calculated)`) is locked atomically with `payout_status = 'processing'` using an idempotency key upon delivery completion (`PUT /api/orders/:id/status` with `status: 'delivered'`) and reconciled via `payout.processed` / `payout.failed` RazorpayX webhooks. Missing RazorpayX credentials return retryable errors for BullMQ backoff, while missing bank/IFSC details fail gracefully without throwing.
 
 ---
 
 ## Webhook Handler
 
-`POST /api/payment/webhook` — Raw body required for HMAC verification.
+`POST /api/payment/webhook` — Raw body required for HMAC verification (`index.ts`).
 
 Handled events:
-- `payment.captured` — Updates payment_status to success
+- `payment.captured` — Atomically confirms online payment via `confirmPaidOrder` (`payment_status = success`), or auto-refunds if order already timed out/cancelled
 - `payment.failed` — Updates payment_status to failed
-- `route.transfer.processed` — Updates razorpay_transfer_id
+- `route.transfer.processed` — Updates razorpay_transfer_id / settlement tracking
 - `route.transfer.reversed` — Updates reversal_status
 - `payout.processed` — Updates delivery assignment payout_status
 - `payout.failed` — Updates payout_failure_reason
 
-**Signature verification:** `X-Razorpay-Signature` HMAC-SHA256 with `RAZORPAY_WEBHOOK_SECRET`
+**Signature verification:** Constant-time `X-Razorpay-Signature` HMAC-SHA256 verification with `RAZORPAY_WEBHOOK_SECRET` + event-ID idempotency deduplication via Redis/DB.
 
 ---
 
@@ -215,8 +214,5 @@ Handled events:
 
 | Gap | Severity | Status |
 |---|---|---|
-| No restaurant response timeout / auto-cancel | HIGH | NOT IMPLEMENTED |
-| Orphaned orders (failed payments) never cleaned up | MEDIUM | NOT IMPLEMENTED |
-| Delivery partner payout not automated | MEDIUM | PARTIAL |
-| No customer-facing refund status notification (only DB update) | LOW | NOT IMPLEMENTED |
-| Transfer not created if restaurant Route not ready (silent failure) | MEDIUM | KNOWN |
+| Live RazorpayX env & Route settlement verification in dashboard | MEDIUM | Needs production dashboard audit |
+| Transfer skipped if restaurant Route account not yet activated | LOW | Restaurant notifies via RouteOnboardingModal |

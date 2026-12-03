@@ -1,7 +1,7 @@
 ﻿# Product Requirements Document — Tastifyy
 
 ```
-Last Updated: 2026-11-23
+Last Updated: 2026-12-03
 Source of Truth: Current codebase + original PRD v2.1
 Status: Current (reflects what is actually built)
 ```
@@ -50,27 +50,26 @@ Single Backend API (tastifyy.onrender.com)
 | Role | Platform | Purpose |
 |---|---|---|
 | Customer | Website + Mobile | Browse restaurants, order food, track delivery |
-| Restaurant Partner | Website (primary) + Mobile (basic) | Manage menu, accept orders, view earnings |
-| Delivery Partner | Mobile (primary) + Website | Accept deliveries, mark completion, earn |
-| Admin | Website | Approve partners, manage platform, handle support |
+| Restaurant Partner | Website + Mobile | Manage menu, add-ons, hours, analytics, accept orders, view earnings |
+| Delivery Partner | Mobile (primary) + Website | Accept/claim deliveries, share live GPS, mark completion, earn |
+| Admin | Website + Mobile | Approve partners, manage payouts/support/config, audit platform |
 
 ---
 
 ## Current Product (IMPLEMENTED)
 
 ### Customer
-- Registration via email/password or Google OAuth
-- OTP login via phone (mobile)
-- Restaurant discovery and search
-- Full menu browsing with customizations
+- Registration via email/password or Google OAuth (with phone completion)
+- OTP login via phone (Redis TTL + in-memory dev fallback)
+- Restaurant discovery, favorites, offers showcase (`/offers`), and search
+- Full menu browsing with customizations and pricing
 - Cart and checkout (Razorpay online + COD)
-- Coupon application
-- Real-time order tracking via Socket.io
-- Delivery OTP confirmation
-- Order history and details
-- Ratings and reviews
+- Coupon application with per-user & total cap validation
+- Real-time order tracking via Socket.io + in-app Notification Inbox (Web & Mobile)
+- Delivery OTP confirmation and pending pre-prep order cancellation
+- Order history, details, ratings, and reviews
 - Support ticket creation
-- Basic AI food recommendations (mock NLP)
+- AI food recommendations (rule-based dish matcher + optional live Gemini via `GEMINI_API_KEY`)
 
 ### Restaurant Partner
 - Multi-step onboarding with document uploads
@@ -113,9 +112,9 @@ Single Backend API (tastifyy.onrender.com)
 
 ## Payment Model
 
-- **Customer pays:** item price + delivery fee (Rs20-25) + platform fee (capped Rs5) + 5% tax - discount
+- **Customer pays:** item price + delivery fee (Rs20-25) + platform fee (capped Rs5) + 2% tax - discount
 - **Restaurant receives:** item subtotal - Tastifyy commission (default 15%) - restaurant's discount share
-- **Delivery partner receives:** delivery fee (gross, payout not yet automated)
+- **Delivery partner receives:** `max(Rs30, delivery_fee)` base earning with automated RazorpayX payout trigger on delivery
 - **Tastifyy earns:** platform fee + commission from restaurants
 
 Payment flow uses Razorpay Standard Checkout with Razorpay Route for automatic splits.
@@ -151,22 +150,18 @@ Cancellation at any stage triggers automatic refund if payment was captured.
 | Auth OTP | BlackSMS SMS | IMPLEMENTED |
 | Delivery OTP | BlackSMS SMS | IMPLEMENTED |
 | Order status updates | Socket.io | IMPLEMENTED |
-| Push notifications (order events) | FCM | PARTIAL (needs production credential) |
-| In-app notification inbox | — | NOT IMPLEMENTED |
+| Push notifications (order events) | FCM | CONFIG-GATED (code wired; requires production Firebase / `google-services.json` credentials) |
+| In-app notification inbox | Socket.io + REST | IMPLEMENTED (Web dropdown + Mobile inbox screen) |
 
 ---
 
-## Known Platform Gaps (Current Product vs Ideal)
+## Operational Cutover Items
 
-| Gap | Priority |
+| Item | Priority |
 |---|---|
-| Restaurant order timeout with auto-refund | HIGH |
-| OTP durability (Redis) | HIGH |
-| FCM push in production (missing key) | HIGH |
-| Customer order cancellation | MEDIUM |
-| Automated delivery payout | MEDIUM |
-| Notification inbox UI | MEDIUM |
-| Real LLM for AI recommendations | LOW |
+| Provision `REDIS_URL` & verify `FIREBASE_SERVICE_ACCOUNT_KEY` / `GOOGLE_SERVICES_JSON` in prod | HIGH |
+| Verify Razorpay webhook `/api/payment/webhook` & RazorpayX / Route live settlement | HIGH |
+| HTML escaping / strict sanitization audit on free-text UI inputs | LOW |
 
 ---
 
@@ -177,11 +172,9 @@ These are NOT implemented in any form:
 - **Tastifyy Coins** — Loyalty/rewards program
 - **Group Orders** — Multiple customers, one order
 - **Subscription Plans** — Monthly customer passes
-- **Advanced AI** — Real LLM-powered recommendations (Gemini/OpenAI)
 - **Tastifyy Pay** — Integrated wallet
 - **Multi-language** — Hindi + regional languages
-- **Dark Mode** — UI theme
-- **Advanced Analytics** — Restaurant-level detailed analytics dashboard
+- **Dark Mode** — Full dark theme parity across all customer web screens
 
 ---
 
@@ -189,11 +182,11 @@ These are NOT implemented in any form:
 
 | Requirement | Target | Status |
 |---|---|---|
-| API response time | < 500ms (p95) | Not measured |
-| Uptime | 99.5%+ | Render free tier limitations |
+| API response time | < 500ms (p95) | Healthy in live `/health` probes (not formally load tested) |
+| Uptime | 99.5%+ | Recommend non-sleeping Render tier for production |
 | Concurrent WebSocket connections | 1000+ | Not load tested |
 | File upload size | 5MB max | IMPLEMENTED |
-| Rate limiting | 100 req/15min/IP | IMPLEMENTED |
+| Rate limiting | 1000 req/15min/IP (60 req/15min auth) | IMPLEMENTED |
 
 ---
 

@@ -1,7 +1,7 @@
 ﻿# Functionality — Tastifyy
 
 ```
-Last Updated: 2026-09-12
+Last Updated: 2026-12-03
 Source of Truth: Current codebase
 Status: Current
 ```
@@ -17,8 +17,8 @@ Legend: IMPLEMENTED | PARTIAL | BROKEN | PLANNED
 | **Registration** (email+password) | IMPLEMENTED | Via /auth/register |
 | **Login** (email+password) | IMPLEMENTED | Returns custom JWT |
 | **Google Login** | IMPLEMENTED | Existing user: signs in. New user: redirects to /customer/register with pre-filled email/name |
-| **OTP Login** (phone) | IMPLEMENTED (mobile only) | In-memory store — not durable across restarts |
-| **Logout** | IMPLEMENTED | Clears localStorage token |
+| **OTP Login** (phone) | IMPLEMENTED | Redis-backed when `REDIS_URL` is set; TTL in-memory fallback without Redis |
+| **Logout** | IMPLEMENTED | Server-side JWT revocation blacklist (`REDIS_URL` / TTL) + local store clear |
 | **Session Persistence** | IMPLEMENTED | initAuth() validates token on mount via GET /auth/me |
 | **Profile View** | IMPLEMENTED | Name, phone, email, DOB, photo |
 | **Profile Edit** | IMPLEMENTED | Name, phone, email, DOB |
@@ -44,11 +44,13 @@ Legend: IMPLEMENTED | PARTIAL | BROKEN | PLANNED
 | **Order Rating** | IMPLEMENTED | Food, restaurant, delivery ratings after delivery |
 | **Review Submission** | IMPLEMENTED | Via /api/reviews |
 | **Support Ticket** | IMPLEMENTED | Create and list tickets |
-| **AI Recommendations** | PARTIAL | Mock NLP (regex, no LLM). Mobile only (Assistant screen) |
-| **Cuisines Page** | PARTIAL | Page exists, limited data |
-| **Offers Page** | PARTIAL | Page exists, limited data |
+| **AI Recommendations** | IMPLEMENTED | Rule-based dish matcher + optional live Gemini (`GEMINI_API_KEY`) on Web & Mobile |
+| **Cuisines Page** | IMPLEMENTED | Dynamic cuisine discovery + filters backed by live restaurants |
+| **Offers Page** | IMPLEMENTED | Dedicated `Offers` screen fed by `GET /api/customer/offers` + one-tap copy |
+| **Favorites** | IMPLEMENTED | Save/remove favorites across Web & Mobile (`useFavoriteStore`) |
+| **Order Cancellation** | IMPLEMENTED | Customer cancel permitted while `pending` or `restaurant_confirmed` before `preparing` |
 | **About Page** | IMPLEMENTED | Static info page |
-| **FCM Push Notifications** | PARTIAL | Backend sends if FIREBASE_SERVICE_ACCOUNT_KEY set, otherwise console log |
+| **FCM Push Notifications** | PARTIAL | Backend Firebase Admin + mobile channel/token registration wired; requires `FIREBASE_SERVICE_ACCOUNT_KEY` & `GOOGLE_SERVICES_JSON` in prod |
 
 ---
 
@@ -73,7 +75,9 @@ Legend: IMPLEMENTED | PARTIAL | BROKEN | PLANNED
 | **Accept Order** | IMPLEMENTED | Sets status to restaurant_confirmed → triggers delivery assignment |
 | **Reject Order** | IMPLEMENTED | Triggers automatic refund if payment was made |
 | **Update Order Status** | IMPLEMENTED | preparing, ready transitions |
-| **Transactions/Earnings** | PARTIAL | Lists delivered orders, mock 7-day payout logic (not real Razorpay settlement tracking) |
+| **Transactions/Earnings** | IMPLEMENTED | DB-backed net settlement, commission & discount breakdown |
+| **Analytics & Reviews** | IMPLEMENTED | Restaurant revenue/top-items analytics & customer review feed (Web + Mobile) |
+| **Add-ons & Variants** | IMPLEMENTED | Option groups, add-ons, operating hours modal & CSV menu bulk import (Mobile + Web) |
 | **Razorpay Route Onboarding** | IMPLEMENTED | Linked account, stakeholder, product config, bank account steps |
 
 ---
@@ -88,8 +92,8 @@ Legend: IMPLEMENTED | PARTIAL | BROKEN | PLANNED
 | **Login** | IMPLEMENTED | Email/password (website) / OTP (mobile) |
 | **Toggle Online/Offline** | IMPLEMENTED | is_online flag |
 | **View Active Order** | IMPLEMENTED | Currently assigned order |
-| **Delivery Assignment** | IMPLEMENTED | Automatic proximity-based (Haversine), forced assignment |
-| **Live Location Update** | IMPLEMENTED | Socket.io update_location event → relayed to customer |
+| **Delivery Assignment** | IMPLEMENTED | Proximity-first Haversine assignment + pull-claim available feed (`>= Rs30` base earning) |
+| **Live Location Update** | IMPLEMENTED | Socket.io `update_location` verified against active assignment -> relayed to customer room |
 | **Order Status Update** | IMPLEMENTED | picked_up → out_for_delivery → delivered |
 | **Delivery OTP Entry** | IMPLEMENTED | Required to mark as delivered |
 | **Earnings View** | IMPLEMENTED | Basic earnings summary |
@@ -121,25 +125,24 @@ Legend: IMPLEMENTED | PARTIAL | BROKEN | PLANNED
 | Feature | Website | Mobile App |
 |---|---|---|
 | Customer Login | YES | YES |
-| Customer Google Login | YES | YES (mobile OAuth flow) |
+| Customer Google Login | YES | YES (mobile OAuth flow + phone completion) |
 | Restaurant Discovery | YES | YES |
 | Cart + Checkout | YES | YES |
 | Order Tracking | YES | YES |
 | Delivery Partner Dashboard | YES | YES |
-| Restaurant Dashboard | YES | PARTIAL (basic) |
-| Admin Dashboard | YES | PARTIAL (shell only) |
-| AI Assistant | NO | YES |
+| Restaurant Dashboard | YES | YES |
+| Admin Dashboard | YES | YES |
+| AI Assistant | YES | YES |
 | OTP Login | YES | YES |
 
 ---
 
-## Known Broken/Untested Features
+## Known Production Env / Operational Dependencies
 
 | Feature | Status | Notes |
 |---|---|---|
-| OTP durability across server restarts | BROKEN | In-memory store |
-| FCM push in production | UNTESTED | Needs FIREBASE_SERVICE_ACCOUNT_KEY |
-| Coupon per-user limit enforcement | PARTIAL | max_uses_per_user exists in DB but not checked at order creation |
-| Real payout tracking for restaurants | PARTIAL | Mock logic based on order age |
-| Notification inbox for customers | NOT IMPLEMENTED | DB table exists but no UI |
-| Restaurant-side order expiry/timeout | NOT IMPLEMENTED | No auto-cancel if restaurant doesn't respond |
+| Redis OTP & BullMQ durability | CONFIG-GATED | Uses `REDIS_URL` + BullMQ when set; falls back to in-memory TTL + 60s DB `sweeper.ts` |
+| FCM push in production | CONFIG-GATED | Needs `FIREBASE_SERVICE_ACCOUNT_KEY` (Render) + `GOOGLE_SERVICES_JSON` (EAS) |
+| Real payout & Route settlement | IMPLEMENTED | Automated RazorpayX payout trigger on delivery & Route `on_hold` release (requires live RazorpayX env) |
+| Notification inbox | IMPLEMENTED | Customer header bell dropdown (Web) & Notifications screen + unread badge (Mobile) |
+| Restaurant-side order expiry/timeout | IMPLEMENTED | 10-minute durable DB sweeper (`sweeper.ts`) + `order-timeout` queue with auto-refund |

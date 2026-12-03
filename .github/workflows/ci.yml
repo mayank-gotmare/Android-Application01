@@ -185,6 +185,31 @@ jobs:
       - name: Verify TypeScript compilation
         run: npx tsc --noEmit
 
+      - name: Lint hardened Phase 6 mobile modules
+        run: >-
+          npx eslint
+          utils/pushNotifications.ts
+          utils/mediaUpload.ts
+          store/favoriteStore.ts
+          components/restaurant/AddonsManager.tsx
+          components/restaurant/CsvImportModal.tsx
+          components/restaurant/OperatingHoursModal.tsx
+          components/restaurant/OptionGroupForm.tsx
+          components/restaurant/PayoutSettlementCard.tsx
+          components/restaurant/RestaurantBrandingCard.tsx
+          components/restaurant/RouteOnboardingModal.tsx
+          components/restaurant/VariantsModal.tsx
+          components/admin/AdminAuditTab.tsx
+          components/admin/AdminConfigAndProfileTabs.tsx
+          components/admin/AdminPayoutsTab.tsx
+          components/admin/AdminSupportTab.tsx
+          components/admin/AdminUsersTab.tsx
+          'app/(customer)/offers.tsx'
+          'app/(restaurant)/analytics.tsx'
+
+      - name: Run mobile unit & regression tests
+        run: npm test
+
       - name: Verify Expo config, EAS profiles, arm64 ABI & Gradle JVM plugin
         env:
           EXPO_NO_TELEMETRY: '1'

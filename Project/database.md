@@ -1,7 +1,7 @@
-﻿# Database Schema — Tastifyy
+# Database Schema — Tastifyy
 
 ```
-Last Updated: 2026-09-12
+Last Updated: 2026-12-03
 Source of Truth: backend/prisma/schema.prisma
 Status: Current (fully synced with schema)
 ORM: Prisma | Database: Supabase PostgreSQL
@@ -349,7 +349,7 @@ Reconciled into `backend/prisma/schema.prisma` alongside reproducible baseline +
 ---
 
 ### `notifications`
-Notification inbox (not currently displayed in frontend).
+Notification inbox synced to both Web (`NotificationBell`) and Mobile (`Notifications` screen).
 | Column | Type | Notes |
 |---|---|---|
 | `id` | UUID PK | |
@@ -361,13 +361,13 @@ Notification inbox (not currently displayed in frontend).
 
 ---
 
-## Known Schema Issues / Concerns
+## Known Schema Notes & Hardening Status
 
-| Issue | Severity |
+| Note | Severity |
 |---|---|
-| `restaurant_partners.password_hash` exists but is unused (auth is via `users` table) | LOW (legacy) |
-| `notifications` table exists but frontend has no notification inbox UI | MEDIUM |
-| `DeliveryPartnerAvailability` table exists but not displayed in delivery partner UI | LOW |
-| OTP is stored in-memory, not in DB — lost on server restart | HIGH |
-| No `preferences` column on User despite PRD mentioning dietary preferences | LOW |
-| `custom_label` on Address is stored but not exposed in any frontend UI | LOW |
+| `restaurant_partners.password_hash` exists for legacy partner migration (primary auth uses `users`) | LOW (legacy) |
+| `AdminAuditLog.admin_id` is nullable for automated `system` sweeper actions | INFO |
+| `notifications` table powers both Web & Mobile live inbox dropdown/screen | RESOLVED |
+| Sensitive bank/Aadhaar/PAN fields encrypted with AES-256-GCM at rest (`PII_ENCRYPTION_KEY`) | HARDENED |
+| `REDIS_URL` recommended in production so OTP & JWT revocation TTLs survive Render restarts | OPERATIONAL |
+| No `preferences` column on User (dietary matching inferred from `menu_items.is_veg` & history) | LOW |

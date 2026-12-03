@@ -1,7 +1,7 @@
 # Architecture — Tastifyy
 
 ```
-Last Updated: 2026-12-01
+Last Updated: 2026-12-03
 Source of Truth: Current codebase + live production probes
 Status: Current
 ```
@@ -51,7 +51,8 @@ tastifyy/
 │   │   └── utils/            # prisma, supabase, jwt, storage
 │   ├── prisma/
 │   │   └── schema.prisma     # Source of truth for DB schema
-│   └── dist/                 # Compiled JS (committed, Render runs this)
+│   ├── dist/                 # Compiled JS (committed, Render runs this)
+│   └── ...                   # (Compiled dist mirrors src/)
 ├── website/          # React 19 + Vite + TypeScript
 │   └── src/
 │       ├── App.tsx            # Router setup + Google OAuth provider
@@ -301,15 +302,17 @@ BLACKSMS_AUTH_KEY         — BlackSMS access token
 BLACKSMS_SENDER_ID        — BlackSMS sender ID
 CORS_ORIGIN               — Comma-separated allowed origins
 PORT                      — Server port (default 5000)
-FIREBASE_SERVICE_ACCOUNT_KEY — FCM (not yet set in production)
-REDIS_URL                 — Redis connection (planned, not yet implemented)
+FIREBASE_SERVICE_ACCOUNT_KEY — FCM (set on Render for live push)
+REDIS_URL                    — Managed Redis URL for persistent BullMQ queues, OTPs & JWT blacklist (optional in dev; falls back to in-memory)
+PII_ENCRYPTION_KEY           — 64-hex AES-256-GCM key for bank/Aadhaar/PAN encryption at rest
+GEMINI_API_KEY               — Optional Gemini model key for live AI recommendations
 ```
 
 ---
 
 ## Background Job Architecture
 
-> **Current Implementation:** `backend/src/utils/redis.ts` and `backend/src/utils/memoryQueue.ts` provide in-memory `MemoryRedis` and `MemoryQueue` substitutes (`smsQueue`, `notificationQueue`, `assignmentQueue`, `orderTimeoutQueue`, `whatsappQueue`) executed in-process on Express (`backend/src/jobs/workers.ts`) to avoid external Redis free-tier limits. Migrating `REDIS_URL` to a managed Redis instance is planned for persistence across Render restarts.
+> **Current Implementation:** `backend/src/utils/redis.ts` and `backend/src/utils/memoryQueue.ts` automatically connect to **Redis / BullMQ** whenever `REDIS_URL` is configured, falling back to in-memory `MemoryRedis` and `MemoryQueue` (`smsQueue`, `notificationQueue`, `assignmentQueue`, `orderTimeoutQueue`, `whatsappQueue`, `payoutQueue`, `refundQueue`) when `REDIS_URL` is unset. In addition, `backend/src/jobs/sweeper.ts` runs a durable PostgreSQL interval sweeper every 60 seconds to auto-cancel overdue pending orders (10m) and abandoned unpaid online checkouts (30m) even across server restarts.
 
 ---
 

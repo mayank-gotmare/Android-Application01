@@ -1,7 +1,7 @@
 # Rules — Tastifyy
 
 ```
-Last Updated: 2026-09-12
+Last Updated: 2026-12-03
 Source of Truth: Current codebase + business requirements
 Status: Current
 ```
@@ -33,8 +33,8 @@ Status: Current
 
 ### OTP
 - OTP is 6 digits, valid for 5 minutes
-- OTP stored in-memory (`Map`) — server restart invalidates all OTPs
-- OTP verify: creates user if not exists (auto-registration via phone)
+- OTP stored in Redis (`REDIS_URL` with TTL in-memory fallback when absent); atomic send lock prevents spam & unlocks on dispatch failure
+- OTP verify: creates user if not exists (auto-registration via phone) using `crypto.timingSafeEqual`
 - Role mismatch at OTP verify: 403 FORBIDDEN
 
 ### Session
@@ -44,8 +44,8 @@ Status: Current
 - Mobile: token stored in AsyncStorage
 
 ### Logout
-- Backend: `POST /auth/logout` (currently just acknowledges — no server-side token blacklisting)
-- Frontend: clears localStorage/AsyncStorage + Zustand state
+- Backend: `POST /auth/logout` revokes active JWT `jti`/token in Redis (`isTokenRevoked` enforced in Passport & Socket.IO)
+- Frontend: clears localStorage/AsyncStorage + Zustand UI session state without deleting active DB orders
 
 ---
 
@@ -85,13 +85,13 @@ Status: Current
 - If refund fails: order status rolls back; 500 returned to restaurant
 
 ### Cancellation
-- Customer cannot cancel via API (no customer-facing cancel endpoint implemented)
+- Customer can cancel via `PUT /api/orders/:id/status { status: "cancelled" }` only while `status` is `pending` or `restaurant_confirmed` (before `preparing` starts)
 - Restaurant and admin can cancel
-- Cancellation triggers automatic refund + stock restoration
-- `cancelled_by` field records who cancelled
+- Cancellation triggers automatic refund (via `refundQueue`) + stock restoration
+- `cancelled_by` field records who cancelled (`customer`, `restaurant`, `admin`, `system`)
 
 ### Restaurant Timeout
-- **NOT IMPLEMENTED** — No auto-cancel or auto-refund if restaurant does not respond
+- **Implemented (`sweeper.ts` + `order-timeout` queue):** Unaccepted `pending` orders exceeding 10 minutes are atomically auto-cancelled (`cancelled_by: system`), stock restored, and online payments auto-refunded
 
 ### Delivery
 - `delivered` transition requires valid 4-digit OTP from customer's SMS
@@ -121,8 +121,8 @@ Status: Current
 - Razorpay Route transfer held (`on_hold: 1`) until released
 
 ### Failed Payment
-- No action from backend (payment never verified)
-- Orphaned order remains in DB with payment_status=processing (not cleaned up)
+- Payment never verified keeps online order hidden from restaurant active feed
+- Durable `sweeper.ts` automatically cancels abandoned unpaid online checkouts older than 30 minutes and restores stock
 
 ### Refund
 - Triggered automatically on cancellation/rejection if payment_status === success
@@ -152,8 +152,8 @@ Status: Current
 - Delivery partner ownership verified by looking up `DeliveryPartner.user_id === user.id`
 
 ### Rate Limiting
-- 100 requests / 15 minutes / IP (global)
-- 20 requests / 15 minutes / IP (auth routes)
+- 1000 requests / 15 minutes / IP (global)
+- 60 requests / 15 minutes / IP (auth routes; `/` and `/health` exempt)
 - `trust proxy: 1` required on Render (single hop)
 - Setting `trust proxy: true` (boolean) causes `ERR_ERL_PERMISSIVE_TRUST_PROXY` — use integer `1`
 
@@ -191,13 +191,12 @@ Status: Current
 - Configurable per restaurant
 
 ### Coupon
-- max_uses_per_user enforced (default: 1 per user)
-- min_order_value must be met
-- max_discount_cap applied to percentage coupons
-- Valid date range enforced
+- `max_uses_per_user` & `max_uses_total` enforced at both `/validate-coupon` and order creation (`coupon.service.ts`)
+- `min_order_value` must be met
+- `max_discount_cap` applied to percentage coupons
+- Valid date range (`valid_from`..`valid_until`) enforced
 
 ### Delivery Assignment
-- Forced assignment — closest available, online delivery partner
-- Partner must have status=active, is_online=true
-- Partner must have no active assignment (status in [accepted, picked_up])
-- Assignment created with status=accepted (no partner consent in current MVP)
+- Proximity-first Haversine matching + pull-claim `available` feed when unaccepted
+- Partner must have `status=active`, `is_online=true`
+- Atomically claims order into `rider_assigned` with `max(Rs30, delivery_fee)` minimum rider earning

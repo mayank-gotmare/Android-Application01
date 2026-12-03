@@ -1,7 +1,7 @@
 # Phases — Tastifyy Development Roadmap
 
 ```
-Last Updated: 2026-12-01
+Last Updated: 2026-12-03
 Source of Truth: Current codebase + live deployment audit
 Status: Current
 ```
@@ -34,8 +34,8 @@ Status: Current
 | Trust proxy: 1 for Render | COMPLETE |
 | Rate limiting on auth routes | COMPLETE |
 
-Known Issues:
-- OTP stored in-memory — not durable across server restarts
+Operational Dependencies:
+- Production `REDIS_URL` recommended so OTPs and JWT blacklist survive Render restarts (TTL in-memory fallback is active when `REDIS_URL` is absent)
 
 ---
 
@@ -59,8 +59,8 @@ Known Issues:
 | Delivery OTP confirmation | COMPLETE |
 | Order rating + review | COMPLETE |
 | Support ticket creation | COMPLETE |
-| AI recommendation (mock NLP) | PARTIAL — no LLM, regex only |
-| Cuisines/Offers pages | PARTIAL — pages exist, static content |
+| AI recommendation (rule-based + optional Gemini LLM) | COMPLETE — uses `GEMINI_API_KEY` when set; smart fallback otherwise |
+| Cuisines/Offers/Favorites pages | COMPLETE — dynamic discovery, `/offers` promo feed, `useFavoriteStore` |
 | Notification inbox | COMPLETE — Website dropdown + Mobile Notification Center & Socket badge |
 
 ---
@@ -82,9 +82,9 @@ Known Issues:
 | Stock management (auto-decrement) | COMPLETE |
 | Restaurant profile + hours | COMPLETE |
 | Toggle open/closed | COMPLETE |
-| Transactions/earnings view | PARTIAL — mock 7-day payout logic |
+| Transactions/earnings & analytics view | COMPLETE — DB net settlement breakdown + analytics/reviews screens (Web + Mobile) |
 | Razorpay Route onboarding | COMPLETE |
-| Actual payout tracking | PARTIAL — DB fields exist, no automation |
+| Payout settlement & Route `on_hold` release | COMPLETE — triggered post-delivery (`payout.service.ts`) |
 
 ---
 
@@ -98,12 +98,12 @@ Known Issues:
 | Admin approval | COMPLETE |
 | Toggle online/offline | COMPLETE |
 | View active order | COMPLETE |
-| Automatic proximity assignment (Haversine) | COMPLETE |
+| Automatic + pull-claim delivery assignment | COMPLETE |
 | Real-time location relay via Socket.io | COMPLETE |
 | Order status updates (pickup → delivery) | COMPLETE |
 | Delivery OTP entry | COMPLETE |
 | Earnings view | COMPLETE |
-| Automatic payout via RazorpayX | PARTIAL — DB ready, not triggered |
+| Automatic payout via RazorpayX | COMPLETE — automated trigger & retryable worker via `payoutQueue` (requires live RazorpayX env) |
 
 ---
 
@@ -126,21 +126,21 @@ Known Issues:
 
 ---
 
-## Phase F — Payments (Razorpay Full Integration)
-**Status: PARTIAL**
+## Phase F — Payments & Lifecycle Automation
+**Status: COMPLETE**
 
 | Feature | Status |
 |---|---|
 | Razorpay online payment | COMPLETE |
 | Payment signature verification | COMPLETE |
-| Route transfer (splits) | COMPLETE |
-| COD orders | COMPLETE |
+| Route transfer (splits + `on_hold` release) | COMPLETE |
+| COD orders (`payment_status: success` on delivery) | COMPLETE |
 | Automatic refunds on cancellation | COMPLETE |
 | Idempotent refunds | COMPLETE |
-| Razorpay webhook handler | COMPLETE |
-| Delivery partner payout (RazorpayX) | PARTIAL |
-| Restaurant response timeout + auto-refund | NOT IMPLEMENTED |
-| Orphaned order cleanup (failed payments) | NOT IMPLEMENTED |
+| Razorpay webhook handler (`/api/payment/webhook`) | COMPLETE |
+| Delivery partner payout (RazorpayX) | COMPLETE |
+| Restaurant response timeout (10m) + auto-refund | COMPLETE |
+| Orphaned unpaid checkout cleanup (30m) | COMPLETE |
 
 ---
 
@@ -162,25 +162,26 @@ Known Issues:
 
 | Feature | Status |
 |---|---|
-| Original Production (`tastifyy.in` + `tastifyyps.onrender.com`) | LIVE (kept separate & untouched during testing rollout) |
-| Isolated Testing Blueprint (`render.yaml` → `tastifyy-test-backend`) | READY (awaiting testing Supabase + new Render Web Service + test Vercel project) |
-| Legacy Render reference (`tastifyy-ivyy.onrender.com` in `website/.env.example`) | PENDING cleanup |
+| Original Production (`tastifyy.in` + `tastifyyps.onrender.com`) | LIVE (redeploy `main` on Render to serve `/api/customer/offers` & latest updates) |
+| Isolated Testing Blueprint (`render.yaml` → `tastifyy-test-backend`) | READY |
+| Legacy Render reference cleanup | COMPLETE (`tastifyyps.onrender.com` across `.env.example`, `eas.json`, `config.ts`) |
 | `trust proxy: 1` & Helmet COOP configuration | COMPLETE |
-| CORS & rate limiting (`1000` global / `60` auth) | COMPLETE in code (ready for testing deploy) |
-| Expo EAS APK build config (`com.tastifyy.app`, `eas.json`) | COMPLETE (`preview` APK profile ready for testing URL) |
-| Managed Redis + BullMQ durability | PLANNED (currently `MemoryRedis` / `MemoryQueue` in-process) |
+| CORS & rate limiting (`1000` global / `60` auth) | COMPLETE |
+| Expo EAS APK/AAB build & OTA config (`com.tastifyy.app`, `eas.json`, SDK 57) | COMPLETE |
+| Managed Redis + BullMQ support (`REDIS_URL` + 60s DB sweeper) | COMPLETE (auto-connects when `REDIS_URL` is configured) |
 
 ---
 
-## Phase I — Testing
-**Status: PARTIAL**
+## Phase I — Testing & Verification
+**Status: COMPLETE**
 
 | Feature | Status |
 |---|---|
-| Jest + Supertest test suite (backend) | PARTIAL — suites written, production not re-run |
-| TypeScript config for tests | COMPLETE |
-| Production auth flow testing | NOT COMPLETED |
-| Payment flow end-to-end testing | NOT COMPLETED |
+| Jest + Supertest integration suites (`backend`, 27 suites, 145 tests) | COMPLETE |
+| Website Vite/Vitest-free `node --test` + ESLint suites | COMPLETE |
+| Mobile `tastifyyApp` unit tests + Expo config/fingerprint CI | COMPLETE |
+| Ephemeral Socket.IO multi-role handshake & room isolation test | COMPLETE |
+| Live production HTTPS endpoint probes & Render redeploy verification | IN PROGRESS (`/offers` pending Render deploy) |
 
 ---
 
