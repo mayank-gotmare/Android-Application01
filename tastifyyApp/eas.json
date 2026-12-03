@@ -26,10 +26,22 @@
       "channel": "production",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://tastifyyps.onrender.com/api",
+        "EXPO_PUBLIC_SOCKET_URL": "https://tastifyyps.onrender.com",
+        "EXPO_PUBLIC_RAZORPAY_KEY_ID": "rzp_live_TZC1run9mBe0iI",
+        "EXPO_PUBLIC_GOOGLE_CLIENT_ID": "1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com"
       }
     },
     "production": {
-      "channel": "production"
+      "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://tastifyyps.onrender.com/api",
+        "EXPO_PUBLIC_SOCKET_URL": "https://tastifyyps.onrender.com",
+        "EXPO_PUBLIC_RAZORPAY_KEY_ID": "rzp_live_TZC1run9mBe0iI",
+        "EXPO_PUBLIC_GOOGLE_CLIENT_ID": "1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com"
+      }
     }
   },
   "submit": {

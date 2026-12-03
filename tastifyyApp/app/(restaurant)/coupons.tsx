@@ -7,7 +7,6 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
   Switch,
   Modal,
   RefreshControl,
@@ -19,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 interface Coupon {
   id: string;
@@ -50,6 +50,16 @@ export default function RestaurantCouponsScreen() {
   const [maxDiscountCap, setMaxDiscountCap] = useState('');
   const [maxUsesPerUser, setMaxUsesPerUser] = useState('1');
   const [maxUsesTotal, setMaxUsesTotal] = useState('100');
+  const [validUntil, setValidUntil] = useState('');
+
+  const applyExpiryPreset = (days: number | null) => {
+    if (!days) {
+      setValidUntil('');
+      return;
+    }
+    const target = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+    setValidUntil(target.toISOString().slice(0, 10));
+  };
 
   const fetchCoupons = async () => {
     try {
@@ -87,7 +97,7 @@ export default function RestaurantCouponsScreen() {
       setCoupons((prev) =>
         prev.map((c) => (c.id === coupon.id ? { ...c, is_active: coupon.is_active } : c))
       );
-      Alert.alert('Error', 'Failed to toggle coupon status');
+      popup.error('Error', 'Failed to toggle coupon status');
     }
   };
 
@@ -99,21 +109,36 @@ export default function RestaurantCouponsScreen() {
     setMaxDiscountCap('');
     setMaxUsesPerUser('1');
     setMaxUsesTotal('100');
+    setValidUntil('');
     setShowModal(false);
   };
 
   const handleCreateCoupon = async () => {
     if (!code.trim()) {
-      Alert.alert('Required', 'Please enter a coupon code (e.g. FLAT50)');
+      popup.alert('Required', 'Please enter a coupon code (e.g. FLAT50)', 'warning');
       return;
     }
     if (!discountValue || isNaN(Number(discountValue)) || Number(discountValue) <= 0) {
-      Alert.alert('Required', 'Please enter a valid discount value');
+      popup.alert('Required', 'Please enter a valid discount value', 'warning');
       return;
     }
     if (!minOrderValue || isNaN(Number(minOrderValue)) || Number(minOrderValue) < 0) {
-      Alert.alert('Required', 'Please enter a minimum order value');
+      popup.alert('Required', 'Please enter a minimum order value', 'warning');
       return;
+    }
+
+    let resolvedValidUntil: string | null = null;
+    if (validUntil.trim()) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(validUntil.trim())) {
+        popup.alert('Invalid Date', 'Expiry date must use YYYY-MM-DD format.', 'warning');
+        return;
+      }
+      const parsed = new Date(`${validUntil.trim()}T23:59:59.000Z`);
+      if (Number.isNaN(parsed.getTime()) || parsed <= new Date()) {
+        popup.alert('Invalid Date', 'Expiry date must be in the future.', 'warning');
+        return;
+      }
+      resolvedValidUntil = parsed.toISOString();
     }
 
     setSubmitting(true);
@@ -126,18 +151,19 @@ export default function RestaurantCouponsScreen() {
         max_discount_cap: maxDiscountCap ? Number(maxDiscountCap) : null,
         max_uses_per_user: Number(maxUsesPerUser) || 1,
         max_uses_total: Number(maxUsesTotal) || 100,
+        valid_until: resolvedValidUntil,
       };
 
       const res = await api.post('/coupons', payload);
       if (res.data?.success) {
         setCoupons((prev) => [res.data.data, ...prev]);
         resetForm();
-        Alert.alert('Success', 'Coupon created successfully!');
+        toast.success('Coupon Published', 'Customers can apply this offer at checkout.');
       } else {
-        Alert.alert('Error', res.data?.error?.message || 'Failed to create coupon');
+        popup.error('Error', res.data?.error?.message || 'Failed to create coupon');
       }
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to create coupon');
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to create coupon');
     } finally {
       setSubmitting(false);
     }
@@ -247,7 +273,11 @@ export default function RestaurantCouponsScreen() {
                     </Text>
                   </View>
                   <Text style={styles.fundingBadge}>
-                    {coupon.funded_by === 'restaurant' ? 'Store Funded' : 'Platform'}
+                    {coupon.valid_until
+                      ? `Exp ${new Date(coupon.valid_until).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}`
+                      : coupon.funded_by === 'restaurant'
+                      ? 'Store Funded'
+                      : 'Platform'}
                   </Text>
                 </View>
               </View>
@@ -397,6 +427,32 @@ export default function RestaurantCouponsScreen() {
                 </View>
               </View>
 
+              <Text style={styles.label}>Expiry Date (Optional • Default 30 days)</Text>
+              <View style={styles.presetRow}>
+                {[
+                  { days: 7, label: '+7 Days' },
+                  { days: 14, label: '+14 Days' },
+                  { days: 30, label: '+30 Days' },
+                  { days: null, label: 'Default' },
+                ].map((opt) => (
+                  <TouchableOpacity
+                    key={opt.label}
+                    style={styles.presetChip}
+                    onPress={() => applyExpiryPreset(opt.days)}
+                  >
+                    <Text style={styles.presetChipText}>{opt.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <TextInput
+                style={styles.input}
+                placeholder="YYYY-MM-DD (e.g. 2026-12-31)"
+                placeholderTextColor={BrandColors.textMuted}
+                value={validUntil}
+                onChangeText={setValidUntil}
+                maxLength={10}
+              />
+
               {/* Submit Button */}
               <TouchableOpacity
                 style={[styles.submitBtn, submitting && styles.btnDisabled]}
@@ -422,6 +478,25 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: BrandColors.background,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  presetChip: {
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.primaryLight,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  presetChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BrandColors.primaryDark,
   },
   header: {
     backgroundColor: BrandColors.surface,

@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TextInput, TouchableOpacity, Alert, FlatList, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, TextInput, TouchableOpacity, FlatList, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 export default function CustomerSupport() {
   const { orderId } = useLocalSearchParams();
@@ -31,7 +32,7 @@ export default function CustomerSupport() {
 
   const handleSubmit = async () => {
     if (!description.trim()) {
-      Alert.alert('Error', 'Please provide a description.');
+      popup.alert('Missing Description', 'Please describe the issue so our support team can assist.', 'warning');
       return;
     }
 
@@ -42,7 +43,7 @@ export default function CustomerSupport() {
         category,
         description
       });
-      Alert.alert('Success', 'Support ticket created. We will get back to you shortly.');
+      toast.success('Ticket Created', 'Our support team will reach out shortly.');
       setCategory('missing_item');
       setDescription('');
       fetchTickets();
@@ -50,7 +51,7 @@ export default function CustomerSupport() {
         router.back();
       }
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to create ticket');
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to create ticket');
     } finally {
       setSubmitting(false);
     }

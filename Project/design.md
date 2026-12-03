@@ -200,13 +200,14 @@ Status: Current (describes implemented design)
 | Restaurant Transactions | IMPLEMENTED | Earnings table |
 | Delivery Dashboard (web) | IMPLEMENTED | Active orders, location toggle |
 | Admin Dashboard (web) | IMPLEMENTED | KPIs, user/restaurant/order management |
-| Mobile Customer Home | IMPLEMENTED | Restaurant discovery |
-| Mobile Cart | IMPLEMENTED | Automatic default GPS delivery address creation/selection + manual change option, coupon, Razorpay/COD |
+| Mobile Customer Home | IMPLEMENTED | Restaurant discovery, Favorites chip filter, heart toggles, live ratings |
+| Mobile Cart | IMPLEMENTED | Automatic default GPS delivery address creation/selection + manual change option, flattened customizations, coupon, Razorpay key guard / COD |
 | Mobile Orders | IMPLEMENTED | Order history + detail |
 | Mobile Profile | IMPLEMENTED | Profile edit + address management |
-| Mobile Delivery Dashboard | IMPLEMENTED | Assignment, OTP confirmation, Sakoli 5km service zone check |
-| Notification inbox UI | IMPLEMENTED | Website bell dropdown + Mobile Notification Center (`/(customer)/notifications`) & header unread badge |
+| Mobile Delivery Dashboard | IMPLEMENTED | Assignment, OTP confirmation, Sakoli 5km service zone check (dead stub removed) |
+| Notification inbox UI | IMPLEMENTED | Website bell dropdown, Mobile Notification Center (`/(customer)/notifications`) & Android FCM push token registration + tap routing |
 | Dark mode | NOT IMPLEMENTED | Not in current design system |
-| Restaurant owner mobile dashboard | IMPLEMENTED | Live orders, menu/category CRUD with modal-scoped warnings, analytics, coupons |
+| Restaurant owner mobile dashboard | IMPLEMENTED | Live orders, menu/category CRUD, duplicate, variants, add-ons, CSV import, branding uploads, operating hours, 3-step Route KYC, full period analytics, coupon expiry, popups |
+| Mobile Admin Console | IMPLEMENTED | 10-tab parity console (Overview, Stores + KYC preview, Fleet, Orders, Users, Payouts/Refunds, Support Resolve modal, Audit & WhatsApp Alerts, Config, Profile) |
 | AI Assistant UI (mobile) | IMPLEMENTED | Center circular `#FF7900` stars icon button (`sparkles`, no text) in customer bottom tab bar; structured FoodieBot layout with 6 default suggestion chips, cart add CTA & guest fallback |
-| Cuisines / Offers pages | PARTIAL | Pages exist, limited backend data |
+| Cuisines / Offers pages | IMPLEMENTED | Live `GET /api/customer/offers` coupon feed in Mobile Offers + popup/toast code selection; Cuisines discovery intact |

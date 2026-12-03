@@ -4,12 +4,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, router } from 'expo-router';
 import api from '../../../api/axios';
 import { useCartStore } from '../../../store/cartStore';
+import { useAuthStore } from '../../../store/authStore';
+import { useFavoriteStore } from '../../../store/favoriteStore';
 import FloatingCart from '../../../components/FloatingCart';
 import CustomizationModal from '../../../components/CustomizationModal';
 import { BrandColors } from '../../../constants/theme';
 
 export default function RestaurantMenu() {
   const { id } = useLocalSearchParams();
+  const { user } = useAuthStore();
+  const { favoriteIds, loaded: favLoaded, fetchFavorites, toggleFavorite } = useFavoriteStore();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
@@ -21,6 +25,12 @@ export default function RestaurantMenu() {
 
   const scrollViewRef = useRef<ScrollView>(null);
   const categoryRefs = useRef<{ [key: string]: number }>({});
+
+  useEffect(() => {
+    if (user?.role === 'customer' && !favLoaded) {
+      fetchFavorites();
+    }
+  }, [user?.role, favLoaded]);
 
   useEffect(() => {
     api.get(`/customer/restaurants/${id}/menu`)
@@ -38,6 +48,11 @@ export default function RestaurantMenu() {
   if (!data) return <View style={styles.center}><Text style={styles.errorText}>Restaurant not found</Text></View>;
 
   const { restaurant, menu } = data;
+  const isFavorite = favoriteIds.includes(restaurant.id);
+  const displayRating =
+    restaurant.rating && Number(restaurant.rating) > 0
+      ? `★ ${Number(restaurant.rating).toFixed(1)}${restaurant.reviews_count ? ` (${restaurant.reviews_count})` : ''}`
+      : '★ New';
 
   const handleAdd = (item: any) => {
     const groups = item.customization_groups || item.customizations || [];
@@ -101,6 +116,16 @@ export default function RestaurantMenu() {
           <TouchableOpacity style={styles.backBtnAbsolute} onPress={() => router.back()}>
             <Ionicons name="arrow-back" size={24} color={BrandColors.text} />
           </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.favBtnAbsolute}
+            onPress={() => toggleFavorite(restaurant.id, restaurant.name)}
+          >
+            <Ionicons
+              name={isFavorite ? 'heart' : 'heart-outline'}
+              size={22}
+              color={isFavorite ? BrandColors.danger : BrandColors.text}
+            />
+          </TouchableOpacity>
         </View>
 
         {/* Restaurant Header */}
@@ -109,7 +134,7 @@ export default function RestaurantMenu() {
             <View style={styles.titleRow}>
               <Text style={styles.title} numberOfLines={2}>{restaurant.name}</Text>
               <View style={styles.ratingBadge}>
-                <Text style={styles.ratingText}>★ 4.5</Text>
+                <Text style={styles.ratingText}>{displayRating}</Text>
               </View>
             </View>
             <Text style={styles.tags}>{restaurant.cuisine_tags?.join(' • ')}</Text>
@@ -254,6 +279,7 @@ const styles = StyleSheet.create({
   coverPlaceholder: { width: '100%', height: '100%', backgroundColor: BrandColors.primaryLight },
   coverOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.3)' },
   backBtnAbsolute: { position: 'absolute', top: 50, left: 20, width: 44, height: 44, borderRadius: 22, backgroundColor: BrandColors.surface, alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 4, elevation: 5 },
+  favBtnAbsolute: { position: 'absolute', top: 50, right: 20, width: 44, height: 44, borderRadius: 22, backgroundColor: BrandColors.surface, alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 4, elevation: 5 },
 
   header: { marginTop: -40, paddingHorizontal: 20, zIndex: 10 },
   headerCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 16, elevation: 8 },

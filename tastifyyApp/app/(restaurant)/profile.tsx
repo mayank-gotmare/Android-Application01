@@ -18,6 +18,10 @@ import { useAuthStore } from '../../store/authStore';
 import { router } from 'expo-router';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
+import RestaurantBrandingCard from '../../components/restaurant/RestaurantBrandingCard';
+import OperatingHoursModal, { OperatingHourItem } from '../../components/restaurant/OperatingHoursModal';
+import PayoutSettlementCard from '../../components/restaurant/PayoutSettlementCard';
+import RouteOnboardingModal from '../../components/restaurant/RouteOnboardingModal';
 
 export default function RestaurantProfileScreen() {
   const { logout } = useAuthStore();
@@ -36,11 +40,23 @@ export default function RestaurantProfileScreen() {
   const [isOpen, setIsOpen] = useState(false);
   const [isPureVeg, setIsPureVeg] = useState(false);
 
+  const [rawProfile, setRawProfile] = useState<any>(null);
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  const [panNumber, setPanNumber] = useState('');
+  const [bankBeneficiaryName, setBankBeneficiaryName] = useState('');
+  const [bankAccountNumber, setBankAccountNumber] = useState('');
+  const [ifscCode, setIfscCode] = useState('');
+  const [operatingHours, setOperatingHours] = useState<any[]>([]);
+  const [hoursModalVisible, setHoursModalVisible] = useState(false);
+  const [routeModalVisible, setRouteModalVisible] = useState(false);
+
   const fetchProfile = async () => {
     try {
       const res = await api.get('/profile');
       if (res.data?.success) {
         const r = res.data.data;
+        setRawProfile(r);
         setName(r.name || '');
         setPhone(r.phone || '');
         setEmail(r.email || '');
@@ -52,6 +68,13 @@ export default function RestaurantProfileScreen() {
         setServiceRadius(r.service_radius_km?.toString() || '');
         setIsOpen(r.is_open || false);
         setIsPureVeg(r.is_pure_veg || false);
+        setLogoUrl(r.logo_url || null);
+        setCoverUrl(r.cover_image_url || null);
+        setPanNumber(r.pan_number ? '••••••••••' : '');
+        setBankBeneficiaryName(r.bank_beneficiary_name || '');
+        setBankAccountNumber('');
+        setIfscCode('');
+        setOperatingHours(Array.isArray(r.operating_hours) ? r.operating_hours : []);
       }
     } catch (err) {
       console.error('Failed to fetch restaurant profile', err);
@@ -91,6 +114,7 @@ export default function RestaurantProfileScreen() {
         .map((t) => t.trim())
         .filter(Boolean);
 
+      const cleanedPan = panNumber.trim().toUpperCase();
       const payload = {
         name: name.trim(),
         phone: phone.trim(),
@@ -102,9 +126,14 @@ export default function RestaurantProfileScreen() {
         avg_preparation_time_mins: prepTime ? parseInt(prepTime, 10) : undefined,
         service_radius_km: serviceRadius ? parseFloat(serviceRadius) : undefined,
         is_pure_veg: isPureVeg,
+        pan_number: cleanedPan && !cleanedPan.includes('•') ? cleanedPan : undefined,
+        bank_beneficiary_name: bankBeneficiaryName.trim() || undefined,
+        bank_account_number: bankAccountNumber.trim() || undefined,
+        ifsc_code: ifscCode.trim().toUpperCase() || undefined,
       };
 
       await api.put('/profile', payload);
+      await fetchProfile();
       toast.success('Profile Saved! ✨', 'Your restaurant profile has been updated.');
     } catch (err: any) {
       popup.error('Save Failed', err.response?.data?.error?.message || 'Failed to update profile');
@@ -158,6 +187,14 @@ export default function RestaurantProfileScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
+        <RestaurantBrandingCard
+          name={name}
+          logoUrl={logoUrl}
+          coverUrl={coverUrl}
+          onLogoChange={setLogoUrl}
+          onCoverChange={setCoverUrl}
+        />
+
         {/* Restaurant Hero + Open/Closed Status Card */}
         <View style={styles.heroCard}>
           <View style={styles.heroTopRow}>
@@ -430,6 +467,43 @@ export default function RestaurantProfileScreen() {
           />
         </View>
 
+        {/* Operating Hours Card */}
+        <TouchableOpacity
+          style={styles.hoursBanner}
+          onPress={() => setHoursModalVisible(true)}
+          activeOpacity={0.8}
+        >
+          <View style={styles.sectionIconBadge}>
+            <Ionicons name="time-outline" size={18} color={BrandColors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.hoursBannerTitle}>Operating Hours Schedule</Text>
+            <Text style={styles.hoursBannerSub}>
+              {operatingHours.length > 0
+                ? `${operatingHours.filter((h: any) => !h.is_closed).length} open days configured`
+                : 'Configure daily opening and closing timings'}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={BrandColors.primary} />
+        </TouchableOpacity>
+
+        {/* Payout & Route Settlement */}
+        <PayoutSettlementCard
+          routeStatus={rawProfile?.route_account_status}
+          razorpayAccountId={rawProfile?.razorpay_account_id}
+          panNumber={panNumber}
+          onChangePan={setPanNumber}
+          beneficiaryName={bankBeneficiaryName}
+          onChangeBeneficiary={setBankBeneficiaryName}
+          bankAccountNumber={bankAccountNumber}
+          onChangeBankAccount={setBankAccountNumber}
+          maskedBankAccount={rawProfile?.bank_account_number}
+          ifscCode={ifscCode}
+          onChangeIfsc={setIfscCode}
+          maskedIfsc={rawProfile?.ifsc_code}
+          onOpenRouteSetup={() => setRouteModalVisible(true)}
+        />
+
         {/* Save Button */}
         <TouchableOpacity
           style={[styles.saveBtn, saving && styles.saveBtnDisabled]}
@@ -447,12 +521,39 @@ export default function RestaurantProfileScreen() {
           )}
         </TouchableOpacity>
       </ScrollView>
+
+      <OperatingHoursModal
+        visible={hoursModalVisible}
+        initialHours={operatingHours}
+        onClose={() => setHoursModalVisible(false)}
+        onSaved={(updated: OperatingHourItem[]) => setOperatingHours(updated)}
+      />
+
+      <RouteOnboardingModal
+        visible={routeModalVisible}
+        profile={rawProfile}
+        onClose={() => setRouteModalVisible(false)}
+        onUpdated={fetchProfile}
+      />
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: BrandColors.background },
+  hoursBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.surface,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    gap: 12,
+    marginBottom: 16,
+  },
+  hoursBannerTitle: { fontSize: 15, fontWeight: '800', color: BrandColors.text },
+  hoursBannerSub: { fontSize: 12, color: BrandColors.textMuted, marginTop: 2 },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: {
     backgroundColor: BrandColors.surface,

@@ -21,6 +21,9 @@ import api, { uploadMultipartWithXhr } from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
 import { ToastBanner } from '../../components/ui/PopUpMessage';
+import VariantsModal from '../../components/restaurant/VariantsModal';
+import AddonsManager from '../../components/restaurant/AddonsManager';
+import CsvImportModal from '../../components/restaurant/CsvImportModal';
 
 const DEFAULT_CATEGORY_PRESETS = [
   'Starters',
@@ -59,9 +62,11 @@ export default function RestaurantMenuManager() {
   const [items, setItems] = useState<MenuItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState<'items' | 'categories'>('items');
+  const [activeTab, setActiveTab] = useState<'items' | 'categories' | 'addons'>('items');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [variantsItem, setVariantsItem] = useState<{ id: string; name: string } | null>(null);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
 
   // Item Modal state
   const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -153,6 +158,21 @@ export default function RestaurantMenuManager() {
         }
       },
     });
+  };
+
+  const handleDuplicateItem = async (itemId: string, name: string) => {
+    try {
+      const res = await api.post(`/menu/items/${itemId}/duplicate`);
+      const cloned = res.data?.data;
+      if (cloned?.id) {
+        setItems((prev) => [...prev, cloned]);
+      } else {
+        await fetchData();
+      }
+      toast.success('Dish Duplicated', `"${name}" cloned cleanly`);
+    } catch (err: any) {
+      popup.error('Duplicate Failed', err.response?.data?.error?.message || 'Failed to duplicate menu item');
+    }
   };
 
   const pickItemImage = async () => {
@@ -458,16 +478,30 @@ export default function RestaurantMenuManager() {
             {items.length} Items • {categories.length} Categories
           </Text>
         </View>
-        <TouchableOpacity
-          style={styles.addMainBtn}
-          onPress={() => (activeTab === 'items' ? openItemModal() : openCategoryModal())}
-          activeOpacity={0.85}
-        >
-          <Ionicons name="add" size={20} color={BrandColors.surface} />
-          <Text style={styles.addMainBtnText}>
-            {activeTab === 'items' ? 'Add Item' : 'Add Category'}
-          </Text>
-        </TouchableOpacity>
+        {activeTab !== 'addons' ? (
+          <View style={styles.headerActions}>
+            {activeTab === 'items' ? (
+              <TouchableOpacity
+                style={styles.csvBtn}
+                onPress={() => setCsvModalOpen(true)}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="document-text-outline" size={16} color={BrandColors.primaryDark} />
+                <Text style={styles.csvBtnText}>CSV</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={styles.addMainBtn}
+              onPress={() => (activeTab === 'items' ? openItemModal() : openCategoryModal())}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="add" size={20} color={BrandColors.surface} />
+              <Text style={styles.addMainBtnText}>
+                {activeTab === 'items' ? 'Add Item' : 'Add Category'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
       </View>
 
       {/* Mode Tabs */}
@@ -480,11 +514,11 @@ export default function RestaurantMenuManager() {
           >
             <Ionicons
               name="fast-food"
-              size={16}
+              size={15}
               color={activeTab === 'items' ? BrandColors.surface : BrandColors.textMuted}
             />
             <Text style={[styles.tabBtnText, activeTab === 'items' && styles.tabBtnTextActive]}>
-              Menu Items ({items.length})
+              Items ({items.length})
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -494,11 +528,25 @@ export default function RestaurantMenuManager() {
           >
             <Ionicons
               name="grid"
-              size={16}
+              size={15}
               color={activeTab === 'categories' ? BrandColors.surface : BrandColors.textMuted}
             />
             <Text style={[styles.tabBtnText, activeTab === 'categories' && styles.tabBtnTextActive]}>
               Categories ({categories.length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tabBtn, activeTab === 'addons' && styles.tabBtnActive]}
+            onPress={() => setActiveTab('addons')}
+            activeOpacity={0.85}
+          >
+            <Ionicons
+              name="sparkles"
+              size={15}
+              color={activeTab === 'addons' ? BrandColors.surface : BrandColors.textMuted}
+            />
+            <Text style={[styles.tabBtnText, activeTab === 'addons' && styles.tabBtnTextActive]}>
+              Add-ons
             </Text>
           </TouchableOpacity>
         </View>
@@ -508,6 +556,8 @@ export default function RestaurantMenuManager() {
         <View style={styles.center}>
           <ActivityIndicator size="large" color={BrandColors.primary} />
         </View>
+      ) : activeTab === 'addons' ? (
+        <AddonsManager />
       ) : activeTab === 'items' ? (
         <View style={{ flex: 1 }}>
           {/* Search bar */}
@@ -698,12 +748,29 @@ export default function RestaurantMenuManager() {
 
                       <View style={styles.itemActions}>
                         <TouchableOpacity
+                          style={styles.variantPillBtn}
+                          onPress={() => setVariantsItem({ id: item.id, name: item.name })}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons name="layers-outline" size={14} color={BrandColors.primary} />
+                          <Text style={styles.variantPillText}>Variants</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
                           style={styles.editPillBtn}
                           onPress={() => openItemModal(item)}
                           activeOpacity={0.8}
                         >
                           <Ionicons name="pencil" size={14} color={BrandColors.primaryDark} />
                           <Text style={styles.editPillText}>Edit</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.copyIconBtn}
+                          onPress={() => handleDuplicateItem(item.id, item.name)}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons name="copy-outline" size={15} color={BrandColors.info} />
                         </TouchableOpacity>
 
                         <TouchableOpacity
@@ -1155,12 +1222,58 @@ export default function RestaurantMenuManager() {
           <ToastBanner />
         </KeyboardAvoidingView>
       </Modal>
+
+      <VariantsModal
+        visible={Boolean(variantsItem)}
+        item={variantsItem}
+        onClose={() => setVariantsItem(null)}
+        onChanged={fetchData}
+      />
+
+      <CsvImportModal
+        visible={csvModalOpen}
+        onClose={() => setCsvModalOpen(false)}
+        onImported={fetchData}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: BrandColors.background },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  csvBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: BrandColors.backgroundMuted,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BrandColors.primaryLight,
+  },
+  csvBtnText: { fontSize: 12, fontWeight: '800', color: BrandColors.primaryDark },
+  variantPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.primaryLight,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    borderRadius: 10,
+    gap: 4,
+  },
+  variantPillText: { fontSize: 12, fontWeight: '700', color: BrandColors.primary },
+  copyIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: {
     backgroundColor: BrandColors.surface,

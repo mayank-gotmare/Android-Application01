@@ -44,3 +44,6 @@ app-example
 /build
 /*.apk
 /*.aab
+
+# secret Firebase/FCM config (supplied via EAS/CI secrets)
+google-services.json

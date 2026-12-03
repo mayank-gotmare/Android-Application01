@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, Alert, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, TouchableOpacity } from 'react-native';
 import api from '../../api/axios';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
+import { popup } from '../../store/popupStore';
 
 export default function RestaurantTransactions() {
   const [data, setData] = useState<any>(null);
@@ -15,10 +17,10 @@ export default function RestaurantTransactions() {
         if (response.data.success) {
           setData(response.data.data);
         } else {
-          Alert.alert('Error', 'Failed to fetch transactions');
+          popup.error('Error', 'Failed to fetch transactions');
         }
       } catch (err: any) {
-        Alert.alert('Error', err.response?.data?.error?.message || 'Something went wrong');
+        popup.error('Error', err.response?.data?.error?.message || 'Something went wrong');
       } finally {
         setLoading(false);
       }
@@ -79,6 +81,21 @@ export default function RestaurantTransactions() {
             </View>
           </View>
         </View>
+
+        <TouchableOpacity
+          style={styles.payoutBanner}
+          onPress={() => router.push('/(restaurant)/profile')}
+          activeOpacity={0.8}
+        >
+          <View style={styles.payoutIcon}>
+            <Ionicons name="shield-checkmark-outline" size={20} color={BrandColors.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.payoutTitle}>Settlement & Razorpay Route Settings</Text>
+            <Text style={styles.payoutSub}>Manage PAN, bank account & KYC status</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={BrandColors.primary} />
+        </TouchableOpacity>
 
         {/* Transaction History */}
         <Text style={styles.sectionTitle}>Transaction History</Text>
@@ -190,5 +207,26 @@ const styles = StyleSheet.create({
 
   txStatusRow: { marginTop: 12, flexDirection: 'row', justifyContent: 'flex-end' },
   statusBadge: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1 },
-  statusText: { fontSize: 11, fontWeight: '800' }
+  statusText: { fontSize: 11, fontWeight: '800' },
+  payoutBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.surface,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: BrandColors.primaryLight,
+    gap: 12,
+  },
+  payoutIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: BrandColors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  payoutTitle: { fontSize: 14, fontWeight: '800', color: BrandColors.text },
+  payoutSub: { fontSize: 12, color: BrandColors.textMuted, marginTop: 2 },
 });

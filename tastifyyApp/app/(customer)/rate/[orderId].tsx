@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TextInput, TouchableOpacity, Alert } from 'react-native';
+import { View, Text, StyleSheet, TextInput, TouchableOpacity } from 'react-native';
 import api from '../../../api/axios';
 import { router, useLocalSearchParams } from 'expo-router';
 import { BrandColors } from '../../../constants/theme';
+import { popup, toast } from '../../../store/popupStore';
 
 export default function RateOrderScreen() {
   const { orderId } = useLocalSearchParams();
@@ -20,11 +21,11 @@ export default function RateOrderScreen() {
         review_text: review,
         tags: []
       });
-      Alert.alert('Success', 'Thank you for your feedback!');
+      toast.success('Feedback Submitted', 'Thank you for rating your order!');
       router.push('/(customer)/home');
     } catch (error) {
       console.error(error);
-      Alert.alert('Error', 'Failed to submit rating.');
+      popup.error('Error', 'Failed to submit rating.');
     }
   };
 

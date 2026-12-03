@@ -7,9 +7,11 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
-  Alert,
   StatusBar,
   TextInput,
+  Modal,
+  Image,
+  Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -17,8 +19,23 @@ import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
+import AdminUsersTab from '../../components/admin/AdminUsersTab';
+import AdminPayoutsTab from '../../components/admin/AdminPayoutsTab';
+import AdminSupportTab from '../../components/admin/AdminSupportTab';
+import AdminAuditTab from '../../components/admin/AdminAuditTab';
+import { AdminConfigTab, AdminProfileTab } from '../../components/admin/AdminConfigAndProfileTabs';
 
-type AdminTab = 'overview' | 'restaurants' | 'delivery' | 'orders';
+type AdminTab =
+  | 'overview'
+  | 'restaurants'
+  | 'delivery'
+  | 'orders'
+  | 'users'
+  | 'payouts'
+  | 'support'
+  | 'audit'
+  | 'config'
+  | 'profile';
 
 export default function AdminDashboardScreen() {
   const { user, logout } = useAuthStore();
@@ -35,6 +52,9 @@ export default function AdminDashboardScreen() {
   const [deliveryPartners, setDeliveryPartners] = useState<any[]>([]);
   const [deliveryFilter, setDeliveryFilter] = useState('pending');
   const [orders, setOrders] = useState<any[]>([]);
+  const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+  const [docPreview, setDocPreview] = useState<{ title: string; url: string } | null>(null);
+  const [tabRefreshNonce, setTabRefreshNonce] = useState(0);
 
   const fetchOverview = async () => {
     try {
@@ -84,12 +104,39 @@ export default function AdminDashboardScreen() {
 
   const fetchOrders = async () => {
     try {
-      const res = await api.get('/admin/orders?limit=30');
+      const statusParam =
+        orderStatusFilter && orderStatusFilter !== 'all' ? `&status=${orderStatusFilter}` : '';
+      const res = await api.get(`/admin/orders?limit=40${statusParam}`);
       if (res.data?.success) {
         setOrders(res.data.data || []);
       }
     } catch (err) {
       console.error('Failed to load admin orders', err);
+    }
+  };
+
+  const handleOpenKycDoc = async (doc: any) => {
+    const rawUrl = doc?.document_url || doc?.file_url || '';
+    if (!rawUrl) {
+      popup.error('Unavailable', 'No document file uploaded for this entry.');
+      return;
+    }
+    try {
+      const res = await api.get(`/admin/documents/signed-url?path=${encodeURIComponent(rawUrl)}`);
+      const signedUrl = res.data?.data?.signedUrl || rawUrl;
+      setDocPreview({
+        title: String(doc?.document_type || 'KYC Document').replace(/_/g, ' ').toUpperCase(),
+        url: signedUrl,
+      });
+    } catch {
+      if (String(rawUrl).startsWith('http')) {
+        setDocPreview({
+          title: String(doc?.document_type || 'KYC Document').replace(/_/g, ' ').toUpperCase(),
+          url: rawUrl,
+        });
+      } else {
+        popup.error('Document Error', 'Unable to fetch signed KYC document URL.');
+      }
     }
   };
 
@@ -99,6 +146,7 @@ export default function AdminDashboardScreen() {
     else if (activeTab === 'restaurants') await fetchRestaurants();
     else if (activeTab === 'delivery') await fetchDeliveryPartners();
     else if (activeTab === 'orders') await fetchOrders();
+    else setTabRefreshNonce((n) => n + 1);
     setRefreshing(false);
   };
 
@@ -112,7 +160,7 @@ export default function AdminDashboardScreen() {
     else if (activeTab === 'restaurants') fetchRestaurants();
     else if (activeTab === 'delivery') fetchDeliveryPartners();
     else if (activeTab === 'orders') fetchOrders();
-  }, [activeTab, restaurantFilter, deliveryFilter]);
+  }, [activeTab, restaurantFilter, deliveryFilter, orderStatusFilter]);
 
   const handleRestaurantAction = async (id: string, action: 'approve' | 'reject' | 'suspend') => {
     popup.confirm({
@@ -194,32 +242,40 @@ export default function AdminDashboardScreen() {
 
       {/* Segmented Navigation Bar */}
       <View style={styles.navBar}>
-        {[
-          { key: 'overview', label: 'Overview', icon: 'stats-chart' },
-          { key: 'restaurants', label: 'Stores', icon: 'restaurant' },
-          { key: 'delivery', label: 'Fleet', icon: 'bicycle' },
-          { key: 'orders', label: 'Orders', icon: 'receipt' },
-        ].map((tab) => {
-          const isActive = activeTab === tab.key;
-          return (
-            <TouchableOpacity
-              key={tab.key}
-              style={[styles.navItem, isActive && styles.navItemActive]}
-              onPress={() => setActiveTab(tab.key as AdminTab)}
-              activeOpacity={0.7}
-            >
-              <Ionicons
-                name={tab.icon as any}
-                size={16}
-                color={isActive ? BrandColors.primary : BrandColors.textMuted}
-                style={{ marginRight: 6 }}
-              />
-              <Text style={[styles.navText, isActive && styles.navTextActive]}>
-                {tab.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.navScroll}>
+          {[
+            { key: 'overview', label: 'Overview', icon: 'stats-chart' },
+            { key: 'restaurants', label: 'Stores', icon: 'restaurant' },
+            { key: 'delivery', label: 'Fleet', icon: 'bicycle' },
+            { key: 'orders', label: 'Orders', icon: 'receipt' },
+            { key: 'users', label: 'Users', icon: 'people' },
+            { key: 'payouts', label: 'Payouts', icon: 'wallet' },
+            { key: 'support', label: 'Support', icon: 'chatbubbles' },
+            { key: 'audit', label: 'Audit & WA', icon: 'shield' },
+            { key: 'config', label: 'Config', icon: 'settings' },
+            { key: 'profile', label: 'Profile', icon: 'person-circle' },
+          ].map((tab) => {
+            const isActive = activeTab === tab.key;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                style={[styles.navItem, isActive && styles.navItemActive]}
+                onPress={() => setActiveTab(tab.key as AdminTab)}
+                activeOpacity={0.7}
+              >
+                <Ionicons
+                  name={tab.icon as any}
+                  size={15}
+                  color={isActive ? BrandColors.primary : BrandColors.textMuted}
+                  style={{ marginRight: 5 }}
+                />
+                <Text style={[styles.navText, isActive && styles.navTextActive]}>
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {loading ? (
@@ -427,6 +483,23 @@ export default function AdminDashboardScreen() {
 
                     <Text style={styles.phoneText}>Phone: {r.phone || 'N/A'}</Text>
 
+                    {Array.isArray(r.documents) && r.documents.length > 0 ? (
+                      <View style={styles.docChipRow}>
+                        {r.documents.map((doc: any, dIdx: number) => (
+                          <TouchableOpacity
+                            key={doc.id || dIdx}
+                            style={styles.docChip}
+                            onPress={() => handleOpenKycDoc(doc)}
+                          >
+                            <Ionicons name="document-attach-outline" size={14} color={BrandColors.info} />
+                            <Text style={styles.docChipText}>
+                              {String(doc.document_type || 'KYC Doc').replace(/_/g, ' ')}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    ) : null}
+
                     {/* Actions */}
                     <View style={styles.entityActions}>
                       {(r.approval_status === 'pending' || !r.approval_status) && (
@@ -557,6 +630,24 @@ export default function AdminDashboardScreen() {
           {/* TAB 4: ORDERS */}
           {activeTab === 'orders' && (
             <View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 12 }}>
+                {['all', 'placed', 'preparing', 'picked_up', 'delivered', 'cancelled'].map((st) => (
+                  <TouchableOpacity
+                    key={st}
+                    style={[styles.filterChip, orderStatusFilter === st && styles.filterChipActive]}
+                    onPress={() => setOrderStatusFilter(st)}
+                  >
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        orderStatusFilter === st && styles.filterChipTextActive,
+                      ]}
+                    >
+                      {st.replace('_', ' ').toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
               <Text style={styles.sectionHeaderTitle}>Recent Platform Orders</Text>
               {orders.length === 0 ? (
                 <View style={styles.emptyContainer}>
@@ -602,8 +693,47 @@ export default function AdminDashboardScreen() {
               )}
             </View>
           )}
+
+          {activeTab === 'users' && <AdminUsersTab key={`users-${tabRefreshNonce}`} />}
+          {activeTab === 'payouts' && <AdminPayoutsTab key={`payouts-${tabRefreshNonce}`} />}
+          {activeTab === 'support' && <AdminSupportTab key={`support-${tabRefreshNonce}`} />}
+          {activeTab === 'audit' && <AdminAuditTab key={`audit-${tabRefreshNonce}`} />}
+          {activeTab === 'config' && <AdminConfigTab key={`config-${tabRefreshNonce}`} />}
+          {activeTab === 'profile' && <AdminProfileTab key={`profile-${tabRefreshNonce}`} />}
         </ScrollView>
       )}
+
+      <Modal
+        visible={Boolean(docPreview)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDocPreview(null)}
+      >
+        <View style={styles.docModalBackdrop}>
+          <View style={styles.docModalCard}>
+            <View style={styles.docModalHeader}>
+              <Text style={styles.docModalTitle}>{docPreview?.title || 'KYC Document'}</Text>
+              <TouchableOpacity onPress={() => setDocPreview(null)}>
+                <Ionicons name="close" size={22} color={BrandColors.text} />
+              </TouchableOpacity>
+            </View>
+            {docPreview?.url ? (
+              <Image
+                source={{ uri: docPreview.url }}
+                style={styles.docModalImage}
+                resizeMode="contain"
+              />
+            ) : null}
+            <TouchableOpacity
+              style={styles.docOpenBtn}
+              onPress={() => docPreview?.url && Linking.openURL(docPreview.url)}
+            >
+              <Ionicons name="open-outline" size={16} color={BrandColors.surface} />
+              <Text style={styles.docOpenBtnText}>Open Signed Link</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -666,20 +796,80 @@ const styles = StyleSheet.create({
   },
   navBar: {
     backgroundColor: BrandColors.surface,
-    flexDirection: 'row',
-    paddingHorizontal: 12,
     paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: BrandColors.border,
   },
+  navScroll: {
+    paddingHorizontal: 12,
+    gap: 6,
+  },
   navItem: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
   },
+  docChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  docChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+  docChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: BrandColors.info,
+    textTransform: 'capitalize',
+  },
+  docModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  docModalCard: {
+    backgroundColor: BrandColors.surface,
+    borderRadius: 20,
+    padding: 16,
+  },
+  docModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  docModalTitle: { fontSize: 15, fontWeight: '900', color: BrandColors.text },
+  docModalImage: {
+    width: '100%',
+    height: 300,
+    borderRadius: 12,
+    backgroundColor: BrandColors.background,
+  },
+  docOpenBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingVertical: 12,
+    marginTop: 12,
+  },
+  docOpenBtnText: { fontSize: 13, fontWeight: '800', color: BrandColors.surface },
   navItemActive: {
     backgroundColor: BrandColors.backgroundMuted,
   },

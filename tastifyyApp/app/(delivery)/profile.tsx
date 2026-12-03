@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView, TextInput, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView, TextInput } from 'react-native';
 import { router } from 'expo-router';
 import { useAuthStore } from '../../store/authStore';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 export default function DeliveryProfile() {
   const { user, logout } = useAuthStore();
@@ -26,7 +27,7 @@ export default function DeliveryProfile() {
           bank_account_number: data.bank_account_number || '', ifsc_code: data.ifsc_code || '', upi_id: data.upi_id || '',
         });
       })
-      .catch(err => Alert.alert('Error', err.response?.data?.error?.message || 'Failed to load profile'))
+      .catch(err => popup.error('Error', err.response?.data?.error?.message || 'Failed to load profile'))
       .finally(() => setLoading(false));
   }, []);
 
@@ -36,15 +37,15 @@ export default function DeliveryProfile() {
 
   const saveProfile = async () => {
     if (!profile.name.trim() || !profile.phone.trim()) {
-      Alert.alert('Missing Info', 'Name and phone are required.');
+      popup.alert('Missing Info', 'Name and phone are required.', 'warning');
       return;
     }
     setSaving(true);
     try {
       await api.put('/delivery/profile', profile);
-      Alert.alert('Saved', 'Profile updated successfully.');
+      toast.success('Profile Saved', 'Delivery partner profile updated.');
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to update profile');
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to update profile');
     } finally {
       setSaving(false);
     }

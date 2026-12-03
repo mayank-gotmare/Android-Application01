@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, Alert, ActivityIndicator } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator } from 'react-native';
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
+import { popup } from '../../store/popupStore';
 
 export default function CustomerOnboarding() {
   const { user, initAuth } = useAuthStore();
@@ -22,7 +23,7 @@ export default function CustomerOnboarding() {
 
   const handleSubmit = async () => {
     if (!formData.address_line || !formData.city || !formData.state || !formData.pincode) {
-      Alert.alert('Missing Info', 'Please enter your complete delivery address.');
+      popup.alert('Missing Info', 'Please enter your complete delivery address.', 'warning');
       return;
     }
 
@@ -43,7 +44,7 @@ export default function CustomerOnboarding() {
       await initAuth(); // Refresh user profile
       router.replace('/(customer)/home');
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to update profile');
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to update profile');
     } finally {
       setLoading(false);
     }

@@ -20,6 +20,7 @@ import { router } from 'expo-router';
 import { useCartStore } from '../../store/cartStore';
 import { useLocationStore } from '../../store/locationStore';
 import { useNotificationStore } from '../../store/notificationStore';
+import { useFavoriteStore } from '../../store/favoriteStore';
 import socketService from '../../api/socket';
 import LocationModal from '../../components/LocationModal';
 import { BrandColors } from '../../constants/theme';
@@ -56,6 +57,7 @@ interface RestaurantItem {
 
 const CUISINE_CATEGORIES = [
   { id: 'All', label: 'All', icon: 'silverware-fork-knife', bg: BrandColors.primaryLight, activeBg: BrandColors.primary },
+  { id: 'Favorites', label: 'Favorites', icon: 'heart', bg: BrandColors.dangerLight, activeBg: BrandColors.danger },
   { id: 'Burgers', label: 'Burgers', icon: 'hamburger', bg: BrandColors.primaryLight, activeBg: BrandColors.primary },
   { id: 'Pizza', label: 'Pizza', icon: 'pizza', bg: BrandColors.primaryLight, activeBg: BrandColors.primary },
   { id: 'Indian', label: 'Indian', icon: 'pot-steam', bg: BrandColors.secondaryLight, activeBg: BrandColors.primary },
@@ -79,6 +81,7 @@ export default function CustomerHome() {
   const addItem = useCartStore(state => state.addItem);
   const cartCount = cartItems.reduce((acc, item) => acc + item.quantity, 0);
   const { unreadCount, fetchNotifications, addIncoming } = useNotificationStore();
+  const { favoriteIds, fetchFavorites, toggleFavorite } = useFavoriteStore();
 
   const fetchRestaurants = async () => {
     try {
@@ -107,6 +110,9 @@ export default function CustomerHome() {
   useEffect(() => {
     if (!user?.id) return;
     fetchNotifications();
+    if (user.role === 'customer') {
+      fetchFavorites();
+    }
 
     const socket = socketService.getSocket();
     if (!socket) return;
@@ -141,6 +147,7 @@ export default function CustomerHome() {
 
     // Category filter
     if (activeCategory === 'All') return true;
+    if (activeCategory === 'Favorites') return favoriteIds.includes(r.id);
 
     const cat = activeCategory.toLowerCase();
     const tagMatch = r.cuisine_tags.some(t => t.toLowerCase().includes(cat));
@@ -339,10 +346,11 @@ export default function CustomerHome() {
 
   const renderRestaurantCard = ({ item }: { item: RestaurantItem }) => {
     const hasItems = item.menu_items && item.menu_items.length > 0;
-    const ratingValue = item.rating ? item.rating.toFixed(1) : '4.5';
-    const reviewsText = item.reviews_count ? `${item.reviews_count}+` : '1.2k+';
+    const ratingValue = item.rating && Number(item.rating) > 0 ? Number(item.rating).toFixed(1) : 'New';
+    const reviewsText = item.reviews_count && item.reviews_count > 0 ? `${item.reviews_count}` : '0 reviews';
     const prepTime = item.avg_preparation_time_mins ? `${item.avg_preparation_time_mins} min` : '30-40 min';
     const cuisinesList = item.cuisine_tags.length > 0 ? item.cuisine_tags.join(' • ') : 'Delicious Bites';
+    const isFav = favoriteIds.includes(item.id);
 
     return (
       <View style={styles.restaurantCard}>
@@ -389,12 +397,25 @@ export default function CustomerHome() {
           </View>
 
           <View style={styles.statusCol}>
+            <TouchableOpacity
+              onPress={(e) => {
+                e.stopPropagation?.();
+                toggleFavorite(item.id, item.name);
+              }}
+              style={{ padding: 4, marginBottom: 4 }}
+              hitSlop={8}
+            >
+              <Ionicons
+                name={isFav ? 'heart' : 'heart-outline'}
+                size={20}
+                color={isFav ? BrandColors.danger : BrandColors.textMuted}
+              />
+            </TouchableOpacity>
             <View style={[styles.statusBadge, { backgroundColor: item.is_open ? BrandColors.secondaryLight : BrandColors.dangerLight }]}>
               <Text style={[styles.statusText, { color: item.is_open ? BrandColors.secondaryDark : BrandColors.danger }]}>
                 {item.is_open ? 'Open' : 'Closed'}
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={BrandColors.textMuted} style={{ marginTop: 6 }} />
           </View>
         </TouchableOpacity>
 

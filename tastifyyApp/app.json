@@ -24,7 +24,8 @@
         "CAMERA",
         "READ_EXTERNAL_STORAGE",
         "WRITE_EXTERNAL_STORAGE",
-        "VIBRATE"
+        "VIBRATE",
+        "POST_NOTIFICATIONS"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -52,6 +53,13 @@
       "expo-web-browser",
       "@react-native-google-signin/google-signin",
       [
+        "expo-notifications",
+        {
+          "color": "#FF7900",
+          "defaultChannel": "tastifyy_orders"
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {
@@ -59,6 +67,7 @@
           }
         }
       ],
+      "./plugins/withGoogleServices.js",
       "./plugins/withGradleJvmArgs.js"
     ],
     "experiments": {

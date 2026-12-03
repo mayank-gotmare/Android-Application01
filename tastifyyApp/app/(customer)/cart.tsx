@@ -259,9 +259,32 @@ export default function CartScreen() {
 
     try {
       const idempotencyKey = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const flattenCustomizations = (customizations: unknown): string[] | undefined => {
+        if (!customizations) return undefined;
+        const rawIds = Array.isArray(customizations)
+          ? customizations
+          : typeof customizations === 'object'
+          ? Object.values(customizations as Record<string, unknown>).flat()
+          : [];
+        const normalized = Array.from(
+          new Set(
+            rawIds
+              .map((entry: any) => (typeof entry === 'string' ? entry : entry?.option_id))
+              .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+          )
+        );
+        return normalized.length > 0 ? normalized : undefined;
+      };
+
       const res = await api.post('/orders', {
         restaurant_id: restaurantId,
-        items: cartItems.map(i => ({ menu_item_id: i.menu_item_id, quantity: i.quantity, name: i.name, price: i.price })),
+        items: cartItems.map((i) => ({
+          menu_item_id: i.menu_item_id,
+          quantity: i.quantity,
+          name: i.name,
+          price: i.price,
+          customizations: flattenCustomizations(i.customizations),
+        })),
         payment_method: paymentMethod,
         idempotency_key: idempotencyKey,
         delivery_address_id: activeAddressId,
@@ -280,6 +303,15 @@ export default function CartScreen() {
           return;
         } else if (orderData.razorpay_order_id) {
           const razorpayKey = orderData.razorpay_key_id || launchSettings?.razorpayKeyId || RAZORPAY_KEY_ID;
+          if (!razorpayKey || razorpayKey.includes('rzp_test_mock')) {
+            popup.alert(
+              'Online Payment Unavailable',
+              'Razorpay checkout is not configured for live payments yet. Please select Cash on Delivery.',
+              'warning'
+            );
+            setLoading(false);
+            return;
+          }
           const options = {
             description: 'Tastifyy Food Order',
             currency: 'INR',

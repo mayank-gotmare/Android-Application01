@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, RefreshControl, Modal } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl, Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useAuthStore } from '../../store/authStore';
@@ -70,7 +70,7 @@ export default function RestaurantDashboard() {
     };
 
     const handleNotification = (notification: any) => {
-      Alert.alert(notification.title || 'Notification', notification.body || '');
+      toast.info(notification?.title || 'Notification', notification?.body || '');
     };
 
     socket.on('order:created', handleNewOrder);

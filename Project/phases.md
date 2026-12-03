@@ -152,7 +152,7 @@ Known Issues:
 | Socket.io order event broadcasting | COMPLETE |
 | Live delivery location relay | COMPLETE |
 | BlackSMS OTP (auth + delivery) | COMPLETE |
-| FCM push notifications (backend) | PARTIAL — needs production credential |
+| FCM push notifications (backend + mobile) | PARTIAL — backend Firebase Admin & mobile token registration/routing wired; needs production `google-services.json` & Firebase credential |
 | Notification inbox UI | COMPLETE — Website dropdown + Mobile Notification Center & Socket badge |
 
 ---

@@ -4,6 +4,8 @@ import api from '../api/axios';
 import socketService from '../api/socket';
 import { useActiveOrderStore } from './activeOrderStore';
 import { useNotificationStore } from './notificationStore';
+import { useFavoriteStore } from './favoriteStore';
+import { registerAndSyncPushToken } from '../utils/pushNotifications';
 
 export type UserRole = 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
 
@@ -40,6 +42,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await AsyncStorage.setItem('token', token);
     set({ user, token, initialized: true });
     socketService.connect(user.role, user.id, token);
+    void registerAndSyncPushToken();
   },
 
   updateUser: (partial) => {
@@ -55,6 +58,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // Clear UI session caches only; customer orders remain active in backend database
     useActiveOrderStore.setState({ activeOrder: null });
     useNotificationStore.getState().clearNotifications();
+    useFavoriteStore.getState().clearFavorites();
   },
 
   initAuth: async () => {
@@ -70,6 +74,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (response.data.success) {
         set({ user: response.data.user, loading: false, initialized: true });
         socketService.connect(response.data.user.role, response.data.user.id, token);
+        void registerAndSyncPushToken();
       } else {
         await get().clearAuth();
         set({ loading: false });

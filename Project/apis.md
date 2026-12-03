@@ -81,6 +81,8 @@ Profile, address, and order operations require `Authorization: Bearer <JWT>` + `
 | PATCH | `/customer/addresses/:id/default` | Set as default address |
 | GET | `/customer/restaurants` | Optional auth: list active, approved, visible restaurants |
 | GET | `/customer/restaurants/:id/menu` | Optional auth: get active restaurant + categorized available menu |
+| GET/POST/DELETE | `/customer/favorites`, `/customer/favorites/:restaurantId` | List, save, and remove favorite restaurants |
+| GET | `/customer/offers` | Optional auth: list active, non-expired platform and restaurant promo coupons |
 
 ## SEO Routes (`/api/seo`)
 
@@ -162,6 +164,10 @@ All require `restaurant_partner` auth. Middleware auto-attaches `restaurant_id` 
 | POST | `/menu/items/:id/image` | Upload item image |
 | DELETE | `/menu/items/:id/image` | Delete item image |
 | PATCH | `/menu/items/:id/availability` | Toggle availability |
+| POST | `/menu/items/:id/duplicate` | Clone an existing dish (`is_available: false`) |
+| GET/POST/PUT/DELETE | `/menu/items/:id/variants`, `/menu/items/:itemId/variants/:groupId` | Manage item-level variant groups and option availability |
+| GET/POST/PUT/DELETE | `/menu/addons`, `/menu/addons/:groupId` | Manage store-wide add-on groups |
+| POST | `/menu/bulk-import` | CSV bulk dish import (`Name,Description,Price,Category,IsVeg,PrepTimeMins`) |
 | POST | `/menu/items/:id/customizations` | Add customization group |
 | DELETE | `/menu/customizations/:id` | Delete customization group |
 
@@ -231,6 +237,11 @@ All require `admin` role.
 | GET/PATCH | `/admin/restaurants/:id` | Get/approve/reject/suspend restaurant |
 | GET/PATCH | `/admin/delivery-partners/:id` | Get/approve delivery partner |
 | GET | `/admin/orders` | List all orders |
+| GET | `/admin/documents/signed-url` | Sign restaurant/delivery KYC document storage paths |
+| GET/POST | `/admin/payouts`, `/admin/payouts/:id/retry` | List and retry delivery partner payouts |
+| GET/POST | `/admin/refunds/failed`, `/admin/refunds/:id/retry` | Inspect and retry failed customer refunds |
+| GET | `/admin/audit-logs` | View paginated admin audit trail |
+| GET/PUT | `/admin/whatsapp-alerts`, `/admin/whatsapp-alerts/recipients` | View backup WhatsApp alert logs and update alert recipients |
 | GET/PUT | `/admin/config` | Platform config management |
 | GET/POST/PATCH/DELETE | `/admin/coupons` | Coupon management |
 | GET/PATCH | `/admin/support` | Support ticket management |

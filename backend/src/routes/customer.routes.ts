@@ -687,4 +687,67 @@ router.get('/restaurants/:id/menu', optionalAuthenticate, async (req: Request, r
   }
 });
 
+// GET /api/customer/offers
+// Public/customer endpoint listing active, currently valid platform & restaurant promo coupons
+router.get('/offers', optionalAuthenticate, async (_req: Request, res: Response) => {
+  try {
+    const now = new Date();
+    const coupons = await prisma.coupon.findMany({
+      where: {
+        is_active: true,
+        valid_from: { lte: now },
+        valid_until: { gte: now },
+        OR: [
+          { restaurant_id: null },
+          {
+            restaurant: {
+              status: 'active',
+              approval_status: 'approved',
+              account_status: 'active',
+              visibility_status: 'visible',
+            },
+          },
+        ],
+      },
+      include: {
+        restaurant: {
+          select: {
+            id: true,
+            name: true,
+            logo_url: true,
+            city: true,
+            is_open: true,
+          },
+        },
+      },
+      orderBy: [{ funded_by: 'asc' }, { discount_value: 'desc' }],
+      take: 50,
+    });
+
+    const formatted = coupons.map((c: any) => ({
+      id: c.id,
+      code: c.code,
+      discount_type: c.discount_type,
+      discount_value: Number(c.discount_value),
+      max_discount_cap: c.max_discount_cap !== null ? Number(c.max_discount_cap) : null,
+      min_order_value: Number(c.min_order_value),
+      funded_by: c.funded_by,
+      restaurant_id: c.restaurant_id,
+      valid_from: c.valid_from,
+      valid_until: c.valid_until,
+      restaurant: c.restaurant
+        ? {
+            ...c.restaurant,
+            logo_url: getPublicUrl(c.restaurant.logo_url),
+          }
+        : null,
+    }));
+
+    res.json({ success: true, data: formatted });
+  } catch (error) {
+    console.error('Offers fetch error:', error);
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch active offers' } });
+  }
+});
+
 export default router;

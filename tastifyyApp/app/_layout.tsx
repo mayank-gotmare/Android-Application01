@@ -3,6 +3,9 @@ import { Stack, router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, ActivityIndicator, Image, StyleSheet } from 'react-native';
 import { useAuthStore } from '../store/authStore';
+import { useActiveOrderStore } from '../store/activeOrderStore';
+import { useNotificationStore } from '../store/notificationStore';
+import { attachNotificationListeners } from '../utils/pushNotifications';
 import { BrandColors } from '../constants/theme';
 import { PopUpProvider } from '../components/ui/PopUpMessage';
 
@@ -14,8 +17,66 @@ export default function RootLayout() {
   }, []);
 
   const hasNavigatedRef = useRef(false);
+  const handledNotificationRef = useRef<string | null>(null);
   const userId = user?.id;
   const userRole = user?.role;
+
+  useEffect(() => {
+    if (!initialized || !userId) return;
+
+    return attachNotificationListeners({
+      onReceive: (notification) => {
+        const data = (notification?.request?.content?.data || {}) as {
+          orderId?: string;
+          order_id?: string;
+          type?: string;
+        };
+        const title = notification?.request?.content?.title || 'Order Update';
+        const body = notification?.request?.content?.body || '';
+        const orderId = data.orderId || data.order_id;
+
+        if (title || body) {
+          useNotificationStore.getState().addIncoming({
+            id: notification.request.identifier || `push-${Date.now()}`,
+            type: data.type || 'push',
+            title,
+            body,
+            is_read: false,
+            created_at: new Date().toISOString(),
+            order_id: orderId || null,
+          });
+        }
+        if (userRole === 'customer') {
+          useActiveOrderStore.getState().fetchActiveOrder().catch(() => {});
+        }
+      },
+      onTap: (data, response) => {
+        const notificationId = response?.notification?.request?.identifier;
+        if (notificationId && handledNotificationRef.current === notificationId) return;
+        if (notificationId) handledNotificationRef.current = notificationId;
+
+        const orderId = data.orderId || data.order_id;
+        if (orderId && userRole === 'customer') {
+          router.push({ pathname: '/(customer)/order/[id]', params: { id: orderId } });
+          return;
+        }
+        switch (userRole) {
+          case 'customer':
+            router.push('/(customer)/orders');
+            break;
+          case 'restaurant_partner':
+            router.push('/(restaurant)/dashboard');
+            break;
+          case 'delivery_partner':
+            router.push('/(delivery)/home');
+            break;
+          case 'admin':
+            router.push('/(admin)/dashboard');
+            break;
+        }
+      },
+    });
+  }, [initialized, userId, userRole]);
 
   useEffect(() => {
     if (!initialized) return;

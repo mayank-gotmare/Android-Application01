@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, Alert, ActivityIndicator, Switch } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator, Switch } from 'react-native';
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
+import { popup, toast } from '../../store/popupStore';
 
 export default function RestaurantOnboarding() {
   const { user } = useAuthStore();
@@ -20,6 +21,12 @@ export default function RestaurantOnboarding() {
     avg_preparation_time_mins: '30',
     is_pure_veg: false,
     description: '',
+    email: user?.email || '',
+    business_type: 'proprietorship',
+    pan_number: '',
+    bank_account_number: '',
+    ifsc_code: '',
+    bank_beneficiary_name: '',
   });
 
   const handleChange = (key: string, value: string | boolean) => {
@@ -27,29 +34,12 @@ export default function RestaurantOnboarding() {
   };
 
   const handleNext = async () => {
-    if (!formData.name) {
-      Alert.alert('Missing Info', 'Restaurant name is required.');
+    if (step === 1 && !formData.name.trim()) {
+      popup.alert('Missing Info', 'Restaurant name is required.', 'warning');
       return;
     }
-    setLoading(true);
-    try {
-      await api.post('/onboarding/restaurant', {
-        ...formData,
-        service_radius_km: parseInt(formData.service_radius_km) || 5,
-        avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins) || 30,
-        onboarding_step: step + 1
-      });
-      setStep(step + 1);
-    } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to save progress');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSubmit = async () => {
-    if (!formData.address_line || !formData.city || !formData.state || !formData.pincode) {
-      Alert.alert('Missing Info', 'Please enter complete address.');
+    if (step === 2 && (!formData.address_line.trim() || !formData.city.trim() || !formData.state.trim() || !formData.pincode.trim())) {
+      popup.alert('Missing Info', 'Please enter your complete restaurant address.', 'warning');
       return;
     }
     setLoading(true);
@@ -57,20 +47,95 @@ export default function RestaurantOnboarding() {
       await api.post('/onboarding/restaurant', {
         ...formData,
         pincode: formData.pincode.trim(),
+        service_radius_km: parseInt(formData.service_radius_km, 10) || 5,
+        avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins, 10) || 30,
+        onboarding_step: step + 1,
+      });
+      setStep(step + 1);
+    } catch (err: any) {
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to save progress');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    const pan = formData.pan_number.trim().toUpperCase();
+    const ifsc = formData.ifsc_code.trim().toUpperCase();
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      popup.alert('Invalid PAN', 'Please enter a valid 10-character PAN (e.g., ABCDE1234F).', 'warning');
+      return;
+    }
+    if (!formData.bank_beneficiary_name.trim() || !formData.bank_account_number.trim() || ifsc.length < 11) {
+      popup.alert('Missing Info', 'Bank account holder name, account number, and 11-character IFSC code are required.', 'warning');
+      return;
+    }
+
+    setLoading(true);
+    let onboardingStatus: string | null = null;
+    try {
+      await api.post('/onboarding/restaurant', {
+        ...formData,
+        pan_number: pan,
+        ifsc_code: ifsc,
+        pincode: formData.pincode.trim(),
         latitude: 21.0827,
         longitude: 79.9839,
-        service_radius_km: parseInt(formData.service_radius_km) || 5,
-        avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins) || 30,
-        onboarding_step: 'complete'
+        service_radius_km: parseInt(formData.service_radius_km, 10) || 5,
+        avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins, 10) || 30,
+        onboarding_step: 'complete',
       });
       const subRes = await api.post('/onboarding/restaurant/submit');
-      if (subRes.data?.data?.status === 'active') {
+      onboardingStatus = subRes.data?.data?.status || null;
+    } catch (err: any) {
+      setLoading(false);
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to submit application');
+      return;
+    }
+
+    const goNextScreen = () => {
+      if (onboardingStatus === 'active') {
         router.replace('/(restaurant)/dashboard');
       } else {
         router.replace('/onboarding/status');
       }
-    } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to submit application');
+    };
+
+    try {
+      const contactEmail = formData.email.trim() || user?.email || '';
+      await api.post('/payments/linked-account', {
+        name: formData.name.trim(),
+        email: contactEmail,
+        business_type: formData.business_type,
+        pan_number: pan,
+      });
+      await api.post('/payments/stakeholder', {
+        name: formData.bank_beneficiary_name.trim() || formData.name.trim(),
+        email: contactEmail,
+        phone: user?.phone || '',
+        relationship: formData.business_type === 'private_limited' ? 'director' : 'proprietor',
+        ownership_percentage: 100,
+      });
+      await api.post('/payments/product-config', {
+        account_number: formData.bank_account_number.trim(),
+        ifsc_code: ifsc,
+        beneficiary_name: formData.bank_beneficiary_name.trim(),
+      });
+      toast.success('Application Submitted', 'Restaurant & Razorpay Route account configured!');
+      goNextScreen();
+    } catch (routeErr: any) {
+      const routeMsg =
+        routeErr?.response?.data?.error?.message ||
+        (typeof routeErr?.response?.data?.error === 'string' ? routeErr.response.data.error : null) ||
+        'Application was submitted, but Razorpay Route KYC setup can be completed from Profile.';
+      popup.confirm({
+        title: 'Route Setup Attention',
+        message: `${routeMsg}\n\nContinue to your partner status now and finish Route setup anytime in Profile?`,
+        confirmText: 'Continue',
+        cancelText: 'Stay & Retry',
+        type: 'warning',
+        onConfirm: goNextScreen,
+      });
     } finally {
       setLoading(false);
     }
@@ -81,7 +146,7 @@ export default function RestaurantOnboarding() {
       <View style={styles.header}>
         <View>
           <Text style={styles.title}>Partner Onboarding</Text>
-          <Text style={styles.subtitle}>Step {step} of 2</Text>
+          <Text style={styles.subtitle}>Step {step} of 3</Text>
         </View>
         <View style={styles.iconWrap}><Text style={styles.icon}>🏪</Text></View>
       </View>
@@ -153,12 +218,77 @@ export default function RestaurantOnboarding() {
             <TouchableOpacity style={styles.backBtn} onPress={() => setStep(1)}>
               <Text style={styles.backBtnText}>← Back</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.submitBtn, loading && styles.btnDisabled]} onPress={handleSubmit} disabled={loading}>
-              {loading ? <ActivityIndicator color={BrandColors.surface} /> : <Text style={styles.btnText}>Submit Application</Text>}
+            <TouchableOpacity style={[styles.submitBtn, loading && styles.btnDisabled]} onPress={handleNext} disabled={loading}>
+              {loading ? <ActivityIndicator color={BrandColors.surface} /> : <Text style={styles.btnText}>Next Step →</Text>}
             </TouchableOpacity>
           </View>
         </View>
       )}
+
+      {step === 3 ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Payment & Razorpay Route Setup</Text>
+          <Text style={{ fontSize: 13, color: BrandColors.textMuted, marginBottom: 8 }}>
+            Provide your PAN and bank details to activate merchant payouts via Razorpay Route.
+          </Text>
+
+          <Text style={styles.label}>Settlement Contact Email *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="partner@restaurant.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            value={formData.email}
+            onChangeText={(val) => handleChange('email', val)}
+          />
+
+          <Text style={styles.label}>Business PAN Number *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="ABCDE1234F"
+            autoCapitalize="characters"
+            maxLength={10}
+            value={formData.pan_number}
+            onChangeText={(val) => handleChange('pan_number', val.toUpperCase())}
+          />
+
+          <Text style={styles.label}>Bank Beneficiary Name *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Name as per bank records"
+            value={formData.bank_beneficiary_name}
+            onChangeText={(val) => handleChange('bank_beneficiary_name', val)}
+          />
+
+          <Text style={styles.label}>Bank Account Number *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Account Number"
+            keyboardType="number-pad"
+            value={formData.bank_account_number}
+            onChangeText={(val) => handleChange('bank_account_number', val)}
+          />
+
+          <Text style={styles.label}>IFSC Code *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g. HDFC0001234"
+            autoCapitalize="characters"
+            maxLength={11}
+            value={formData.ifsc_code}
+            onChangeText={(val) => handleChange('ifsc_code', val.toUpperCase())}
+          />
+
+          <View style={[styles.row, { marginTop: 14 }]}>
+            <TouchableOpacity style={styles.backBtn} onPress={() => setStep(2)}>
+              <Text style={styles.backBtnText}>← Back</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.submitBtn, loading && styles.btnDisabled]} onPress={handleSubmit} disabled={loading}>
+              {loading ? <ActivityIndicator color={BrandColors.surface} /> : <Text style={styles.btnText}>Submit & Setup Payouts</Text>}
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
     </ScrollView>
   );
 }

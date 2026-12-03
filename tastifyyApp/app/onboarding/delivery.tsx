@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, Alert, ActivityIndicator } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator } from 'react-native';
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
+import { popup } from '../../store/popupStore';
 
 export default function DeliveryOnboarding() {
   const [loading, setLoading] = useState(false);
@@ -24,7 +25,7 @@ export default function DeliveryOnboarding() {
 
   const handleNext = async () => {
     if (!formData.vehicle_number || !formData.license_number) {
-      Alert.alert('Missing Info', 'Vehicle and License details are required.');
+      popup.alert('Missing Info', 'Vehicle and License details are required.', 'warning');
       return;
     }
     setLoading(true);
@@ -32,7 +33,7 @@ export default function DeliveryOnboarding() {
       await api.post('/onboarding/delivery', { ...formData, onboarding_step: step + 1 });
       setStep(step + 1);
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to save progress');
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to save progress');
     } finally {
       setLoading(false);
     }
@@ -40,7 +41,7 @@ export default function DeliveryOnboarding() {
 
   const handleSubmit = async () => {
     if (!formData.bank_account_number || !formData.ifsc_code) {
-      Alert.alert('Missing Info', 'Bank details are required for payouts.');
+      popup.alert('Missing Info', 'Bank details are required for payouts.', 'warning');
       return;
     }
     setLoading(true);
@@ -49,7 +50,7 @@ export default function DeliveryOnboarding() {
       await api.post('/onboarding/delivery/submit');
       router.replace('/onboarding/status');
     } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.error?.message || 'Failed to submit application');
+      popup.error('Error', err.response?.data?.error?.message || 'Failed to submit application');
     } finally {
       setLoading(false);
     }
