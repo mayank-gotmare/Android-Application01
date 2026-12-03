@@ -4,18 +4,18 @@
 import { jest } from '@jest/globals';
 import request from 'supertest';
 import { prismaMock } from './__mocks__/prisma.js';
+import { resetSupabaseAdminMock, supabaseMock } from './__mocks__/supabase.js';
 
 describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
   let app: any;
-  let supabaseMock: any;
 
   beforeAll(async () => {
     app = (await import('../src/index.js')).default;
-    supabaseMock = (await import('../src/utils/supabase.js')).supabase;
   });
 
   afterEach(() => {
     jest.clearAllMocks();
+    resetSupabaseAdminMock();
     prismaMock.user.findUnique.mockReset();
     prismaMock.user.findFirst.mockReset();
     prismaMock.deliveryPartner.findUnique.mockReset();

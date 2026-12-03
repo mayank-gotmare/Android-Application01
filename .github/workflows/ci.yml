@@ -13,6 +13,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
 jobs:
   backend-ci:
     name: Backend Typecheck, Migrations, Dist Parity & Jest
@@ -49,7 +52,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
         run: |
-          npm ci --ignore-scripts
+          npm ci
           npx prisma validate
           npx prisma generate
 
@@ -68,7 +71,8 @@ jobs:
       - name: Run backend Jest suite
         env:
           NODE_ENV: test
-        run: npm test
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
+        run: npm test -- --ci
 
       - name: Verify seed dry-run & production safety guard
         env:
@@ -83,7 +87,6 @@ jobs:
   backend-docker-ci:
     name: Backend Docker Production Image Verification
     runs-on: ubuntu-latest
-    needs: [backend-ci]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -1,14 +1,17 @@
+import { jest } from '@jest/globals';
 import request from 'supertest';
-import app from '../src/index.js';
 
 declare var describe: any;
 declare var it: any;
 declare var expect: any;
 
 describe('Auth API Endpoints', () => {
-  let mockToken: string;
+  let app: any;
   const mockPhone = '+919999999999';
-  const mockOtp = '123456';
+
+  beforeAll(async () => {
+    app = (await import('../src/index.js')).default;
+  });
 
   describe('POST /api/auth/otp/send', () => {
     it('should rate limit on excessive requests', async () => {
