@@ -22,6 +22,12 @@ import RestaurantBrandingCard from '../../components/restaurant/RestaurantBrandi
 import OperatingHoursModal, { OperatingHourItem } from '../../components/restaurant/OperatingHoursModal';
 import PayoutSettlementCard from '../../components/restaurant/PayoutSettlementCard';
 import RouteOnboardingModal from '../../components/restaurant/RouteOnboardingModal';
+import LocationModal from '../../components/LocationModal';
+import {
+  detectDeviceAddressViaGps,
+  lookupAddressByPincode,
+  type DetectedAddress,
+} from '../../store/locationStore';
 
 export default function RestaurantProfileScreen() {
   const { logout } = useAuthStore();
@@ -33,7 +39,11 @@ export default function RestaurantProfileScreen() {
   const [email, setEmail] = useState('');
   const [addressLine, setAddressLine] = useState('');
   const [city, setCity] = useState('');
+  const [stateName, setStateName] = useState('');
   const [pincode, setPincode] = useState('');
+  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [locatingAction, setLocatingAction] = useState<'gps' | 'pincode' | null>(null);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
   const [cuisineTags, setCuisineTags] = useState('');
   const [prepTime, setPrepTime] = useState('');
   const [serviceRadius, setServiceRadius] = useState('');
@@ -62,7 +72,15 @@ export default function RestaurantProfileScreen() {
         setEmail(r.email || '');
         setAddressLine(r.address_line || '');
         setCity(r.city || '');
+        setStateName(r.state || '');
         setPincode(r.pincode || '');
+        const parsedLat = Number(r.latitude);
+        const parsedLng = Number(r.longitude);
+        setCoords(
+          Number.isFinite(parsedLat) && Number.isFinite(parsedLng) && (parsedLat !== 0 || parsedLng !== 0)
+            ? { latitude: parsedLat, longitude: parsedLng }
+            : null
+        );
         setCuisineTags((r.cuisine_tags || []).join(', '));
         setPrepTime(r.avg_preparation_time_mins?.toString() || '');
         setServiceRadius(r.service_radius_km?.toString() || '');
@@ -84,7 +102,10 @@ export default function RestaurantProfileScreen() {
   };
 
   useEffect(() => {
-    fetchProfile();
+    const timer = setTimeout(() => {
+      void fetchProfile();
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const handleToggleAcceptingOrders = async (newVal: boolean) => {
@@ -98,6 +119,54 @@ export default function RestaurantProfileScreen() {
     } catch {
       setIsOpen(!newVal);
       popup.error('Update Failed', 'Failed to update store availability status.');
+    }
+  };
+
+  const applySelectedAddress = (addr: DetectedAddress) => {
+    setAddressLine(addr.displayName || '');
+    if (addr.city) setCity(addr.city);
+    if (addr.state) setStateName(addr.state);
+    if (addr.pincode) setPincode(addr.pincode);
+    setCoords({ latitude: addr.latitude, longitude: addr.longitude });
+  };
+
+  const handleQuickGps = async () => {
+    setLocatingAction('gps');
+    try {
+      const result = await detectDeviceAddressViaGps();
+      if (result.ok && result.address) {
+        applySelectedAddress(result.address);
+        toast.success(
+          'Live GPS Applied 📍',
+          result.address.pincode
+            ? `${result.address.shortName || result.address.city} • ${result.address.pincode}`
+            : result.address.displayName
+        );
+      } else {
+        popup.error('Location Error', result.error || 'Unable to detect GPS location.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const handleQuickPincode = async () => {
+    const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin)) {
+      toast.warning('Invalid Pincode', 'Please enter a valid 6-digit Indian pincode.');
+      return;
+    }
+    setLocatingAction('pincode');
+    try {
+      const result = await lookupAddressByPincode(cleanPin);
+      if (result.ok && result.address) {
+        applySelectedAddress(result.address);
+        toast.success('Pincode Applied 📍', `${result.address.city} • ${cleanPin}`);
+      } else {
+        toast.warning('Lookup Failed', result.error || 'Could not resolve this pincode.');
+      }
+    } finally {
+      setLocatingAction(null);
     }
   };
 
@@ -121,7 +190,9 @@ export default function RestaurantProfileScreen() {
         email: email.trim(),
         address_line: addressLine.trim(),
         city: city.trim(),
+        state: stateName.trim() || undefined,
         pincode: pincode.trim(),
+        ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
         cuisine_tags: tags,
         avg_preparation_time_mins: prepTime ? parseInt(prepTime, 10) : undefined,
         service_radius_km: serviceRadius ? parseFloat(serviceRadius) : undefined,
@@ -413,6 +484,40 @@ export default function RestaurantProfileScreen() {
             <Text style={styles.cardTitle}>Location & Delivery Service</Text>
           </View>
 
+          <View style={styles.locationToolbar}>
+            <TouchableOpacity
+              style={styles.locationActionBtn}
+              onPress={handleQuickGps}
+              disabled={locatingAction !== null}
+            >
+              {locatingAction === 'gps' ? (
+                <ActivityIndicator size="small" color={BrandColors.primary} />
+              ) : (
+                <Ionicons name="locate" size={15} color={BrandColors.primary} />
+              )}
+              <Text style={styles.locationActionText}>
+                {locatingAction === 'gps' ? 'Detecting GPS...' : 'Grant GPS Location'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.locationPickerBtn}
+              onPress={() => setLocationModalVisible(true)}
+              disabled={locatingAction !== null}
+            >
+              <Ionicons name="map-outline" size={15} color={BrandColors.text} />
+              <Text style={styles.locationPickerText}>Location Picker</Text>
+            </TouchableOpacity>
+          </View>
+
+          {coords && (
+            <View style={styles.coordsPill}>
+              <Ionicons name="checkmark-circle" size={14} color={BrandColors.success} />
+              <Text style={styles.coordsText}>
+                GPS Pinned ({coords.latitude.toFixed(4)}, {coords.longitude.toFixed(4)}) — ready for nearby discovery
+              </Text>
+            </View>
+          )}
+
           <Text style={styles.label}>Street / Area Address</Text>
           <TextInput
             style={styles.input}
@@ -434,17 +539,39 @@ export default function RestaurantProfileScreen() {
               />
             </View>
             <View style={styles.colHalf}>
-              <Text style={styles.label}>Pincode</Text>
+              <Text style={styles.label}>State</Text>
               <TextInput
                 style={styles.input}
-                value={pincode}
-                onChangeText={setPincode}
-                placeholder="441802"
+                value={stateName}
+                onChangeText={setStateName}
+                placeholder="Maharashtra"
                 placeholderTextColor={BrandColors.textMuted}
-                keyboardType="numeric"
-                maxLength={6}
               />
             </View>
+          </View>
+
+          <Text style={styles.label}>Pincode</Text>
+          <View style={styles.pincodeApplyRow}>
+            <TextInput
+              style={[styles.input, styles.pincodeInputFlex]}
+              value={pincode}
+              onChangeText={(t) => setPincode(t.replace(/\D/g, '').slice(0, 6))}
+              placeholder="441802"
+              placeholderTextColor={BrandColors.textMuted}
+              keyboardType="numeric"
+              maxLength={6}
+            />
+            <TouchableOpacity
+              style={[styles.applyPinBtn, locatingAction !== null && { opacity: 0.65 }]}
+              onPress={handleQuickPincode}
+              disabled={locatingAction !== null}
+            >
+              {locatingAction === 'pincode' ? (
+                <ActivityIndicator size="small" color={BrandColors.surface} />
+              ) : (
+                <Text style={styles.applyPinBtnText}>Apply Pincode</Text>
+              )}
+            </TouchableOpacity>
           </View>
 
           <Text style={styles.label}>Service Radius (km)</Text>
@@ -534,6 +661,16 @@ export default function RestaurantProfileScreen() {
         profile={rawProfile}
         onClose={() => setRouteModalVisible(false)}
         onUpdated={fetchProfile}
+      />
+
+      <LocationModal
+        isOpen={locationModalVisible}
+        onClose={() => setLocationModalVisible(false)}
+        title="Set Restaurant Location"
+        subtitle="Use GPS or enter your 6-digit pincode"
+        currentAddress={addressLine || city}
+        currentPincode={pincode}
+        onSelectLocation={applySelectedAddress}
       />
     </KeyboardAvoidingView>
   );
@@ -707,6 +844,86 @@ const styles = StyleSheet.create({
   },
   twoCol: { flexDirection: 'row', gap: 12 },
   colHalf: { flex: 1 },
+  locationToolbar: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+    marginBottom: 8,
+  },
+  locationActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: BrandColors.primaryLight,
+    borderWidth: 1,
+    borderColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+  },
+  locationActionText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BrandColors.primaryDark,
+  },
+  locationPickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  locationPickerText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BrandColors.text,
+  },
+  coordsPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 4,
+  },
+  coordsText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#047857',
+    flex: 1,
+  },
+  pincodeApplyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pincodeInputFlex: {
+    flex: 1,
+  },
+  applyPinBtn: {
+    backgroundColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyPinBtnText: {
+    color: BrandColors.surface,
+    fontSize: 12,
+    fontWeight: '800',
+  },
   pureVegRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

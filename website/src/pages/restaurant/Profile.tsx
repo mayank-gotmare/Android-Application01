@@ -2,8 +2,12 @@ import { useEffect, useState } from 'react';
 import api from '../../api/axios';
 import { getStorageUrl } from '../../lib/supabase';
 import {
+  detectBrowserAddressViaGps,
+  lookupIndianPincodeAddress,
+} from '../../lib/geocode';
+import {
   Store, Phone, MapPin, Clock, Award, CheckCircle, XCircle, Landmark,
-  Camera, Loader2, Save, ChevronDown, ChevronUp, AlertCircle, Trash2
+  Camera, Loader2, Save, ChevronDown, ChevronUp, AlertCircle, Trash2, Navigation
 } from 'lucide-react';
 
 const DAYS = [
@@ -43,6 +47,8 @@ export default function RestaurantProfile() {
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [showHours, setShowHours] = useState(false);
+  const [locatingAction, setLocatingAction] = useState<'gps' | 'pincode' | null>(null);
+  const [locationNotice, setLocationNotice] = useState('');
 
   // Form state
   const [form, setForm] = useState({
@@ -53,6 +59,8 @@ export default function RestaurantProfile() {
     city: '',
     state: '',
     pincode: '',
+    latitude: '' as string,
+    longitude: '' as string,
     cuisine_tags: '',
     type: 'restaurant',
     is_pure_veg: false,
@@ -80,6 +88,8 @@ export default function RestaurantProfile() {
           city: r.city || '',
           state: r.state || '',
           pincode: r.pincode || '',
+          latitude: r.latitude != null ? String(r.latitude) : '',
+          longitude: r.longitude != null ? String(r.longitude) : '',
           cuisine_tags: (r.cuisine_tags || []).join(', '),
           type: r.type || 'restaurant',
           is_pure_veg: r.is_pure_veg || false,
@@ -111,13 +121,71 @@ export default function RestaurantProfile() {
 
   useEffect(() => { fetchProfile(); }, []);
 
+  const handleUseGpsLocation = async () => {
+    setLocatingAction('gps');
+    setError('');
+    setLocationNotice('');
+    try {
+      const result = await detectBrowserAddressViaGps();
+      if (result.ok && result.address) {
+        const addr = result.address;
+        setForm(f => ({
+          ...f,
+          address_line: addr.displayName || f.address_line,
+          city: addr.city || f.city,
+          state: addr.state || f.state,
+          pincode: addr.pincode || f.pincode,
+          latitude: String(addr.latitude),
+          longitude: String(addr.longitude),
+        }));
+        setLocationNotice(
+          `GPS pinned (${addr.latitude.toFixed(4)}, ${addr.longitude.toFixed(4)})${addr.pincode ? ` • ${addr.pincode}` : ''}`
+        );
+      } else {
+        setError(result.error || 'Could not detect browser GPS location.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const handleApplyPincode = async () => {
+    setLocatingAction('pincode');
+    setError('');
+    setLocationNotice('');
+    try {
+      const result = await lookupIndianPincodeAddress(form.pincode);
+      if (result.ok && result.address) {
+        const addr = result.address;
+        setForm(f => ({
+          ...f,
+          address_line: addr.displayName || f.address_line,
+          city: addr.city || f.city,
+          state: addr.state || f.state,
+          pincode: addr.pincode || f.pincode,
+          latitude: String(addr.latitude),
+          longitude: String(addr.longitude),
+        }));
+        setLocationNotice(`Applied pincode ${addr.pincode} (${addr.city}, ${addr.state})`);
+      } else {
+        setError(result.error || 'Could not resolve this pincode.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSaveSuccess(false);
     setError('');
     try {
+      const parsedLat = form.latitude !== '' ? Number(form.latitude) : undefined;
+      const parsedLng = form.longitude !== '' ? Number(form.longitude) : undefined;
       await api.put('/profile', {
         ...form,
+        latitude: Number.isFinite(parsedLat) ? parsedLat : undefined,
+        longitude: Number.isFinite(parsedLng) ? parsedLng : undefined,
         cuisine_tags: form.cuisine_tags.split(',').map(s => s.trim()).filter(Boolean),
         avg_preparation_time_mins: form.avg_preparation_time_mins || undefined,
         service_radius_km: form.service_radius_km || undefined,
@@ -389,8 +457,30 @@ export default function RestaurantProfile() {
                        className="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm font-medium focus:outline-none focus:border-brand-primary" />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-1.5">Address</label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-bold text-gray-400 uppercase tracking-wider">Address & Location</label>
+                  <button
+                    type="button"
+                    onClick={handleUseGpsLocation}
+                    disabled={locatingAction !== null}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-primary bg-orange-50 hover:bg-orange-100 border border-orange-200 px-2.5 py-1 rounded-lg transition-colors disabled:opacity-60"
+                  >
+                    {locatingAction === 'gps' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Navigation className="w-3.5 h-3.5" />
+                    )}
+                    {locatingAction === 'gps' ? 'Detecting GPS...' : 'Grant GPS Location'}
+                  </button>
+                </div>
+                {form.latitude && form.longitude && (
+                  <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 mb-2">
+                    GPS pinned: {Number(form.latitude).toFixed(4)}, {Number(form.longitude).toFixed(4)}
+                    {locationNotice ? ` • ${locationNotice}` : ''}
+                  </p>
+                )}
                 <input value={form.address_line} onChange={e => setForm(f => ({ ...f, address_line: e.target.value }))}
+                       placeholder="Street / Area Address"
                        className="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm font-medium focus:outline-none focus:border-brand-primary mb-2" />
                 <div className="grid grid-cols-2 gap-2">
                   <input value={form.city} onChange={e => setForm(f => ({ ...f, city: e.target.value }))}
@@ -400,8 +490,19 @@ export default function RestaurantProfile() {
                          placeholder="State"
                          className="border border-gray-200 rounded-lg px-3 py-2.5 text-sm font-medium focus:outline-none focus:border-brand-primary" />
                 </div>
-                <input value={form.pincode} onChange={e => setForm(f => ({ ...f, pincode: e.target.value }))}
-                       placeholder="Pincode" className="mt-2 w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm font-medium focus:outline-none focus:border-brand-primary" />
+                <div className="mt-2 flex gap-2">
+                  <input value={form.pincode} onChange={e => setForm(f => ({ ...f, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) }))}
+                         placeholder="6-digit Pincode" maxLength={6}
+                         className="flex-1 border border-gray-200 rounded-lg px-3 py-2.5 text-sm font-medium focus:outline-none focus:border-brand-primary" />
+                  <button
+                    type="button"
+                    onClick={handleApplyPincode}
+                    disabled={locatingAction !== null}
+                    className="px-3.5 py-2 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold transition-colors disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {locatingAction === 'pincode' ? 'Applying...' : 'Apply Pincode'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

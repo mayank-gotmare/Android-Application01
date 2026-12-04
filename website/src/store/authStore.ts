@@ -1,9 +1,35 @@
 import { create } from 'zustand';
 import { isAxiosError } from 'axios';
+import { googleLogout } from '@react-oauth/google';
 import api, { setUnauthorizedHandler } from '../api/axios';
 import socketService from '../api/socket';
 import { useActiveOrderStore } from './activeOrderStore';
+import { useCartStore } from './cartStore';
 import { useFavoriteStore } from './favoriteStore';
+
+export function getDefaultHomeForRole(role?: string): string {
+  switch (role) {
+    case 'restaurant_partner':
+      return '/restaurant/dashboard';
+    case 'delivery_partner':
+      return '/delivery/dashboard';
+    case 'admin':
+      return '/admin/dashboard';
+    case 'customer':
+    default:
+      return '/customer/home';
+  }
+}
+
+export function logoutGoogleWebSafely(): void {
+  try {
+    if (typeof window !== 'undefined' && typeof googleLogout === 'function') {
+      googleLogout();
+    }
+  } catch {
+    // Ignore outside browser DOM contexts (e.g. SSR tests)
+  }
+}
 
 export type UserRole = 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
 
@@ -40,6 +66,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   setAuth: (user, token) => {
     localStorage.setItem('token', token);
     set({ user, token, initialized: true });
+    socketService.disconnect();
     socketService.connect(user.role, user.id);
   },
 
@@ -48,6 +75,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ user: null, token: null, initialized: true });
     useActiveOrderStore.getState().setActiveOrder(null);
     useFavoriteStore.getState().clearFavorites();
+    useCartStore.getState().clearCart();
+    logoutGoogleWebSafely();
     socketService.disconnect();
   },
 

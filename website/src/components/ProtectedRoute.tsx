@@ -1,5 +1,5 @@
 import { Navigate, useLocation } from 'react-router-dom';
-import { useAuthStore, type UserRole } from '../store/authStore';
+import { getDefaultHomeForRole, useAuthStore, type UserRole } from '../store/authStore';
 import SeoMetadata from './SeoMetadata';
 
 interface ProtectedRouteProps {
@@ -40,29 +40,29 @@ export default function ProtectedRoute({ children, allowedRoles }: ProtectedRout
     );
   }
 
-  // Not authenticated — send to login, preserve intended destination
+  // Not authenticated — send to login for the target portal, preserve intended destination
   if (!user) {
+    const loginPath = location.pathname.startsWith('/restaurant')
+      ? '/restaurant/login'
+      : location.pathname.startsWith('/delivery')
+        ? '/delivery/login'
+        : location.pathname.startsWith('/admin')
+          ? '/admin'
+          : '/customer/login';
     return (
       <>
         {privatePageMetadata}
-        <Navigate to="/customer/login" state={{ from: location }} replace />
+        <Navigate to={loginPath} state={{ from: location }} replace />
       </>
     );
   }
 
   // Role check
   if (allowedRoles && !allowedRoles.includes(user.role)) {
-    // Redirect to the user's correct dashboard
-    const dashboardMap: Record<UserRole, string> = {
-      customer: '/customer/home',
-      restaurant_partner: '/restaurant/dashboard',
-      delivery_partner: '/delivery/dashboard',
-      admin: '/admin/dashboard',
-    };
     return (
       <>
         {privatePageMetadata}
-        <Navigate to={dashboardMap[user.role]} replace />
+        <Navigate to={getDefaultHomeForRole(user.role)} replace />
       </>
     );
   }

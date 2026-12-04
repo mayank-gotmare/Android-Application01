@@ -1,67 +1,26 @@
 import { useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Alert, Image,
-  TurboModuleRegistry, NativeModules
+  ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Image
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import api from '../../api/axios';
-import { useAuthStore } from '../../store/authStore';
+import { useAuthStore, UserRole } from '../../store/authStore';
 import * as ImagePicker from 'expo-image-picker';
 import { BrandColors } from '../../constants/theme';
-import { GOOGLE_CLIENT_ID } from '../../constants/config';
 import { popup, toast } from '../../store/popupStore';
-
-let cachedGoogleSignin: any = undefined;
-
-function isNativeGoogleSigninAvailable(): boolean {
-  try {
-    if (typeof TurboModuleRegistry !== 'undefined' && typeof TurboModuleRegistry.get === 'function') {
-      const mod = TurboModuleRegistry.get('RNGoogleSignin');
-      if (mod) return true;
-    }
-    if (typeof NativeModules !== 'undefined' && NativeModules?.RNGoogleSignin) {
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-function getGoogleSignin(): any {
-  if (cachedGoogleSignin !== undefined) {
-    return cachedGoogleSignin;
-  }
-
-  // Pre-check native module presence: prevents Invariant Violation during module evaluation in Expo Go
-  if (!isNativeGoogleSigninAvailable()) {
-    cachedGoogleSignin = null;
-    return null;
-  }
-
-  try {
-    const pkg = '@react-native-google-signin/google-signin';
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const googleModule = require(pkg);
-    const gSignin = googleModule?.GoogleSignin;
-    if (gSignin) {
-      gSignin.configure({
-        webClientId: GOOGLE_CLIENT_ID,
-      });
-      cachedGoogleSignin = gSignin;
-      return cachedGoogleSignin;
-    }
-  } catch (err) {
-    // RNGoogleSignin turbo module is not available in standard Expo Go binary
-  }
-  cachedGoogleSignin = null;
-  return null;
-}
+import { getGoogleSignin, signOutGoogleSafely } from '../../utils/googleAuth';
+import { getHomeRouteForRole } from '../../components/RoleRouteGuard';
 
 type AuthMode = 'login' | 'register' | 'google_phone';
 type RegisterRole = 'customer' | 'restaurant_partner' | 'delivery_partner';
+
+const PORTAL_ROLES: { key: RegisterRole; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { key: 'customer', label: 'Customer', icon: 'fast-food-outline' },
+  { key: 'restaurant_partner', label: 'Restaurant', icon: 'storefront-outline' },
+  { key: 'delivery_partner', label: 'Delivery', icon: 'bicycle-outline' },
+];
 
 interface GooglePendingProfile {
   credential: string;
@@ -72,6 +31,7 @@ interface GooglePendingProfile {
 
 export default function LoginScreen() {
   const [mode, setMode] = useState<AuthMode>('login');
+  const [portalRole, setPortalRole] = useState<UserRole>('customer');
   const [registerRole, setRegisterRole] = useState<RegisterRole>('customer');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -84,16 +44,25 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const { setAuth } = useAuthStore();
 
-  const redirectForRole = (role: string, isNewRegistration = false) => {
-    if (role === 'restaurant_partner') {
-      router.replace(isNewRegistration ? '/onboarding/restaurant' : '/(restaurant)/dashboard');
-    } else if (role === 'delivery_partner') {
-      router.replace(isNewRegistration ? '/onboarding/delivery' : '/(delivery)/home');
-    } else if (role === 'admin') {
-      router.replace('/(admin)/dashboard');
-    } else {
-      router.replace('/(customer)/home');
+  const handleSelectPortalRole = (role: UserRole) => {
+    setPortalRole(role);
+    if (role !== 'admin') {
+      setRegisterRole(role);
+    } else if (mode === 'register') {
+      setMode('login');
     }
+  };
+
+  const redirectForRole = (role: string, isNewRegistration = false) => {
+    if (role === 'restaurant_partner' && isNewRegistration) {
+      router.replace('/onboarding/restaurant');
+      return;
+    }
+    if (role === 'delivery_partner' && isNewRegistration) {
+      router.replace('/onboarding/delivery');
+      return;
+    }
+    router.replace(getHomeRouteForRole(role) as any);
   };
 
   const handleSubmit = async () => {
@@ -132,7 +101,11 @@ export default function LoginScreen() {
           headers: { 'Content-Type': 'multipart/form-data' },
         });
       } else {
-        res = await api.post('/auth/login', { email: email.trim(), password });
+        res = await api.post('/auth/login', {
+          email: email.trim(),
+          password,
+          role: portalRole,
+        });
       }
 
       const token = res.data.session?.access_token;
@@ -171,6 +144,11 @@ export default function LoginScreen() {
   };
 
   const handleGoogleSignIn = async () => {
+    if (portalRole === 'admin') {
+      toast.info('Admin Login', 'Admin accounts sign in using Email and Password.');
+      return;
+    }
+
     const googleSignin = getGoogleSignin();
     if (!googleSignin) {
       popup.alert(
@@ -186,13 +164,15 @@ export default function LoginScreen() {
     let googleUserMeta: { email?: string; name?: string; photo?: string } = {};
     try {
       await googleSignin.hasPlayServices();
+      // Clear prior cached Play Services account so Google account picker always opens cleanly
+      await signOutGoogleSafely();
       const response = await googleSignin.signIn();
       idToken = response.data?.idToken || '';
       googleUserMeta = response.data?.user || {};
 
       if (!idToken) throw new Error('Google Sign-In failed to return an ID token');
 
-      const res = await api.post('/auth/google', { credential: idToken });
+      const res = await api.post('/auth/google', { credential: idToken, role: portalRole });
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid server response');
 
@@ -208,6 +188,7 @@ export default function LoginScreen() {
           (err.response?.status === 404 && /not registered/i.test(errMsg)))
       ) {
         const payload = err.response?.data?.data || {};
+        setRegisterRole(portalRole);
         setGooglePending({
           credential: idToken,
           email: payload.email || googleUserMeta.email || undefined,
@@ -220,12 +201,16 @@ export default function LoginScreen() {
         return;
       }
 
+      if (errorCode === 'ROLE_MISMATCH') {
+        await signOutGoogleSafely();
+      }
+
       console.error(err);
       const msg = err.response?.data?.error?.message
         || err.response?.data?.error
         || err.message
         || 'Google Authentication failed. Please try again.';
-      popup.error('Google Sign-In Error', msg);
+      popup.error(errorCode === 'ROLE_MISMATCH' ? 'Wrong Account Category' : 'Google Sign-In Error', msg);
     } finally {
       setLoading(false);
     }
@@ -386,6 +371,38 @@ export default function LoginScreen() {
           </View>
         ) : (
           <>
+        {/* Category / Portal Separation Selector */}
+        <Text style={styles.portalCaption}>Select Account Category</Text>
+        <View style={styles.roleRow}>
+          {PORTAL_ROLES.map((opt) => {
+            const active = portalRole === opt.key;
+            return (
+              <TouchableOpacity
+                key={opt.key}
+                style={[styles.rolePill, active && styles.rolePillActive]}
+                onPress={() => handleSelectPortalRole(opt.key)}
+              >
+                <Ionicons
+                  name={opt.icon}
+                  size={15}
+                  color={active ? BrandColors.primary : BrandColors.textMuted}
+                />
+                <Text style={[styles.rolePillText, active && styles.rolePillTextActive]}>
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity
+            style={[styles.adminChip, portalRole === 'admin' && styles.rolePillActive]}
+            onPress={() => handleSelectPortalRole('admin')}
+          >
+            <Text style={[styles.rolePillText, portalRole === 'admin' && styles.rolePillTextActive]}>
+              Admin
+            </Text>
+          </TouchableOpacity>
+        </View>
+
         {/* Tab Switcher */}
         <View style={styles.tabs}>
           <TouchableOpacity
@@ -394,44 +411,20 @@ export default function LoginScreen() {
           >
             <Text style={[styles.tabText, mode === 'login' && styles.tabTextActive]}>Sign In</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.tab, mode === 'register' && styles.tabActive]}
-            onPress={() => setMode('register')}
-          >
-            <Text style={[styles.tabText, mode === 'register' && styles.tabTextActive]}>Create Account</Text>
-          </TouchableOpacity>
+          {portalRole !== 'admin' && (
+            <TouchableOpacity
+              style={[styles.tab, mode === 'register' && styles.tabActive]}
+              onPress={() => setMode('register')}
+            >
+              <Text style={[styles.tabText, mode === 'register' && styles.tabTextActive]}>Create Account</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Form */}
         <View style={styles.form}>
           {mode === 'register' && (
             <>
-              <Text style={styles.label}>Account Type</Text>
-              <View style={styles.roleRow}>
-                {([
-                  { key: 'customer', label: 'Customer' },
-                  { key: 'restaurant_partner', label: 'Restaurant' },
-                  { key: 'delivery_partner', label: 'Delivery' },
-                ] as const).map((opt) => (
-                  <TouchableOpacity
-                    key={opt.key}
-                    style={[
-                      styles.rolePill,
-                      registerRole === opt.key && styles.rolePillActive,
-                    ]}
-                    onPress={() => setRegisterRole(opt.key)}
-                  >
-                    <Text
-                      style={[
-                        styles.rolePillText,
-                        registerRole === opt.key && styles.rolePillTextActive,
-                      ]}
-                    >
-                      {opt.label}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
 
               <View style={styles.imagePickerContainer}>
                 <TouchableOpacity style={styles.imagePicker} onPress={pickImage}>
@@ -504,34 +497,42 @@ export default function LoginScreen() {
             }
           </TouchableOpacity>
 
-          {/* Divider */}
-          <View style={styles.divider}>
-            <View style={styles.dividerLine} />
-            <Text style={styles.dividerText}>or</Text>
-            <View style={styles.dividerLine} />
-          </View>
+          {portalRole !== 'admin' && (
+            <>
+              {/* Divider */}
+              <View style={styles.divider}>
+                <View style={styles.dividerLine} />
+                <Text style={styles.dividerText}>or</Text>
+                <View style={styles.dividerLine} />
+              </View>
 
-          {/* Google Auth */}
-          <TouchableOpacity
-            style={styles.googleBtn}
-            onPress={handleGoogleSignIn}
-            disabled={loading}
-          >
-            <Text style={styles.googleBtnText}>Continue with Google</Text>
-          </TouchableOpacity>
+              {/* Google Auth */}
+              <TouchableOpacity
+                style={styles.googleBtn}
+                onPress={handleGoogleSignIn}
+                disabled={loading}
+              >
+                <Text style={styles.googleBtnText}>
+                  Continue with Google ({PORTAL_ROLES.find((r) => r.key === portalRole)?.label || 'Customer'})
+                </Text>
+              </TouchableOpacity>
 
-          {/* Guest Browse */}
-          <TouchableOpacity style={styles.ghostBtn} onPress={handleGuestBrowse}>
-            <Text style={styles.ghostBtnText}>Browse as Guest 🍕</Text>
-          </TouchableOpacity>
+              {/* Guest Browse */}
+              {portalRole === 'customer' && (
+                <TouchableOpacity style={styles.ghostBtn} onPress={handleGuestBrowse}>
+                  <Text style={styles.ghostBtnText}>Browse as Guest 🍕</Text>
+                </TouchableOpacity>
+              )}
 
-          {/* Become a Partner link */}
-          <TouchableOpacity style={styles.partnerLink} onPress={() => router.push('/(auth)/register-restaurant' as any)}>
-            <Text style={styles.partnerLinkText}>
-              Want to list your restaurant?{' '}
-              <Text style={styles.partnerLinkHighlight}>Become a Partner →</Text>
-            </Text>
-          </TouchableOpacity>
+              {/* Become a Partner link */}
+              <TouchableOpacity style={styles.partnerLink} onPress={() => router.push('/(auth)/register-restaurant' as any)}>
+                <Text style={styles.partnerLinkText}>
+                  Want to list your restaurant?{' '}
+                  <Text style={styles.partnerLinkHighlight}>Become a Partner →</Text>
+                </Text>
+              </TouchableOpacity>
+            </>
+          )}
         </View>
           </>
         )}
@@ -637,19 +638,40 @@ const styles = StyleSheet.create({
   partnerLinkText: { color: BrandColors.textSecondary, fontSize: 14, fontWeight: '600' },
   partnerLinkHighlight: { color: BrandColors.text, fontWeight: '800' },
 
+  portalCaption: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: BrandColors.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 8,
+  },
   roleRow: {
     flexDirection: 'row',
     gap: 8,
-    marginBottom: 8,
+    marginBottom: 14,
   },
   rolePill: {
     flex: 1,
+    flexDirection: 'row',
+    gap: 5,
     paddingVertical: 10,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: BrandColors.border,
     backgroundColor: BrandColors.surface,
     alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adminChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: BrandColors.border,
+    backgroundColor: BrandColors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   rolePillActive: {
     borderColor: BrandColors.primary,

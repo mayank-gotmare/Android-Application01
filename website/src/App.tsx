@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import { useAuthStore } from './store/authStore';
 import ProtectedRoute from './components/ProtectedRoute';
+import { getDefaultHomeForRole, useAuthStore } from './store/authStore';
 
 import Landing from './pages/Landing';
 import SplashScreen from './components/ui/SplashScreen';
@@ -66,30 +66,30 @@ function AppRoutes() {
       <Route path="/" element={<Navigate to="/customer/home" replace />} />
       <Route path="/landing" element={<Landing />} />
 
-      {/* Auth Routes — redirect to dashboard if already logged in */}
+      {/* Auth Routes — redirect to the logged-in user's own role home */}
       <Route
         path="/customer/login"
-        element={user ? <Navigate to="/customer/home" replace /> : <CustomerLogin />}
+        element={user ? <Navigate to={getDefaultHomeForRole(user.role)} replace /> : <CustomerLogin />}
       />
       <Route
         path="/customer/register"
-        element={user ? <Navigate to="/customer/home" replace /> : <CustomerRegister />}
+        element={user ? <Navigate to={getDefaultHomeForRole(user.role)} replace /> : <CustomerRegister />}
       />
       <Route
         path="/restaurant/login"
-        element={user ? <Navigate to="/restaurant/dashboard" replace /> : <RestaurantLogin />}
+        element={user ? <Navigate to={getDefaultHomeForRole(user.role)} replace /> : <RestaurantLogin />}
       />
       <Route
         path="/restaurant"
-        element={user ? <Navigate to="/restaurant/dashboard" replace /> : <RestaurantRegister />}
+        element={user ? <Navigate to={getDefaultHomeForRole(user.role)} replace /> : <RestaurantRegister />}
       />
       <Route
         path="/admin"
-        element={user ? <Navigate to="/admin/dashboard" replace /> : <AdminLogin />}
+        element={user ? <Navigate to={getDefaultHomeForRole(user.role)} replace /> : <AdminLogin />}
       />
       <Route
         path="/delivery/login"
-        element={user ? <Navigate to="/delivery/dashboard" replace /> : <DeliveryLogin />}
+        element={user ? <Navigate to={getDefaultHomeForRole(user.role)} replace /> : <DeliveryLogin />}
       />
 
       {/* Protected Customer Routes */}

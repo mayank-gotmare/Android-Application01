@@ -3,6 +3,7 @@ import { View, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
 import ActiveOrderBar from '../../components/ActiveOrderBar';
+import RoleRouteGuard from '../../components/RoleRouteGuard';
 
 type TabIconProps = {
   name: keyof typeof Ionicons.glyphMap;
@@ -23,7 +24,8 @@ function TabIcon({ name, focused }: TabIconProps) {
 
 export default function CustomerLayout() {
   return (
-    <View style={styles.root}>
+    <RoleRouteGuard allowedRoles={['customer']} allowGuest>
+      <View style={styles.root}>
       <Tabs
         screenOptions={{
           headerShown: false,
@@ -163,7 +165,8 @@ export default function CustomerLayout() {
         />
       </Tabs>
       <ActiveOrderBar />
-    </View>
+      </View>
+    </RoleRouteGuard>
   );
 }
 

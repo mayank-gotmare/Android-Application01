@@ -263,4 +263,33 @@ describe('Website Phase 5 Production & UX Parity Suite', () => {
     assert.equal(/\bwindow\.(confirm|prompt|alert)\(/.test(adminSrc), false);
     assert.equal(/\balert\(/.test(adminSrc), false);
   });
+
+  it('enforces role isolation routes, safe Google logout on clearAuth, and restaurant pincode lookup', async () => {
+    const authMod = await viteServer.ssrLoadModule('/src/store/authStore.ts');
+    assert.equal(authMod.getDefaultHomeForRole('customer'), '/customer/home');
+    assert.equal(authMod.getDefaultHomeForRole('restaurant_partner'), '/restaurant/dashboard');
+    assert.equal(authMod.getDefaultHomeForRole('delivery_partner'), '/delivery/dashboard');
+    assert.equal(authMod.getDefaultHomeForRole('admin'), '/admin/dashboard');
+
+    useCartStore.getState().addItem(
+      { menu_item_id: 'i-1', name: 'Dosa', price: 80, quantity: 1 },
+      'rest-z'
+    );
+    authMod.useAuthStore.getState().clearAuth();
+    assert.equal(authMod.useAuthStore.getState().user, null);
+    assert.equal(useCartStore.getState().items.length, 0);
+
+    const customerLoginSrc = readFileSync(resolve(process.cwd(), 'src/pages/customer/Login.tsx'), 'utf8');
+    assert.equal(customerLoginSrc.includes("role: 'customer'"), true);
+
+    const geocodeMod = await viteServer.ssrLoadModule('/src/lib/geocode.ts');
+    const sakoliPin = await geocodeMod.lookupIndianPincodeAddress('441802');
+    assert.equal(sakoliPin.ok, true);
+    assert.equal(sakoliPin.address.city, 'Sakoli');
+    assert.equal(sakoliPin.address.state, 'Maharashtra');
+    assert.equal(sakoliPin.address.pincode, '441802');
+
+    const badPin = await geocodeMod.lookupIndianPincodeAddress('123');
+    assert.equal(badPin.ok, false);
+  });
 });

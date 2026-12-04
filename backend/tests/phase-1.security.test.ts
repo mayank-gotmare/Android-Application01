@@ -218,4 +218,79 @@ describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
       ).toBe(false);
     });
   });
+
+  describe('Category separation & restaurant geo location updates', () => {
+    it('blocks admin role on POST /api/auth/google with 403 ROLE_MISMATCH', async () => {
+      const res = await request(app).post('/api/auth/google').send({
+        credential: 'mock-id-token',
+        role: 'admin',
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('ROLE_MISMATCH');
+    });
+
+    it('saves validated restaurant latitude and longitude via PUT /api/profile and rejects out-of-range coordinates', async () => {
+      const { signAuthToken } = await import('../src/utils/jwt.js');
+      const token = signAuthToken({ id: 'rp-geo-1', phone: '9333334444', email: 'geo@rest.test' });
+      const dbUser = {
+        id: 'rp-geo-1',
+        role: 'restaurant_partner',
+        phone: '9333334444',
+        email: 'geo@rest.test',
+        is_active: true,
+      };
+      prismaMock.user.findUnique.mockResolvedValue(dbUser);
+      prismaMock.restaurantPartner.findMany.mockResolvedValue([
+        {
+          id: 'rp-rec-1',
+          restaurant_id: 'rest-geo-1',
+          phone: '9333334444',
+          email: 'geo@rest.test',
+          is_active: true,
+          restaurant: { id: 'rest-geo-1', name: 'Geo Kitchen' },
+        },
+      ]);
+
+      const badRes = await request(app)
+        .put('/api/profile')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ latitude: 150, longitude: 79.98 });
+      expect(badRes.status).toBe(400);
+      expect(badRes.body.error.code).toBe('VALIDATION_ERROR');
+
+      prismaMock.restaurant.update.mockResolvedValueOnce({
+        id: 'rest-geo-1',
+        name: 'Geo Kitchen',
+        pincode: '441802',
+        city: 'Sakoli',
+        state: 'Maharashtra',
+        latitude: 21.084,
+        longitude: 79.985,
+        operating_hours: [],
+      });
+
+      const okRes = await request(app)
+        .put('/api/profile')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          city: 'Sakoli',
+          state: 'Maharashtra',
+          pincode: '441802',
+          latitude: 21.084,
+          longitude: 79.985,
+        });
+
+      expect(okRes.status).toBe(200);
+      expect(prismaMock.restaurant.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'rest-geo-1' },
+          data: expect.objectContaining({
+            pincode: '441802',
+            latitude: 21.084,
+            longitude: 79.985,
+          }),
+        })
+      );
+    });
+  });
 });

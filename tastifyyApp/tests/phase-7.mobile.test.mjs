@@ -16,6 +16,7 @@ function loadTsModule(relativePath, mocks = {}) {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
       esModuleInterop: true,
     },
   });
@@ -252,5 +253,50 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
       const content = readFileSync(file, 'utf8');
       assert.equal(/\bAlert\.alert\s*\(/.test(content), false, `Found disallowed Alert.alert in ${file}`);
     }
+  });
+
+  it('enforces role portal separation, safe Google account picker sign-out, and pincode lookup', async () => {
+    const { getHomeRouteForRole } = loadTsModule('components/RoleRouteGuard.tsx', {
+      react: { __esModule: true, default: { createElement: () => null }, useEffect: () => {} },
+      'expo-router': { router: { replace: () => {} } },
+      '../store/authStore': { useAuthStore: () => ({}) },
+    });
+    assert.equal(getHomeRouteForRole('customer'), '/(customer)/home');
+    assert.equal(getHomeRouteForRole('restaurant_partner'), '/(restaurant)/dashboard');
+    assert.equal(getHomeRouteForRole('delivery_partner'), '/(delivery)/home');
+    assert.equal(getHomeRouteForRole('admin'), '/(admin)/dashboard');
+
+    let nativeSignedOut = 0;
+    const { signOutGoogleSafely } = loadTsModule('utils/googleAuth.ts', {
+      'react-native': { TurboModuleRegistry: { get: () => ({}) } },
+      '../constants/config': { GOOGLE_CLIENT_ID: 'test-client-id' },
+      'expo-constants': { __esModule: true, default: { appOwnership: 'standalone' } },
+      '@react-native-google-signin/google-signin': {
+        GoogleSignin: {
+          configure: () => {},
+          signOut: async () => {
+            nativeSignedOut += 1;
+          },
+        },
+      },
+    });
+    await signOutGoogleSafely();
+    assert.equal(nativeSignedOut, 1);
+
+    const { lookupAddressByPincode } = loadTsModule('store/locationStore.ts', {
+      '@react-native-async-storage/async-storage': {
+        __esModule: true,
+        default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+      },
+      'expo-location': {},
+    });
+    const sakoliRes = await lookupAddressByPincode('441802');
+    assert.equal(sakoliRes.ok, true);
+    assert.equal(sakoliRes.address.city, 'Sakoli');
+    assert.equal(sakoliRes.address.state, 'Maharashtra');
+    assert.equal(sakoliRes.address.pincode, '441802');
+
+    const badPinRes = await lookupAddressByPincode('12');
+    assert.equal(badPinRes.ok, false);
   });
 });

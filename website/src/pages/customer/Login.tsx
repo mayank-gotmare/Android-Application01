@@ -107,7 +107,7 @@ export default function CustomerLogin() {
     setError('');
 
     try {
-      const res = await api.post('/auth/login', { email, password });
+      const res = await api.post('/auth/login', { email, password, role: 'customer' });
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid response from server');
       setAuth(res.data.user, token);
@@ -123,7 +123,10 @@ export default function CustomerLogin() {
     setLoading(true);
     setError('');
     try {
-      const res = await api.post('/auth/google', { credential: credentialResponse.credential });
+      const res = await api.post('/auth/google', {
+        credential: credentialResponse.credential,
+        role: 'customer',
+      });
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid response from server');
       setAuth(res.data.user, token);
@@ -164,6 +167,7 @@ export default function CustomerLogin() {
         res = await api.post('/auth/google', {
           credential: googleUser.credential,
           phone: `+91${googlePhone}`,
+          role: 'customer',
         });
       } catch (err: any) {
         // Fallback to /auth/register if endpoint hasn't redeployed on remote server yet

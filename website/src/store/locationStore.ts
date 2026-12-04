@@ -1,5 +1,11 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import {
+  detectBrowserAddressViaGps,
+  WEB_SAKOLI_COORDS,
+  type WebCoordinates,
+  type WebDetectedAddress,
+} from '../lib/geocode';
 
 export interface LocationZone {
   id: string;
@@ -14,20 +20,9 @@ export interface Coordinates {
   longitude: number;
 }
 
-export interface DetectedAddress {
-  displayName: string;
-  shortName: string;
-  city: string;
-  state?: string;
-  pincode?: string;
-  latitude: number;
-  longitude: number;
-}
+export const SAKOLI_COORDS: WebCoordinates = WEB_SAKOLI_COORDS;
 
-export const SAKOLI_COORDS: Coordinates = {
-  latitude: 21.0833,
-  longitude: 79.9833,
-};
+export type DetectedAddress = WebDetectedAddress;
 
 export const DELIVERY_ZONES: LocationZone[] = [
   { id: '1', name: 'Manohar Bhai Patel College area', deliveryTime: '20-25 mins', baseFee: 30 },
@@ -60,118 +55,6 @@ interface LocationState {
   setCoords: (coords: Coordinates | null) => void;
   setDetectedAddress: (addr: DetectedAddress) => void;
   detectLiveLocation: (force?: boolean) => Promise<boolean>;
-}
-
-/**
- * Reverse geocodes coordinates to a full user-friendly address.
- * Primary: OpenStreetMap Nominatim (matches Checkout.tsx).
- * Fallback: BigDataCloud Client API.
- */
-async function fetchLiveAddress(latitude: number, longitude: number): Promise<DetectedAddress> {
-  // 1. Try Nominatim (same reliable endpoint used by Checkout.tsx)
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}`,
-      {
-        headers: { 'Accept-Language': 'en' },
-        signal: controller.signal,
-      }
-    );
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
-      const data = await res.json();
-      const addr = data.address || {};
-      const detectedCity = addr.city || addr.town || addr.village || addr.county || addr.state_district || 'Nagpur';
-      const localityPart = addr.suburb || addr.neighbourhood || addr.road || '';
-      const short = localityPart && localityPart !== detectedCity
-        ? `${localityPart}, ${detectedCity}`
-        : detectedCity;
-
-      return {
-        displayName: data.display_name || `${short}, ${addr.state || ''} ${addr.postcode || ''}`.trim(),
-        shortName: short,
-        city: detectedCity,
-        state: addr.state || '',
-        pincode: addr.postcode || '',
-        latitude,
-        longitude,
-      };
-    }
-  } catch (e) {
-    console.warn('Nominatim reverse geocode error:', e);
-  }
-
-  // 2. Fallback: BigDataCloud free client reverse geocoding
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(
-      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
-      const data = await res.json();
-      const detectedCity = data.city || data.locality || 'Nagpur';
-      const state = data.principalSubdivision || '';
-      return {
-        displayName: `${detectedCity}, ${state}`.trim(),
-        shortName: detectedCity,
-        city: detectedCity,
-        state,
-        pincode: data.postcode || '',
-        latitude,
-        longitude,
-      };
-    }
-  } catch (e) {
-    console.warn('BigDataCloud reverse geocode error:', e);
-  }
-
-  return {
-    displayName: 'Current Location',
-    shortName: 'Current Location',
-    city: 'Nagpur',
-    latitude,
-    longitude,
-  };
-}
-
-function getBrowserPosition(): Promise<GeolocationPosition> {
-  return new Promise((resolve, reject) => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      reject(new Error('Geolocation is not supported by your browser'));
-      return;
-    }
-
-    navigator.geolocation.getCurrentPosition(
-      resolve,
-      (_err) => {
-        if (_err.code === _err.PERMISSION_DENIED) {
-          reject(new Error('Location permission was denied. Please allow location access in your browser.'));
-          return;
-        }
-
-        // Retry with relaxed constraints if high accuracy fails/times out
-        navigator.geolocation.getCurrentPosition(
-          resolve,
-          (retryErr) => {
-            const msg =
-              retryErr.code === retryErr.PERMISSION_DENIED
-                ? 'Location permission was denied. Please allow location access in your browser.'
-                : 'Unable to retrieve your location.';
-            reject(new Error(msg));
-          },
-          { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
-        );
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-    );
-  });
 }
 
 export const useLocationStore = create<LocationState>()(
@@ -226,12 +109,9 @@ export const useLocationStore = create<LocationState>()(
 
         set({ isLocating: true, locationRequestAttempted: true, locationError: null });
 
-        try {
-          const position = await getBrowserPosition();
-          const { latitude, longitude } = position.coords;
-
-          const detected = await fetchLiveAddress(latitude, longitude);
-
+        const result = await detectBrowserAddressViaGps();
+        if (result.ok && result.address) {
+          const detected = result.address;
           const gpsZone: LocationZone = {
             id: 'gps',
             name: detected.shortName,
@@ -244,21 +124,20 @@ export const useLocationStore = create<LocationState>()(
             selectedZone: gpsZone,
             fullAddress: detected.displayName,
             shortName: detected.shortName,
-            coords: { latitude, longitude },
+            coords: { latitude: detected.latitude, longitude: detected.longitude },
             city: detected.city,
             isLocating: false,
             locationError: null,
           });
 
           return true;
-        } catch (error: any) {
-          const errorMessage = error?.message || 'Failed to detect your live location.';
-          set({
-            isLocating: false,
-            locationError: errorMessage,
-          });
-          return false;
         }
+
+        set({
+          isLocating: false,
+          locationError: result.error || 'Failed to detect your live location.',
+        });
+        return false;
       },
     }),
     {

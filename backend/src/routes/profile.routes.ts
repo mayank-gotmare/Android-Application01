@@ -81,10 +81,29 @@ router.put('/', async (req: Request, res: Response) => {
   const {
     name, owner_name, phone, email,
     address_line, city, state, pincode,
+    latitude, longitude,
     cuisine_tags, type, is_pure_veg,
     avg_preparation_time_mins, service_radius_km,
     is_open, pan_number, bank_account_number, ifsc_code, bank_beneficiary_name,
   } = req.body;
+
+  let parsedLat: number | undefined;
+  if (latitude !== undefined && latitude !== null && latitude !== '') {
+    parsedLat = Number(latitude);
+    if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid latitude (-90 to 90) is required' } });
+      return;
+    }
+  }
+
+  let parsedLng: number | undefined;
+  if (longitude !== undefined && longitude !== null && longitude !== '') {
+    parsedLng = Number(longitude);
+    if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
+      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid longitude (-180 to 180) is required' } });
+      return;
+    }
+  }
 
   try {
     const normalizedPincode = pincode !== undefined ? String(pincode).trim() : undefined;
@@ -96,10 +115,12 @@ router.put('/', async (req: Request, res: Response) => {
         ...(owner_name !== undefined && { owner_name }),
         ...(phone !== undefined && { phone }),
         ...(email !== undefined && { email }),
-        ...(address_line !== undefined && { address_line }),
-        ...(city !== undefined && { city }),
-        ...(state !== undefined && { state }),
+        ...(address_line !== undefined && { address_line: String(address_line).trim() }),
+        ...(city !== undefined && { city: String(city).trim() }),
+        ...(state !== undefined && { state: String(state).trim() }),
         ...(normalizedPincode !== undefined && { pincode: normalizedPincode }),
+        ...(parsedLat !== undefined && { latitude: parsedLat }),
+        ...(parsedLng !== undefined && { longitude: parsedLng }),
         ...(cuisine_tags !== undefined && { cuisine_tags }),
         ...(type !== undefined && { type }),
         ...(is_pure_veg !== undefined && { is_pure_veg }),

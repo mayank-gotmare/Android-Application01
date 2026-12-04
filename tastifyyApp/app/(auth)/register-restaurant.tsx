@@ -8,39 +8,73 @@ import { router } from 'expo-router';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
 import { useAuthStore } from '../../store/authStore';
-import { useLocationStore } from '../../store/locationStore';
+import {
+  detectDeviceAddressViaGps,
+  lookupAddressByPincode,
+  type DetectedAddress,
+} from '../../store/locationStore';
+import LocationModal from '../../components/LocationModal';
 import { popup, toast } from '../../store/popupStore';
 
 export default function RegisterRestaurantScreen() {
   const { setAuth } = useAuthStore();
-  const { detectLiveLocation } = useLocationStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
   const [phone, setPhone] = useState('');
   const [pincode, setPincode] = useState('');
   const [city, setCity] = useState('Sakoli');
+  const [stateName, setStateName] = useState('Maharashtra');
   const [addressLine, setAddressLine] = useState('');
   const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
   const [detectingGps, setDetectingGps] = useState(false);
+  const [applyingPin, setApplyingPin] = useState(false);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
   const [loading, setLoading] = useState(false);
+
+  const applySelectedAddress = (addr: DetectedAddress) => {
+    setCoords({ latitude: addr.latitude, longitude: addr.longitude });
+    if (addr.pincode) setPincode(addr.pincode);
+    if (addr.city) setCity(addr.city);
+    if (addr.state) setStateName(addr.state);
+    if (addr.displayName) setAddressLine(addr.displayName);
+  };
 
   const handleDetectGps = async () => {
     setDetectingGps(true);
     try {
-      const ok = await detectLiveLocation(true);
-      const loc = useLocationStore.getState();
-      if (ok && loc.coords) {
-        setCoords(loc.coords);
-        if (loc.pincode) setPincode(loc.pincode);
-        if (loc.city) setCity(loc.city);
-        if (loc.fullAddress) setAddressLine(loc.fullAddress);
-        toast.success('Location Detected 📍', loc.pincode ? `Pincode: ${loc.pincode}` : loc.city);
+      const result = await detectDeviceAddressViaGps();
+      if (result.ok && result.address) {
+        applySelectedAddress(result.address);
+        toast.success(
+          'Location Detected 📍',
+          result.address.pincode ? `Pincode: ${result.address.pincode}` : result.address.city
+        );
       } else {
-        toast.warning('GPS Unavailable', 'Please enter your 6-digit Pincode manually.');
+        toast.warning('GPS Unavailable', result.error || 'Please enter your 6-digit Pincode or use the Location Picker.');
       }
     } finally {
       setDetectingGps(false);
+    }
+  };
+
+  const handleApplyPincode = async () => {
+    const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin)) {
+      toast.warning('Invalid Pincode', 'Please enter a valid 6-digit Indian pincode.');
+      return;
+    }
+    setApplyingPin(true);
+    try {
+      const result = await lookupAddressByPincode(cleanPin);
+      if (result.ok && result.address) {
+        applySelectedAddress(result.address);
+        toast.success('Pincode Applied 📍', `${result.address.city} • ${cleanPin}`);
+      } else {
+        toast.warning('Lookup Failed', result.error || 'Could not resolve pincode.');
+      }
+    } finally {
+      setApplyingPin(false);
     }
   };
 
@@ -75,7 +109,7 @@ export default function RegisterRestaurantScreen() {
         email: email.trim(),
         address_line: addressLine.trim() || `${city.trim() || 'Sakoli'} (${pincode.trim()})`,
         city: city.trim() || 'Sakoli',
-        state: 'Maharashtra',
+        state: stateName.trim() || 'Maharashtra',
         pincode: pincode.trim(),
         latitude: coords?.latitude || 21.0827,
         longitude: coords?.longitude || 79.9839,
@@ -134,14 +168,60 @@ export default function RegisterRestaurantScreen() {
 
           <View style={styles.gpsHeaderRow}>
             <Text style={[styles.label, { marginTop: 12 }]}>Store Location & Pincode *</Text>
-            <TouchableOpacity style={styles.gpsFillBtn} onPress={handleDetectGps} disabled={detectingGps}>
-              {detectingGps ? (
-                <ActivityIndicator size="small" color={BrandColors.primary} />
+            <View style={styles.gpsBtnGroup}>
+              <TouchableOpacity
+                style={styles.gpsFillBtn}
+                onPress={handleDetectGps}
+                disabled={detectingGps || applyingPin}
+              >
+                {detectingGps ? (
+                  <ActivityIndicator size="small" color={BrandColors.primary} />
+                ) : (
+                  <>
+                    <Ionicons name="navigate" size={13} color={BrandColors.primary} />
+                    <Text style={styles.gpsFillText}>Grant GPS</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.pickerOutlineBtn}
+                onPress={() => setLocationModalVisible(true)}
+                disabled={detectingGps || applyingPin}
+              >
+                <Ionicons name="map-outline" size={13} color={BrandColors.text} />
+                <Text style={styles.pickerOutlineText}>Picker</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {coords && (
+            <View style={styles.coordsPill}>
+              <Ionicons name="checkmark-circle" size={14} color={BrandColors.success} />
+              <Text style={styles.coordsText}>
+                GPS Pinned ({coords.latitude.toFixed(4)}, {coords.longitude.toFixed(4)})
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.pincodeApplyRow}>
+            <TextInput
+              style={[styles.input, { flex: 1 }]}
+              placeholder="Pincode (e.g. 441802)"
+              placeholderTextColor={BrandColors.textMuted}
+              value={pincode}
+              onChangeText={(t) => setPincode(t.replace(/\D/g, '').slice(0, 6))}
+              keyboardType="numeric"
+              maxLength={6}
+            />
+            <TouchableOpacity
+              style={[styles.applyPinBtn, applyingPin && { opacity: 0.65 }]}
+              onPress={handleApplyPincode}
+              disabled={applyingPin || detectingGps}
+            >
+              {applyingPin ? (
+                <ActivityIndicator size="small" color={BrandColors.surface} />
               ) : (
-                <>
-                  <Ionicons name="navigate" size={13} color={BrandColors.primary} />
-                  <Text style={styles.gpsFillText}>Detect GPS</Text>
-                </>
+                <Text style={styles.applyPinBtnText}>Apply Pin</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -150,21 +230,19 @@ export default function RegisterRestaurantScreen() {
             <View style={{ flex: 1 }}>
               <TextInput
                 style={styles.input}
-                placeholder="Pincode (e.g. 441802)"
+                placeholder="City (e.g. Sakoli)"
                 placeholderTextColor={BrandColors.textMuted}
-                value={pincode}
-                onChangeText={setPincode}
-                keyboardType="numeric"
-                maxLength={6}
+                value={city}
+                onChangeText={setCity}
               />
             </View>
             <View style={{ flex: 1 }}>
               <TextInput
                 style={styles.input}
-                placeholder="City (e.g. Sakoli)"
+                placeholder="State (e.g. Maharashtra)"
                 placeholderTextColor={BrandColors.textMuted}
-                value={city}
-                onChangeText={setCity}
+                value={stateName}
+                onChangeText={setStateName}
               />
             </View>
           </View>
@@ -222,6 +300,16 @@ export default function RegisterRestaurantScreen() {
         </Text>
 
       </ScrollView>
+
+      <LocationModal
+        isOpen={locationModalVisible}
+        onClose={() => setLocationModalVisible(false)}
+        title="Select Restaurant Location"
+        subtitle="Use GPS or choose a pincode / service zone"
+        currentAddress={addressLine || city}
+        currentPincode={pincode}
+        onSelectLocation={applySelectedAddress}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -247,20 +335,77 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 6,
   },
+  gpsBtnGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 12,
+  },
   gpsFillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     backgroundColor: BrandColors.primaryLight,
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 10,
-    marginTop: 12,
   },
   gpsFillText: {
     fontSize: 11,
     fontWeight: '800',
     color: BrandColors.primary,
+  },
+  pickerOutlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: BrandColors.surface,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
+  pickerOutlineText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: BrandColors.text,
+  },
+  coordsPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 8,
+  },
+  coordsText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#047857',
+  },
+  pincodeApplyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  applyPinBtn: {
+    backgroundColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyPinBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BrandColors.surface,
   },
   rowTwo: {
     flexDirection: 'row',

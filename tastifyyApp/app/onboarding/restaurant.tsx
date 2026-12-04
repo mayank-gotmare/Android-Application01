@@ -1,15 +1,26 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator, Switch } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
+import LocationModal from '../../components/LocationModal';
+import {
+  detectDeviceAddressViaGps,
+  lookupAddressByPincode,
+  type DetectedAddress,
+} from '../../store/locationStore';
 
 export default function RestaurantOnboarding() {
   const { user } = useAuthStore();
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(1);
+  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [locatingAction, setLocatingAction] = useState<'gps' | 'pincode' | null>(null);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
+
   const [formData, setFormData] = useState({
     name: '',
     type: 'restaurant',
@@ -30,7 +41,58 @@ export default function RestaurantOnboarding() {
   });
 
   const handleChange = (key: string, value: string | boolean) => {
-    setFormData({ ...formData, [key]: value });
+    setFormData((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const applySelectedAddress = (addr: DetectedAddress) => {
+    setFormData((prev) => ({
+      ...prev,
+      address_line: addr.displayName || prev.address_line,
+      city: addr.city || prev.city,
+      state: addr.state || prev.state || 'Maharashtra',
+      pincode: addr.pincode || prev.pincode,
+    }));
+    setCoords({ latitude: addr.latitude, longitude: addr.longitude });
+  };
+
+  const handleQuickGps = async () => {
+    setLocatingAction('gps');
+    try {
+      const result = await detectDeviceAddressViaGps();
+      if (result.ok && result.address) {
+        applySelectedAddress(result.address);
+        toast.success(
+          'Live GPS Applied 📍',
+          result.address.pincode
+            ? `${result.address.shortName || result.address.city} • ${result.address.pincode}`
+            : result.address.city
+        );
+      } else {
+        popup.error('GPS Unavailable', result.error || 'Unable to detect GPS location.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const handleQuickPincode = async () => {
+    const cleanPin = formData.pincode.replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin)) {
+      toast.warning('Invalid Pincode', 'Please enter a valid 6-digit Indian pincode.');
+      return;
+    }
+    setLocatingAction('pincode');
+    try {
+      const result = await lookupAddressByPincode(cleanPin);
+      if (result.ok && result.address) {
+        applySelectedAddress(result.address);
+        toast.success('Pincode Applied 📍', `${result.address.city} • ${cleanPin}`);
+      } else {
+        toast.warning('Lookup Failed', result.error || 'Could not resolve this pincode.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
   };
 
   const handleNext = async () => {
@@ -47,6 +109,7 @@ export default function RestaurantOnboarding() {
       await api.post('/onboarding/restaurant', {
         ...formData,
         pincode: formData.pincode.trim(),
+        ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
         service_radius_km: parseInt(formData.service_radius_km, 10) || 5,
         avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins, 10) || 30,
         onboarding_step: step + 1,
@@ -79,8 +142,8 @@ export default function RestaurantOnboarding() {
         pan_number: pan,
         ifsc_code: ifsc,
         pincode: formData.pincode.trim(),
-        latitude: 21.0827,
-        longitude: 79.9839,
+        latitude: coords?.latitude ?? 21.0827,
+        longitude: coords?.longitude ?? 79.9839,
         service_radius_km: parseInt(formData.service_radius_km, 10) || 5,
         avg_preparation_time_mins: parseInt(formData.avg_preparation_time_mins, 10) || 30,
         onboarding_step: 'complete',
@@ -142,7 +205,8 @@ export default function RestaurantOnboarding() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <>
+      <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.header}>
         <View>
           <Text style={styles.title}>Partner Onboarding</Text>
@@ -189,6 +253,40 @@ export default function RestaurantOnboarding() {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Location & Operations</Text>
 
+          <View style={styles.locationToolbar}>
+            <TouchableOpacity
+              style={styles.locationActionBtn}
+              onPress={handleQuickGps}
+              disabled={locatingAction !== null}
+            >
+              {locatingAction === 'gps' ? (
+                <ActivityIndicator size="small" color={BrandColors.primary} />
+              ) : (
+                <Ionicons name="locate" size={15} color={BrandColors.primary} />
+              )}
+              <Text style={styles.locationActionText}>
+                {locatingAction === 'gps' ? 'Detecting GPS...' : 'Grant GPS Location'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.locationPickerBtn}
+              onPress={() => setLocationModalVisible(true)}
+              disabled={locatingAction !== null}
+            >
+              <Ionicons name="map-outline" size={15} color={BrandColors.text} />
+              <Text style={styles.locationPickerText}>Location Picker</Text>
+            </TouchableOpacity>
+          </View>
+
+          {coords && (
+            <View style={styles.coordsPill}>
+              <Ionicons name="checkmark-circle" size={14} color={BrandColors.success} />
+              <Text style={styles.coordsText}>
+                GPS Pinned ({coords.latitude.toFixed(4)}, {coords.longitude.toFixed(4)})
+              </Text>
+            </View>
+          )}
+
           <Text style={styles.label}>Street Address</Text>
           <TextInput
             style={styles.input}
@@ -198,9 +296,31 @@ export default function RestaurantOnboarding() {
           />
 
           <View style={styles.row}>
-            <View style={styles.third}><Text style={styles.label}>City</Text><TextInput style={styles.input} value={formData.city} onChangeText={(val) => handleChange('city', val)} /></View>
-            <View style={styles.third}><Text style={styles.label}>State</Text><TextInput style={styles.input} value={formData.state} onChangeText={(val) => handleChange('state', val)} /></View>
-            <View style={styles.third}><Text style={styles.label}>Pincode</Text><TextInput style={styles.input} value={formData.pincode} onChangeText={(val) => handleChange('pincode', val)} keyboardType="number-pad" /></View>
+            <View style={styles.half}><Text style={styles.label}>City</Text><TextInput style={styles.input} value={formData.city} onChangeText={(val) => handleChange('city', val)} /></View>
+            <View style={styles.half}><Text style={styles.label}>State</Text><TextInput style={styles.input} value={formData.state} onChangeText={(val) => handleChange('state', val)} /></View>
+          </View>
+
+          <Text style={styles.label}>Pincode</Text>
+          <View style={styles.pincodeApplyRow}>
+            <TextInput
+              style={[styles.input, styles.pincodeInputFlex]}
+              value={formData.pincode}
+              onChangeText={(val) => handleChange('pincode', val.replace(/\D/g, '').slice(0, 6))}
+              placeholder="441802"
+              keyboardType="number-pad"
+              maxLength={6}
+            />
+            <TouchableOpacity
+              style={[styles.applyPinBtn, locatingAction !== null && styles.btnDisabled]}
+              onPress={handleQuickPincode}
+              disabled={locatingAction !== null}
+            >
+              {locatingAction === 'pincode' ? (
+                <ActivityIndicator size="small" color={BrandColors.surface} />
+              ) : (
+                <Text style={styles.applyPinBtnText}>Apply</Text>
+              )}
+            </TouchableOpacity>
           </View>
 
           <View style={styles.row}>
@@ -290,6 +410,17 @@ export default function RestaurantOnboarding() {
         </View>
       ) : null}
     </ScrollView>
+
+    <LocationModal
+      isOpen={locationModalVisible}
+      onClose={() => setLocationModalVisible(false)}
+      title="Select Restaurant Location"
+      subtitle="Use GPS or choose a pincode / service zone"
+      currentAddress={formData.address_line || formData.city}
+      currentPincode={formData.pincode}
+      onSelectLocation={applySelectedAddress}
+    />
+    </>
   );
 }
 
@@ -303,6 +434,58 @@ const styles = StyleSheet.create({
   icon: { fontSize: 28 },
   section: { backgroundColor: BrandColors.surface, padding: 20, borderRadius: 20, shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 10, elevation: 3 },
   sectionTitle: { fontSize: 18, fontWeight: '800', color: BrandColors.text, marginBottom: 16 },
+  locationToolbar: { flexDirection: 'row', gap: 10, marginBottom: 10 },
+  locationActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: BrandColors.primaryLight,
+    borderWidth: 1,
+    borderColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+  },
+  locationActionText: { fontSize: 12, fontWeight: '800', color: BrandColors.primaryDark },
+  locationPickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  locationPickerText: { fontSize: 12, fontWeight: '700', color: BrandColors.text },
+  coordsPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 4,
+  },
+  coordsText: { fontSize: 11, fontWeight: '700', color: '#047857', flex: 1 },
+  pincodeApplyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pincodeInputFlex: { flex: 1 },
+  applyPinBtn: {
+    backgroundColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyPinBtnText: { color: BrandColors.surface, fontSize: 12, fontWeight: '800' },
   label: { fontSize: 13, fontWeight: '600', color: BrandColors.text, marginBottom: 6, marginTop: 12 },
   input: { backgroundColor: BrandColors.background, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, fontSize: 15, color: BrandColors.text, borderWidth: 1, borderColor: BrandColors.border },
   row: { flexDirection: 'row', justifyContent: 'space-between' },

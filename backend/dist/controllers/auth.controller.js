@@ -9,6 +9,13 @@ import { getPublicUrl, uploadFile, validateFile, generateFilename } from '../ser
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const SELF_REGISTER_ROLES = new Set(['customer', 'restaurant_partner', 'delivery_partner']);
 const SESSION_EXPIRES_IN_SECONDS = 7 * 24 * 60 * 60;
+const ROLE_LABELS = {
+    customer: 'Customer',
+    restaurant_partner: 'Restaurant Partner',
+    delivery_partner: 'Delivery Partner',
+    admin: 'Admin',
+};
+const formatRoleLabel = (role) => ROLE_LABELS[role] || role;
 // Prevent concurrent verification race conditions
 const verificationLocks = new Set();
 const normalizeEmail = (value) => String(value || '').trim().toLowerCase();
@@ -168,6 +175,16 @@ export const verifyOtp = async (req, res) => {
                 throw dbErr;
             }
         }
+        if (dbUser.role !== 'customer') {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'ROLE_MISMATCH',
+                    message: `This phone number belongs to a ${formatRoleLabel(dbUser.role)} account. Please sign in via the ${formatRoleLabel(dbUser.role)} portal.`,
+                },
+            });
+            return;
+        }
         if (!dbUser.is_active) {
             res.status(403).json({ success: false, error: { code: 'ACCOUNT_SUSPENDED', message: 'Account suspended' } });
             return;
@@ -321,8 +338,15 @@ export const login = async (req, res) => {
             res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'User profile not found' } });
             return;
         }
-        if (role && user.role !== role) {
-            res.status(403).json({ success: false, error: { code: 'ROLE_MISMATCH', message: 'This account is not authorized for the requested login.' } });
+        const requestedLoginRole = String(role || '').trim();
+        if (requestedLoginRole && user.role !== requestedLoginRole) {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'ROLE_MISMATCH',
+                    message: `This account is registered as ${formatRoleLabel(user.role)}. Switch to the ${formatRoleLabel(user.role)} portal or sign in with a different email.`,
+                },
+            });
             return;
         }
         if (!user.is_active) {
@@ -364,6 +388,16 @@ export const logout = async (req, res) => {
 export const googleLogin = async (req, res) => {
     const { credential, role } = req.body;
     const rawRole = String(role || '').trim();
+    if (rawRole && !SELF_REGISTER_ROLES.has(rawRole)) {
+        res.status(403).json({
+            success: false,
+            error: {
+                code: 'ROLE_MISMATCH',
+                message: 'Google Sign-In is only available for Customer, Restaurant Partner, and Delivery Partner accounts.',
+            },
+        });
+        return;
+    }
     const requestedRole = rawRole === 'restaurant_partner' || rawRole === 'delivery_partner' ? rawRole : 'customer';
     if (!credential) {
         res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Google credential is required' } });
@@ -463,6 +497,16 @@ export const googleLogin = async (req, res) => {
                 });
                 return;
             }
+        }
+        if (dbUser.role === 'admin' || (rawRole && dbUser.role !== rawRole)) {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'ROLE_MISMATCH',
+                    message: `This Google account is already registered as ${formatRoleLabel(dbUser.role)}. Switch to the ${formatRoleLabel(dbUser.role)} category or choose another Google account.`,
+                },
+            });
+            return;
         }
         if (!dbUser.is_active) {
             res.status(403).json({ success: false, error: { code: 'ACCOUNT_SUSPENDED', message: 'Account suspended' } });

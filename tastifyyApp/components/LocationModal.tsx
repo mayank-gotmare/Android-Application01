@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -11,16 +11,60 @@ import {
   TouchableWithoutFeedback,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useLocationStore, DELIVERY_ZONES } from '../store/locationStore';
+import {
+  useLocationStore,
+  DELIVERY_ZONES,
+  SAKOLI_COORDS,
+  detectDeviceAddressViaGps,
+  lookupAddressByPincode,
+  type DetectedAddress,
+} from '../store/locationStore';
 import { BrandColors } from '../constants/theme';
 import { popup, toast } from '../store/popupStore';
 
 interface LocationModalProps {
   isOpen: boolean;
   onClose: () => void;
+  title?: string;
+  subtitle?: string;
+  currentAddress?: string | null;
+  currentPincode?: string | null;
+  onSelectLocation?: (address: DetectedAddress) => void;
 }
 
-export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
+export default function LocationModal({
+  isOpen,
+  onClose,
+  title,
+  subtitle,
+  currentAddress,
+  currentPincode,
+  onSelectLocation,
+}: LocationModalProps) {
+  if (!isOpen) return null;
+
+  return (
+    <LocationModalContent
+      isOpen={isOpen}
+      onClose={onClose}
+      title={title}
+      subtitle={subtitle}
+      currentAddress={currentAddress}
+      currentPincode={currentPincode}
+      onSelectLocation={onSelectLocation}
+    />
+  );
+}
+
+function LocationModalContent({
+  isOpen,
+  onClose,
+  title,
+  subtitle,
+  currentAddress,
+  currentPincode,
+  onSelectLocation,
+}: LocationModalProps) {
   const {
     selectedZone,
     fullAddress,
@@ -31,23 +75,37 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
     detectLiveLocation,
   } = useLocationStore();
   const [searchQuery, setSearchQuery] = useState('');
-  const [pincodeInput, setPincodeInput] = useState(pincode || '');
+  const [localBusy, setLocalBusy] = useState(false);
+  const [pincodeInput, setPincodeInput] = useState(
+    onSelectLocation ? (currentPincode || '') : (pincode || '')
+  );
 
-  useEffect(() => {
-    if (isOpen) {
-      setPincodeInput(pincode || '');
-    }
-  }, [isOpen, pincode]);
-
-  if (!isOpen) return null;
+  const busy = onSelectLocation ? localBusy : isLocating;
+  const activeAddressLabel = onSelectLocation ? currentAddress : fullAddress;
+  const activePincodeLabel = onSelectLocation ? currentPincode : pincode;
 
   const handleZoneSelect = (zoneId: string) => {
     const zone = DELIVERY_ZONES.find((z) => z.id === zoneId);
-    if (zone) {
-      setZone(zone);
-      toast.success('Location Updated 📍', `${zone.name} • 441802`);
+    if (!zone) return;
+
+    if (onSelectLocation) {
+      onSelectLocation({
+        displayName: zone.fullAddress || `${zone.name}, Sakoli, Maharashtra 441802`,
+        shortName: zone.name,
+        city: 'Sakoli',
+        state: 'Maharashtra',
+        pincode: '441802',
+        latitude: SAKOLI_COORDS.latitude,
+        longitude: SAKOLI_COORDS.longitude,
+      });
+      toast.success('Location Selected 📍', `${zone.name} • 441802`);
       onClose();
+      return;
     }
+
+    setZone(zone);
+    toast.success('Location Updated 📍', `${zone.name} • 441802`);
+    onClose();
   };
 
   const handleApplyPincode = async () => {
@@ -56,6 +114,24 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
       toast.warning('Invalid Pincode', 'Please enter a valid 6-digit Indian pincode.');
       return;
     }
+
+    if (onSelectLocation) {
+      setLocalBusy(true);
+      try {
+        const result = await lookupAddressByPincode(cleanPin);
+        if (result.ok && result.address) {
+          onSelectLocation(result.address);
+          toast.success('Pincode Applied 📍', `${result.address.city} • ${cleanPin}`);
+          onClose();
+        } else {
+          toast.warning('Lookup Failed', result.error || 'Could not resolve this pincode.');
+        }
+      } finally {
+        setLocalBusy(false);
+      }
+      return;
+    }
+
     const ok = await setManualPincode(cleanPin);
     if (ok) {
       toast.success('Pincode Updated 📍', `Showing restaurants near ${cleanPin}`);
@@ -68,6 +144,28 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
   );
 
   const handleGPSLocation = async () => {
+    if (onSelectLocation) {
+      setLocalBusy(true);
+      try {
+        const result = await detectDeviceAddressViaGps();
+        if (result.ok && result.address) {
+          onSelectLocation(result.address);
+          toast.success(
+            'Live GPS Applied 📍',
+            result.address.pincode
+              ? `${result.address.shortName || result.address.city} • ${result.address.pincode}`
+              : result.address.displayName
+          );
+          onClose();
+        } else {
+          popup.error('Location Error', result.error || 'Unable to detect GPS location.');
+        }
+      } finally {
+        setLocalBusy(false);
+      }
+      return;
+    }
+
     const success = await detectLiveLocation(true);
     if (success) {
       const updated = useLocationStore.getState();
@@ -95,8 +193,8 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
                 <View style={styles.headerLeft}>
                   <Ionicons name="location" size={22} color={BrandColors.primary} />
                   <View style={{ marginLeft: 8 }}>
-                    <Text style={styles.headerTitle}>Select Delivery Location</Text>
-                    <Text style={styles.headerSubtitle}>Pick your city & active service zone</Text>
+                    <Text style={styles.headerTitle}>{title || 'Select Delivery Location'}</Text>
+                    <Text style={styles.headerSubtitle}>{subtitle || 'Pick your city & active service zone'}</Text>
                   </View>
                 </View>
                 <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -107,13 +205,13 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
               <ScrollView style={styles.body} showsVerticalScrollIndicator={false}>
                 {/* GPS Button */}
                 <TouchableOpacity
-                  style={[styles.gpsCard, isLocating && styles.gpsCardDisabled]}
+                  style={[styles.gpsCard, busy && styles.gpsCardDisabled]}
                   onPress={handleGPSLocation}
-                  disabled={isLocating}
+                  disabled={busy}
                   activeOpacity={0.8}
                 >
                   <View style={styles.gpsIconWrap}>
-                    {isLocating ? (
+                    {busy ? (
                       <ActivityIndicator size="small" color={BrandColors.primary} />
                     ) : (
                       <Ionicons name="locate" size={22} color={BrandColors.primary} />
@@ -121,13 +219,13 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
                   </View>
                   <View style={styles.gpsTextWrap}>
                     <Text style={styles.gpsTitle}>
-                      {isLocating ? 'Detecting Live GPS...' : 'Use Current GPS Location'}
+                      {busy ? 'Detecting Live GPS...' : 'Use Current GPS Location'}
                     </Text>
                     <Text style={styles.gpsSubtitle} numberOfLines={1}>
-                      {fullAddress
-                        ? `Currently: ${fullAddress}${pincode && !fullAddress.includes(pincode) ? ` (${pincode})` : ''}`
-                        : selectedZone?.name
-                        ? `Currently: ${selectedZone.name}${pincode ? ` • ${pincode}` : ''}`
+                      {activeAddressLabel
+                        ? `Currently: ${activeAddressLabel}${activePincodeLabel && !activeAddressLabel.includes(activePincodeLabel) ? ` (${activePincodeLabel})` : ''}`
+                        : !onSelectLocation && selectedZone?.name
+                        ? `Currently: ${selectedZone.name}${activePincodeLabel ? ` • ${activePincodeLabel}` : ''}`
                         : 'Auto-detect locality via device GPS'}
                     </Text>
                   </View>
@@ -150,9 +248,9 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
                     />
                   </View>
                   <TouchableOpacity
-                    style={[styles.pincodeApplyBtn, isLocating && { opacity: 0.6 }]}
+                    style={[styles.pincodeApplyBtn, busy && { opacity: 0.6 }]}
                     onPress={handleApplyPincode}
-                    disabled={isLocating}
+                    disabled={busy}
                   >
                     <Text style={styles.pincodeApplyText}>Apply</Text>
                   </TouchableOpacity>

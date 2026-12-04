@@ -1,11 +1,13 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../api/axios';
-import socketService from '../api/socket';
+import { socketService } from '../api/socket';
 import { useActiveOrderStore } from './activeOrderStore';
 import { useNotificationStore } from './notificationStore';
 import { useFavoriteStore } from './favoriteStore';
+import { useCartStore } from './cartStore';
 import { registerAndSyncPushToken } from '../utils/pushNotifications';
+import { signOutGoogleSafely } from '../utils/googleAuth';
 
 export type UserRole = 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
 
@@ -40,6 +42,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   setAuth: async (user, token) => {
     await AsyncStorage.setItem('token', token);
+    socketService.disconnect();
     set({ user, token, initialized: true });
     socketService.connect(user.role, user.id, token);
     void registerAndSyncPushToken();
@@ -55,10 +58,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await AsyncStorage.removeItem('token');
     set({ user: null, token: null, initialized: true });
     socketService.disconnect();
-    // Clear UI session caches only; customer orders remain active in backend database
-    useActiveOrderStore.setState({ activeOrder: null });
+    // Clear UI session caches & prior Google picker selection so account switching starts fresh
+    useActiveOrderStore.setState({ activeOrder: null, isOrderDismissed: false, dismissedOrderId: null });
     useNotificationStore.getState().clearNotifications();
     useFavoriteStore.getState().clearFavorites();
+    useCartStore.getState().clearCart();
+    void signOutGoogleSafely();
   },
 
   initAuth: async () => {
@@ -79,7 +84,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         await get().clearAuth();
         set({ loading: false });
       }
-    } catch (err: any) {
+    } catch {
       // Expired or invalid token
       await get().clearAuth();
       set({ loading: false, initialized: true });
@@ -89,7 +94,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   logout: async () => {
     try {
       await api.post('/auth/logout');
-    } catch (_) {}
+    } catch {
+      // Ignore logout API errors before clearing local session
+    }
     await get().clearAuth();
   },
 }));

@@ -2,6 +2,7 @@ import { Tabs } from 'expo-router';
 import { View, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
+import RoleRouteGuard from '../../components/RoleRouteGuard';
 
 type TabIconProps = {
   name: keyof typeof Ionicons.glyphMap;
@@ -18,7 +19,8 @@ function TabIcon({ name, focused }: TabIconProps) {
 
 export default function RestaurantLayout() {
   return (
-    <Tabs
+    <RoleRouteGuard allowedRoles={['restaurant_partner']}>
+      <Tabs
       screenOptions={{
         headerShown: false,
         tabBarShowLabel: true,
@@ -84,7 +86,8 @@ export default function RestaurantLayout() {
           tabBarStyle: { display: 'none' },
         }}
       />
-    </Tabs>
+      </Tabs>
+    </RoleRouteGuard>
   );
 }
 

@@ -70,7 +70,7 @@ interface LocationState {
 let hasRefreshedSessionGps = false;
 let hasManualOverrideInSession = false;
 
-function extractSixDigitPin(...candidates: Array<string | null | undefined>): string {
+function extractSixDigitPin(...candidates: (string | null | undefined)[]): string {
   for (const val of candidates) {
     const match = String(val || '').match(/\b(\d{6})\b/);
     if (match?.[1]) return match[1];
@@ -104,7 +104,9 @@ async function getReliablePositionAsync(): Promise<Location.LocationObject> {
         maxAge: 300000,
       });
       if (lastKnown?.coords) return lastKnown;
-    } catch (_) {}
+    } catch {
+      // Ignore lastKnown fallback failure
+    }
     throw freshErr;
   }
 }
@@ -203,6 +205,145 @@ async function fetchLiveAddress(latitude: number, longitude: number): Promise<De
   };
 }
 
+export interface AddressLookupResult {
+  ok: boolean;
+  address?: DetectedAddress;
+  error?: string;
+}
+
+/**
+ * Detects the device's current GPS coordinates and reverse-geocodes them into an address.
+ * Reusable across both customer delivery discovery and restaurant/partner location setup.
+ */
+export async function detectDeviceAddressViaGps(): Promise<AddressLookupResult> {
+  try {
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status !== 'granted') {
+      return {
+        ok: false,
+        error: 'Location permission was denied. Enable it in Settings or enter your pincode.',
+      };
+    }
+
+    const position = await getReliablePositionAsync();
+    const { latitude, longitude } = position.coords;
+    const detected = await fetchLiveAddress(latitude, longitude);
+    const extractedPin = extractSixDigitPin(detected.pincode, detected.displayName);
+
+    return {
+      ok: true,
+      address: {
+        ...detected,
+        pincode: extractedPin,
+        state: detected.state || 'Maharashtra',
+      },
+    };
+  } catch (error: any) {
+    return {
+      ok: false,
+      error: error?.message || 'Failed to detect your live location.',
+    };
+  }
+}
+
+/**
+ * Resolves a 6-digit Indian pincode into locality, city, state, and coordinates.
+ */
+export async function lookupAddressByPincode(
+  rawPin: string,
+  defaults?: { city?: string; state?: string; coords?: Coordinates | null }
+): Promise<AddressLookupResult> {
+  const pin = rawPin.replace(/\D/g, '').slice(0, 6);
+  if (!/^\d{6}$/.test(pin)) {
+    return { ok: false, error: 'Please enter a valid 6-digit pincode.' };
+  }
+
+  if (pin === '441802') {
+    return {
+      ok: true,
+      address: {
+        displayName: 'Sakoli, Maharashtra 441802',
+        shortName: 'Sakoli',
+        city: 'Sakoli',
+        state: 'Maharashtra',
+        pincode: '441802',
+        latitude: SAKOLI_COORDS.latitude,
+        longitude: SAKOLI_COORDS.longitude,
+      },
+    };
+  }
+
+  let resolvedCity = defaults?.city || 'India';
+  let resolvedState = defaults?.state || '';
+  let resolvedCoords = defaults?.coords || null;
+  let resolvedArea = '';
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const postalRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (postalRes.ok) {
+      const payload = await postalRes.json();
+      const postOffice = payload?.[0]?.PostOffice?.[0];
+      if (postOffice) {
+        resolvedArea = postOffice.Name || '';
+        resolvedCity =
+          postOffice.Block && postOffice.Block !== 'NA'
+            ? postOffice.Block
+            : postOffice.District || resolvedCity;
+        resolvedState = postOffice.State || resolvedState;
+      }
+    }
+  } catch {
+    // Ignore transient postal API failures and fall back to Nominatim / defaults
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const geoRes = await fetch(
+      `https://nominatim.openstreetmap.org/search?postalcode=${pin}&countrycodes=in&format=jsonv2&limit=1`,
+      {
+        headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timeoutId);
+    if (geoRes.ok) {
+      const items = await geoRes.json();
+      const first = items?.[0];
+      if (first?.lat && first?.lon) {
+        resolvedCoords = { latitude: Number(first.lat), longitude: Number(first.lon) };
+      }
+    }
+  } catch {
+    // Ignore transient Nominatim failures
+  }
+
+  const finalCoords = resolvedCoords || SAKOLI_COORDS;
+  const shortLabel =
+    resolvedArea && resolvedArea.toLowerCase() !== resolvedCity.toLowerCase()
+      ? `${resolvedArea}, ${resolvedCity}`
+      : resolvedCity;
+  const display = [shortLabel, resolvedState, pin].filter(Boolean).join(', ');
+
+  return {
+    ok: true,
+    address: {
+      displayName: display,
+      shortName: shortLabel,
+      city: resolvedCity,
+      state: resolvedState || 'Maharashtra',
+      pincode: pin,
+      latitude: finalCoords.latitude,
+      longitude: finalCoords.longitude,
+    },
+  };
+}
+
 export const useLocationStore = create<LocationState>()(
   persist(
     (set, get) => ({
@@ -255,8 +396,8 @@ export const useLocationStore = create<LocationState>()(
       },
 
       setManualPincode: async (rawPin: string) => {
-        const pin = rawPin.replace(/\D/g, '').slice(0, 6);
-        if (!/^\d{6}$/.test(pin)) {
+        const cleanCheck = rawPin.replace(/\D/g, '').slice(0, 6);
+        if (!/^\d{6}$/.test(cleanCheck)) {
           set({ locationError: 'Please enter a valid 6-digit pincode.' });
           return false;
         }
@@ -264,93 +405,37 @@ export const useLocationStore = create<LocationState>()(
         hasManualOverrideInSession = true;
         set({ isLocating: true, locationError: null });
 
-        if (pin === '441802') {
-          const zone: LocationZone = {
-            id: 'manual_pincode',
-            name: 'Sakoli',
-            fullAddress: 'Sakoli, Maharashtra 441802',
-            deliveryTime: '20-30 mins',
-            baseFee: 30,
-          };
+        const result = await lookupAddressByPincode(cleanCheck, {
+          city: get().city || 'India',
+          state: get().stateName || '',
+          coords: get().coords,
+        });
+
+        if (!result.ok || !result.address) {
           set({
-            selectedZone: zone,
-            city: 'Sakoli',
-            stateName: 'Maharashtra',
-            pincode: '441802',
-            shortName: 'Sakoli',
-            fullAddress: 'Sakoli, Maharashtra 441802',
-            coords: SAKOLI_COORDS,
             isLocating: false,
-            locationError: null,
+            locationError: result.error || 'Please enter a valid 6-digit pincode.',
           });
-          return true;
+          return false;
         }
 
-        let resolvedCity = get().city || 'India';
-        let resolvedState = get().stateName || '';
-        let resolvedCoords = get().coords;
-        let resolvedArea = '';
-
-        try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000);
-          const postalRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
-            signal: controller.signal,
-          });
-          clearTimeout(timeoutId);
-          if (postalRes.ok) {
-            const payload = await postalRes.json();
-            const postOffice = payload?.[0]?.PostOffice?.[0];
-            if (postOffice) {
-              resolvedArea = postOffice.Name || '';
-              resolvedCity = postOffice.Block && postOffice.Block !== 'NA'
-                ? postOffice.Block
-                : (postOffice.District || resolvedCity);
-              resolvedState = postOffice.State || resolvedState;
-            }
-          }
-        } catch (_) {}
-
-        try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000);
-          const geoRes = await fetch(
-            `https://nominatim.openstreetmap.org/search?postalcode=${pin}&countrycodes=in&format=jsonv2&limit=1`,
-            {
-              headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
-              signal: controller.signal,
-            }
-          );
-          clearTimeout(timeoutId);
-          if (geoRes.ok) {
-            const items = await geoRes.json();
-            const first = items?.[0];
-            if (first?.lat && first?.lon) {
-              resolvedCoords = { latitude: Number(first.lat), longitude: Number(first.lon) };
-            }
-          }
-        } catch (_) {}
-
-        const shortLabel = resolvedArea && resolvedArea !== resolvedCity
-          ? `${resolvedArea}, ${resolvedCity}`
-          : resolvedCity;
-        const display = [shortLabel, resolvedState, pin].filter(Boolean).join(', ');
+        const addr = result.address;
         const manualZone: LocationZone = {
           id: 'manual_pincode',
-          name: shortLabel,
-          fullAddress: display,
+          name: addr.shortName,
+          fullAddress: addr.displayName,
           deliveryTime: '20-30 mins',
           baseFee: 30,
         };
 
         set({
           selectedZone: manualZone,
-          city: resolvedCity,
-          stateName: resolvedState,
-          pincode: pin,
-          shortName: shortLabel,
-          fullAddress: display,
-          coords: resolvedCoords,
+          city: addr.city,
+          stateName: addr.state || '',
+          pincode: addr.pincode || cleanCheck,
+          shortName: addr.shortName,
+          fullAddress: addr.displayName,
+          coords: { latitude: addr.latitude, longitude: addr.longitude },
           isLocating: false,
           locationError: null,
         });
@@ -371,52 +456,40 @@ export const useLocationStore = create<LocationState>()(
         }
         set({ isLocating: true, locationRequestAttempted: true, locationError: null });
 
-        try {
-          const { status } = await Location.requestForegroundPermissionsAsync();
-          if (status !== 'granted') {
-            set({
-              isLocating: false,
-              locationError: 'Location permission was denied. Enable it in Settings or enter your pincode.',
-            });
-            return false;
-          }
-
-          const position = await getReliablePositionAsync();
-          const { latitude, longitude } = position.coords;
-
-          const detected = await fetchLiveAddress(latitude, longitude);
-          const extractedPin = extractSixDigitPin(detected.pincode, detected.displayName) || null;
-          hasRefreshedSessionGps = true;
-
-          const gpsZone: LocationZone = {
-            id: 'gps',
-            name: detected.shortName,
-            fullAddress: detected.displayName,
-            deliveryTime: '20-30 mins',
-            baseFee: 30,
-          };
-
-          set({
-            selectedZone: gpsZone,
-            fullAddress: detected.displayName,
-            shortName: detected.shortName,
-            coords: { latitude, longitude },
-            city: detected.city,
-            stateName: detected.state || 'Maharashtra',
-            pincode: extractedPin,
-            isLocating: false,
-            locationError: null,
-          });
-
-          return true;
-        } catch (error: any) {
-          const errorMessage = error?.message || 'Failed to detect your live location.';
+        const result = await detectDeviceAddressViaGps();
+        if (!result.ok || !result.address) {
           set({
             isLocating: false,
-            locationError: errorMessage,
+            locationError: result.error || 'Failed to detect your live location.',
           });
           return false;
         }
+
+        const detected = result.address;
+        const extractedPin = extractSixDigitPin(detected.pincode, detected.displayName) || null;
+        hasRefreshedSessionGps = true;
+
+        const gpsZone: LocationZone = {
+          id: 'gps',
+          name: detected.shortName,
+          fullAddress: detected.displayName,
+          deliveryTime: '20-30 mins',
+          baseFee: 30,
+        };
+
+        set({
+          selectedZone: gpsZone,
+          fullAddress: detected.displayName,
+          shortName: detected.shortName,
+          coords: { latitude: detected.latitude, longitude: detected.longitude },
+          city: detected.city,
+          stateName: detected.state || 'Maharashtra',
+          pincode: extractedPin,
+          isLocating: false,
+          locationError: null,
+        });
+
+        return true;
       },
     }),
     {
