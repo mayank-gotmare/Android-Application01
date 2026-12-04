@@ -7,12 +7,28 @@ export const DISMISSED_ACTIVE_ORDER_KEY = 'dismissed_active_order_id';
 export interface ActiveOrder {
   id: string;
   status: string;
+  payment_method?: string;
+  payment_status?: string;
   created_at: string;
   total_amount: number;
   restaurant?: {
     name: string;
     logo_url?: string;
   };
+}
+
+export function isTrackableCustomerOrder(order: {
+  status?: string;
+  payment_method?: string;
+  payment_status?: string;
+} | null | undefined): boolean {
+  if (!order) return false;
+  const status = String(order.status || '').toLowerCase();
+  if (!ACTIVE_STATUSES.includes(status)) return false;
+  if (order.payment_method && order.payment_method !== 'cod' && order.payment_status !== 'success') {
+    return false;
+  }
+  return true;
 }
 
 export const ACTIVE_STATUSES = [
@@ -131,9 +147,7 @@ export const useActiveOrderStore = create<ActiveOrderState>((set, get) => ({
       const { data } = await api.get('/orders/my-orders');
       if (data.success && Array.isArray(data.data)) {
         const list = data.data as ActiveOrder[];
-        const current = list.find((order) =>
-          ACTIVE_STATUSES.includes((order.status || '').toLowerCase())
-        );
+        const current = list.find((order) => isTrackableCustomerOrder(order));
 
         if (current) {
           const isSameDismissed = Boolean(storedDismissedId && storedDismissedId === current.id);

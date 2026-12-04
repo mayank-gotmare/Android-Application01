@@ -591,7 +591,9 @@ export default function OrderDetails() {
                   Share this 4-digit PIN with your rider at the door.{' '}
                   {order.payment_method === 'cod' && order.payment_status !== 'success'
                     ? `Pay ₹${Number(order.total_amount || 0).toFixed(2)} (Cash / UPI) on delivery.`
-                    : 'Prepaid online — no cash needed.'}
+                    : order.payment_status === 'success'
+                      ? 'Prepaid online — no cash needed.'
+                      : 'Online payment pending confirmation.'}
                 </p>
               </div>
             </div>

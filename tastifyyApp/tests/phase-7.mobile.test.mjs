@@ -298,5 +298,29 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
 
     const badPinRes = await lookupAddressByPincode('12');
     assert.equal(badPinRes.ok, false);
+
+    const { isTrackableCustomerOrder } = loadTsModule('store/activeOrderStore.ts', {
+      '@react-native-async-storage/async-storage': {
+        __esModule: true,
+        default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+      },
+      '../api/axios': { __esModule: true, default: { get: async () => ({ data: {} }) } },
+      '../api/socket': { __esModule: true, default: { getSocket: () => null } },
+    });
+    assert.equal(
+      isTrackableCustomerOrder({ status: 'pending', payment_method: 'card', payment_status: 'processing' }),
+      false
+    );
+    assert.equal(
+      isTrackableCustomerOrder({ status: 'pending', payment_method: 'cod', payment_status: 'pending' }),
+      true
+    );
+    assert.equal(
+      isTrackableCustomerOrder({ status: 'restaurant_confirmed', payment_method: 'card', payment_status: 'success' }),
+      true
+    );
+
+    const cartSrc = readFileSync(resolve(rootDir, 'app/(customer)/cart.tsx'), 'utf8');
+    assert.equal(cartSrc.includes('/payment-failed'), true);
   });
 });

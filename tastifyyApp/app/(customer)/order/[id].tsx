@@ -235,6 +235,17 @@ export default function OrderDetailsScreen() {
   const getStageMeta = (status: string) => {
     switch (status) {
       case 'pending':
+        if (order.payment_method && order.payment_method !== 'cod' && order.payment_status !== 'success') {
+          return {
+            title: order.payment_status === 'failed' ? 'Payment Failed / Cancelled' : 'Awaiting Online Payment',
+            subtitle: 'Complete online payment before kitchen confirmation, or cancel this unpaid order.',
+            color: BrandColors.danger,
+            bg: BrandColors.dangerLight,
+            pct: 12,
+            eta: 'Payment Pending',
+            riderProgress: 0.04,
+          };
+        }
         return {
           title: 'Order Placed • Waiting Confirmation',
           subtitle: 'Sent to kitchen. Waiting for restaurant to accept your order.',
@@ -577,7 +588,9 @@ export default function OrderDetailsScreen() {
               Share this 4-digit verification code with your delivery partner upon arrival
               {order.payment_method === 'cod' && order.payment_status !== 'success'
                 ? ` • Pay ₹${Number(order.total_amount || 0).toFixed(2)} on delivery`
-                : ' • Paid online'}
+                : order.payment_status === 'success'
+                  ? ' • Paid online'
+                  : ' • Payment pending / incomplete'}
             </Text>
             <View style={styles.otpBoxesRow}>
               {String(order.delivery_otp).split('').map((digit, idx) => (

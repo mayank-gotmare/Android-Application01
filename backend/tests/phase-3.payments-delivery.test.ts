@@ -629,5 +629,53 @@ describe('Phase 3 — Payments, Webhooks, Settlement & Unified Delivery', () => 
       expect(onboardUpdateData.current_latitude).toBe(21.0833);
       expect(onboardUpdateData.current_longitude).toBe(79.9833);
     });
+
+    it('cancels unpaid pending online orders via POST /api/orders/:id/payment-failed without affecting paid orders', async () => {
+      const custToken = authFor('cust-payfail-p3', 'customer', '9444444444');
+
+      prismaMock.order.findFirst.mockResolvedValueOnce({
+        id: 'ord-unpaid-1',
+        customer_id: 'cust-payfail-p3',
+        status: 'pending',
+        payment_method: 'card',
+        payment_status: 'processing',
+        order_items: [{ menu_item_id: 'item-1', quantity: 2 }],
+      });
+      const stockInc = jest.fn<any>().mockResolvedValue({});
+      prismaMock.$transaction.mockImplementationOnce(async (cb: any) =>
+        cb({
+          order: { updateMany: jest.fn<any>().mockResolvedValue({ count: 1 }) },
+          menuItem: { updateMany: stockInc },
+        })
+      );
+
+      const failRes = await request(app)
+        .post('/api/orders/ord-unpaid-1/payment-failed')
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({ reason: 'User dismissed UPI checkout' });
+      expect(failRes.status).toBe(200);
+      expect(failRes.body.data).toEqual({ id: 'ord-unpaid-1', status: 'cancelled', payment_status: 'failed' });
+      expect(stockInc).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'item-1', stock_quantity: { not: null } },
+          data: { stock_quantity: { increment: 2 } },
+        })
+      );
+
+      prismaMock.order.findFirst.mockResolvedValueOnce({
+        id: 'ord-already-paid',
+        customer_id: 'cust-payfail-p3',
+        status: 'restaurant_confirmed',
+        payment_method: 'upi',
+        payment_status: 'success',
+        order_items: [],
+      });
+      const paidGuardRes = await request(app)
+        .post('/api/orders/ord-already-paid/payment-failed')
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({ reason: 'Should not cancel paid order' });
+      expect(paidGuardRes.status).toBe(409);
+      expect(paidGuardRes.body.error.code).toBe('ALREADY_PAID_OR_COD');
+    });
   });
 });

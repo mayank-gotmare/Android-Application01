@@ -15,7 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import api from '../../api/axios';
 import { useAuthStore } from '../../store/authStore';
-import { ACTIVE_STATUSES } from '../../store/activeOrderStore';
+import { isTrackableCustomerOrder } from '../../store/activeOrderStore';
 import socketService from '../../api/socket';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
@@ -83,7 +83,6 @@ export default function CustomerOrders() {
 
   useEffect(() => {
     if (!user?.id) {
-      setOrders([]);
       return;
     }
 
@@ -148,19 +147,13 @@ export default function CustomerOrders() {
   };
 
   const activeOrders = useMemo(
-    () =>
-      orders.filter((o) =>
-        ACTIVE_STATUSES.includes(String(o.status || '').toLowerCase())
-      ),
-    [orders]
+    () => (user?.id ? orders : []).filter((o) => isTrackableCustomerOrder(o)),
+    [orders, user?.id]
   );
 
   const pastOrders = useMemo(
-    () =>
-      orders.filter(
-        (o) => !ACTIVE_STATUSES.includes(String(o.status || '').toLowerCase())
-      ),
-    [orders]
+    () => (user?.id ? orders : []).filter((o) => !isTrackableCustomerOrder(o)),
+    [orders, user?.id]
   );
 
   const deliveredCount = useMemo(

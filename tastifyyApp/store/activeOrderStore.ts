@@ -8,12 +8,28 @@ const DISMISSED_ORDER_KEY = 'dismissed_active_order_id';
 export interface ActiveOrder {
   id: string;
   status: string;
+  payment_method?: string;
+  payment_status?: string;
   created_at: string;
   total_amount: number;
   restaurant?: {
     name: string;
     logo_url?: string;
   };
+}
+
+export function isTrackableCustomerOrder(order: {
+  status?: string;
+  payment_method?: string;
+  payment_status?: string;
+} | null | undefined): boolean {
+  if (!order) return false;
+  const status = String(order.status || '').toLowerCase();
+  if (!ACTIVE_STATUSES.includes(status)) return false;
+  if (order.payment_method && order.payment_method !== 'cod' && order.payment_status !== 'success') {
+    return false;
+  }
+  return true;
 }
 
 export const ACTIVE_STATUSES = [
@@ -98,9 +114,7 @@ export const useActiveOrderStore = create<ActiveOrderState>((set, get) => ({
         get().dismissedOrderId || (await AsyncStorage.getItem(DISMISSED_ORDER_KEY).catch(() => null));
       const { data } = await api.get('/orders/my-orders');
       if (data.success && Array.isArray(data.data)) {
-        const current = data.data.find((o: any) =>
-          ACTIVE_STATUSES.includes(o.status?.toLowerCase())
-        );
+        const current = data.data.find((o: any) => isTrackableCustomerOrder(o));
         if (current) {
           const dismissedForCurrent = Boolean(storedDismissedId && storedDismissedId === current.id);
           set({

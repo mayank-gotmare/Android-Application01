@@ -302,8 +302,20 @@ export default function CartScreen() {
           );
           return;
         } else if (orderData.razorpay_order_id) {
+          const markUnpaidOrderFailed = async (reason: string) => {
+            try {
+              if (orderData?.id) {
+                await api.post(`/orders/${orderData.id}/payment-failed`, { reason });
+              }
+            } catch {
+              // Order stays pending-unpaid and times out server-side if network drops
+            }
+            void useActiveOrderStore.getState().fetchActiveOrder();
+          };
+
           const razorpayKey = orderData.razorpay_key_id || launchSettings?.razorpayKeyId || RAZORPAY_KEY_ID;
           if (!razorpayKey || razorpayKey.includes('rzp_test_mock')) {
+            await markUnpaidOrderFailed('Razorpay gateway key missing on client');
             popup.alert(
               'Online Payment Unavailable',
               'Razorpay checkout is not configured for live payments yet. Please select Cash on Delivery.',
@@ -329,6 +341,7 @@ export default function CartScreen() {
 
           const razorpay = getRazorpayCheckout();
           if (!razorpay) {
+            await markUnpaidOrderFailed('Native Razorpay module unavailable');
             popup.alert(
               'Online Payment Requires APK Build',
               'Native Razorpay checkout is not available inside Expo Go. Please select Cash on Delivery.',
@@ -339,6 +352,21 @@ export default function CartScreen() {
           }
 
           razorpay.open(options).then(async (data: any) => {
+            if (
+              !data?.razorpay_payment_id ||
+              !data?.razorpay_order_id ||
+              !data?.razorpay_signature ||
+              data.razorpay_order_id !== orderData.razorpay_order_id
+            ) {
+              await markUnpaidOrderFailed('Incomplete payment details returned by Razorpay');
+              setLoading(false);
+              popup.error(
+                'Transaction Unsuccessful',
+                'Payment was not completed. Please try again or use Cash on Delivery.'
+              );
+              return;
+            }
+
             try {
               setLoading(true);
               const verifyRes = await api.post('/orders/verify-payment', {
@@ -346,33 +374,66 @@ export default function CartScreen() {
                 razorpay_payment_id: data.razorpay_payment_id,
                 razorpay_signature: data.razorpay_signature
               });
-              if (verifyRes.data.success) {
-                const verifiedOrder = verifyRes.data.data || { ...orderData, status: 'restaurant_confirmed' };
+              const verifiedData = verifyRes.data?.data;
+              const isConfirmed =
+                verifyRes.data?.success === true &&
+                verifiedData?.payment_status !== 'failed' &&
+                verifiedData?.status !== 'cancelled';
+
+              if (isConfirmed) {
+                const verifiedOrder = verifiedData || {
+                  ...orderData,
+                  status: 'restaurant_confirmed',
+                  payment_status: 'success',
+                };
                 finalizeOrderAndOpenTracker(
                   verifiedOrder,
                   'Order Confirmed! 🎉',
                   'Payment verified! Opening live order tracking...'
                 );
               } else {
+                await markUnpaidOrderFailed('Payment verification declined on server');
                 setLoading(false);
+                popup.error(
+                  'Transaction Unsuccessful',
+                  'Payment was not confirmed. Please try again or use Cash on Delivery.'
+                );
               }
-            } catch (verifyErr) {
+            } catch (verifyErr: any) {
+              await markUnpaidOrderFailed(
+                verifyErr?.response?.data?.error?.message || 'Payment verification failed'
+              );
               setLoading(false);
-              popup.error('Payment Error', 'Payment verification failed on server.');
+              popup.error(
+                'Transaction Unsuccessful',
+                verifyErr?.response?.data?.error?.message || 'Payment verification failed on server.'
+              );
             }
-          }).catch(() => {
+          }).catch(async (rzpErr: any) => {
+            const desc = rzpErr?.description && rzpErr.description !== 'undefined'
+              ? String(rzpErr.description)
+              : 'Payment was cancelled or declined.';
+            await markUnpaidOrderFailed(desc);
+            setLoading(false);
             popup.error(
               'Transaction Unsuccessful',
               'Transaction unsuccessful. Payment was cancelled or not completed. Please try again or use Cash on Delivery.'
             );
-            setLoading(false);
           });
         } else {
-          // Fallback if payment was online but no razorpay order id returned
-          finalizeOrderAndOpenTracker(
-            orderData,
-            'Order Placed! 🎉',
-            'Your order has been placed. Opening live tracker...'
+          try {
+            if (orderData?.id) {
+              await api.post(`/orders/${orderData.id}/payment-failed`, {
+                reason: 'Online payment order was not initialized cleanly',
+              });
+            }
+          } catch {
+            // Ignore cleanup failure
+          }
+          setLoading(false);
+          popup.error(
+            'Payment Unavailable',
+            'Could not initiate online payment gateway. Please try again or select Cash on Delivery.'
           );
         }
       } else {

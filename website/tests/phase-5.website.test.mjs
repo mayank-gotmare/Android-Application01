@@ -291,5 +291,22 @@ describe('Website Phase 5 Production & UX Parity Suite', () => {
 
     const badPin = await geocodeMod.lookupIndianPincodeAddress('123');
     assert.equal(badPin.ok, false);
+
+    const activeOrderMod = await viteServer.ssrLoadModule('/src/store/activeOrderStore.ts');
+    assert.equal(
+      activeOrderMod.isTrackableCustomerOrder({ status: 'pending', payment_method: 'card', payment_status: 'processing' }),
+      false
+    );
+    assert.equal(
+      activeOrderMod.isTrackableCustomerOrder({ status: 'pending', payment_method: 'cod', payment_status: 'pending' }),
+      true
+    );
+    assert.equal(
+      activeOrderMod.isTrackableCustomerOrder({ status: 'restaurant_confirmed', payment_method: 'upi', payment_status: 'success' }),
+      true
+    );
+
+    const checkoutSrc2 = readFileSync(resolve(process.cwd(), 'src/pages/customer/Checkout.tsx'), 'utf8');
+    assert.equal(checkoutSrc2.includes('/payment-failed'), true);
   });
 });

@@ -563,6 +563,38 @@ router.post('/verify-payment', authorizeRole(['customer']), async (req, res) => 
             res.status(404).json({ success: false, error: { message: 'Order not found' } });
             return;
         }
+        // Double-check live payment capture status with Razorpay REST API when configured outside unit tests.
+        if (process.env.NODE_ENV !== 'test' &&
+            process.env.RAZORPAY_KEY_ID &&
+            !process.env.RAZORPAY_KEY_ID.startsWith('rzp_test_mock')) {
+            try {
+                const rzpPayment = await razorpay.payments.fetch(String(razorpay_payment_id));
+                const rzpStatus = String(rzpPayment?.status || '').toLowerCase();
+                if ((rzpPayment?.order_id && String(rzpPayment.order_id) !== String(razorpay_order_id)) ||
+                    !['captured', 'authorized'].includes(rzpStatus) ||
+                    Boolean(rzpPayment?.error_code)) {
+                    res.status(402).json({
+                        success: false,
+                        error: {
+                            code: 'PAYMENT_NOT_CAPTURED',
+                            message: 'Payment was declined or not completed in Razorpay.',
+                        },
+                    });
+                    return;
+                }
+            }
+            catch (fetchErr) {
+                console.error('[Razorpay verify-payment fetch check]', fetchErr?.message || fetchErr);
+                res.status(502).json({
+                    success: false,
+                    error: {
+                        code: 'PAYMENT_VERIFICATION_UNAVAILABLE',
+                        message: 'Could not verify payment status with Razorpay. Please try again.',
+                    },
+                });
+                return;
+            }
+        }
         const confirmation = await confirmPaidOrder({
             order,
             razorpayPaymentId: String(razorpay_payment_id),
@@ -577,10 +609,101 @@ router.post('/verify-payment', authorizeRole(['customer']), async (req, res) => 
             });
             return;
         }
-        res.json({ success: true, message: 'Payment verified successfully' });
+        if (confirmation.outcome !== 'confirmed' && confirmation.outcome !== 'already_confirmed') {
+            res.status(409).json({
+                success: false,
+                error: {
+                    code: 'PAYMENT_NOT_CONFIRMED',
+                    message: 'Order payment could not be confirmed.',
+                },
+            });
+            return;
+        }
+        res.json({
+            success: true,
+            message: 'Payment verified successfully',
+            data: stripOrderSensitiveFields({
+                ...order,
+                status: 'restaurant_confirmed',
+                payment_status: 'success',
+                razorpay_payment_id: String(razorpay_payment_id),
+            }, 'customer'),
+        });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { message: 'Internal server error' } });
+    }
+});
+// POST /api/orders/:id/payment-failed — cancels an unpaid pending online order when customer aborts/fails Razorpay
+router.post('/:id/payment-failed', authorizeRole(['customer']), async (req, res) => {
+    const user = req.user;
+    const orderId = String(req.params.id || '').trim();
+    const reason = String(req.body?.reason || 'Payment cancelled or declined by customer').slice(0, 250);
+    try {
+        const order = await prisma.order.findFirst({
+            where: { id: orderId, customer_id: user.id },
+            include: { order_items: true },
+        });
+        if (!order) {
+            res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+            return;
+        }
+        if (order.payment_method === 'cod' || order.payment_status === 'success') {
+            res.status(409).json({
+                success: false,
+                error: { code: 'ALREADY_PAID_OR_COD', message: 'Paid or Cash on Delivery orders cannot be marked payment-failed.' },
+            });
+            return;
+        }
+        const cancelled = await prisma.$transaction(async (tx) => {
+            const claim = await tx.order.updateMany({
+                where: {
+                    id: order.id,
+                    customer_id: user.id,
+                    status: 'pending',
+                    payment_method: { not: 'cod' },
+                    payment_status: { notIn: ['success', 'refunded'] },
+                },
+                data: {
+                    status: 'cancelled',
+                    payment_status: 'failed',
+                    cancellation_reason: reason,
+                    cancelled_by: 'customer',
+                },
+            });
+            if (claim.count !== 1)
+                return false;
+            for (const item of order.order_items || []) {
+                await tx.menuItem.updateMany({
+                    where: {
+                        id: item.menu_item_id,
+                        stock_quantity: { not: null },
+                    },
+                    data: {
+                        stock_quantity: { increment: item.quantity },
+                    },
+                });
+            }
+            return true;
+        });
+        if (cancelled) {
+            await cancelOrderTimeout(order.id);
+            const io = getIO();
+            const payload = { orderId: order.id, status: 'cancelled', cancellation_reason: reason };
+            io.to(`customer_${user.id}`).emit('order:cancelled', payload);
+            io.to('admin').emit('order:cancelled', payload);
+        }
+        res.json({
+            success: true,
+            data: {
+                id: order.id,
+                status: 'cancelled',
+                payment_status: 'failed',
+            },
+        });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to mark payment failure' } });
     }
 });
 // GET /api/orders/my-orders

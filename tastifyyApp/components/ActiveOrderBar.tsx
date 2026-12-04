@@ -73,9 +73,17 @@ export default function ActiveOrderBar() {
         textColor: BrandColors.warning,
       };
     }
+    if (s === 'pending') {
+      return {
+        label: 'Awaiting Confirmation',
+        icon: <Ionicons name="time" size={18} color={BrandColors.primary} />,
+        bgColor: BrandColors.primaryLight,
+        textColor: BrandColors.primaryDark,
+      };
+    }
     return {
       label: 'Order Confirmed',
-      icon: <Ionicons name="time" size={18} color={BrandColors.primary} />,
+      icon: <Ionicons name="checkmark-circle-outline" size={18} color={BrandColors.primary} />,
       bgColor: BrandColors.primaryLight,
       textColor: BrandColors.primaryDark,
     };

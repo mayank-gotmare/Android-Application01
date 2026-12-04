@@ -291,8 +291,14 @@ export default function Checkout() {
 
       if (data.success) {
         if (data.data.razorpay_order_id) {
+          const markUnpaidOrderFailed = (reason: string) => {
+            if (!data?.data?.id) return;
+            void api.post(`/orders/${data.data.id}/payment-failed`, { reason }).catch(() => undefined);
+          };
+
           const RazorpaySDK = (window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay;
           if (!RazorpaySDK) {
+            markUnpaidOrderFailed('Razorpay web SDK failed to load');
             setError('Payment gateway failed to load. Please refresh or use Cash on Delivery.');
             setLoading(false);
             return;
@@ -312,6 +318,20 @@ export default function Checkout() {
               method: paymentMethod === 'upi' ? 'upi' : undefined
             },
             handler: async function (response: RazorpayResponse) {
+              if (
+                !response?.razorpay_payment_id ||
+                !response?.razorpay_order_id ||
+                !response?.razorpay_signature ||
+                response.razorpay_order_id !== data.data.razorpay_order_id
+              ) {
+                const msg = 'Transaction unsuccessful. Incomplete payment response returned.';
+                markUnpaidOrderFailed(msg);
+                setError(msg);
+                setLoading(false);
+                popup.error('Transaction Unsuccessful', msg);
+                return;
+              }
+
               try {
                 setLoading(true);
                 const verifyRes = await api.post('/orders/verify-payment', {
@@ -319,15 +339,30 @@ export default function Checkout() {
                   razorpay_payment_id: response.razorpay_payment_id,
                   razorpay_signature: response.razorpay_signature
                 });
-                
-                if (verifyRes.data.success) {
+
+                const verifiedData = verifyRes.data?.data;
+                const isConfirmed =
+                  verifyRes.data?.success === true &&
+                  verifiedData?.payment_status !== 'failed' &&
+                  verifiedData?.status !== 'cancelled';
+
+                if (isConfirmed) {
                   cart.clearCart();
-                  useActiveOrderStore.getState().setActiveOrder(data.data, true);
+                  useActiveOrderStore.getState().setActiveOrder(
+                    verifiedData || { ...data.data, status: 'restaurant_confirmed', payment_status: 'success' },
+                    true
+                  );
                   setPlacedOrderId(data.data.id);
                   setOrderPlaced(true);
+                } else {
+                  const msg = 'Payment was not confirmed by server. Please try again.';
+                  markUnpaidOrderFailed(msg);
+                  setError(msg);
+                  popup.error('Transaction Unsuccessful', msg);
                 }
               } catch (verifyErr: unknown) {
                 const msg = extractErrorMessage(verifyErr, 'Payment verification failed');
+                markUnpaidOrderFailed(msg);
                 setError(msg);
                 popup.error('Transaction Unsuccessful', msg);
               } finally {
@@ -338,6 +373,7 @@ export default function Checkout() {
             modal: {
               ondismiss: function() {
                 const msg = 'Transaction unsuccessful. Payment was cancelled. Please try again or choose Cash on Delivery.';
+                markUnpaidOrderFailed('Customer dismissed Razorpay modal');
                 setError(msg);
                 popup.error('Transaction Unsuccessful', 'Payment was cancelled. You can retry payment or switch to Cash on Delivery.');
                 setLoading(false);
@@ -350,6 +386,7 @@ export default function Checkout() {
             const msg = desc && desc !== 'undefined'
               ? `Transaction unsuccessful: ${desc}`
               : 'Transaction unsuccessful. Please try again.';
+            markUnpaidOrderFailed(desc || 'Payment failed in Razorpay');
             setError(msg);
             setLoading(false);
             popup.error('Transaction Unsuccessful', msg);

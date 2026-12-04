@@ -4,7 +4,7 @@ import { isAxiosError } from 'axios';
 import api from '../../api/axios';
 import { Clock, ChevronRight, ArrowLeft, ReceiptText, Star, RotateCcw } from 'lucide-react';
 import { useCartStore } from '../../store/cartStore';
-import { ACTIVE_STATUSES, useActiveOrderStore } from '../../store/activeOrderStore';
+import { isTrackableCustomerOrder, useActiveOrderStore } from '../../store/activeOrderStore';
 import socketService from '../../api/socket';
 import ImageWithFallback from '../../components/ui/ImageWithFallback';
 import MobileNav from '../../components/customer/MobileNav';
@@ -14,6 +14,8 @@ import FoodieBot from '../../components/customer/FoodieBot';
 interface OrderSummary {
   id: string;
   status: string;
+  payment_method?: string;
+  payment_status?: string;
   created_at: string;
   total_amount: number;
   restaurant_id: string;
@@ -114,15 +116,15 @@ export default function Orders() {
 
   // Filter and Sort Orders
   const filteredOrders = orders.filter(order => {
-    const isPast = ['delivered', 'cancelled', 'rejected'].includes(order.status);
-    if (activeTab === 'active') return !isPast;
-    if (activeTab === 'past') return isPast;
+    const isActive = isTrackableCustomerOrder(order);
+    if (activeTab === 'active') return isActive;
+    if (activeTab === 'past') return !isActive;
     return true; // 'all'
   }).sort((a, b) => {
     // Active orders always on top when viewing 'all'
-    const aIsPast = ['delivered', 'cancelled', 'rejected'].includes(a.status);
-    const bIsPast = ['delivered', 'cancelled', 'rejected'].includes(b.status);
-    if (aIsPast !== bIsPast) return aIsPast ? 1 : -1;
+    const aIsActive = isTrackableCustomerOrder(a);
+    const bIsActive = isTrackableCustomerOrder(b);
+    if (aIsActive !== bIsActive) return aIsActive ? -1 : 1;
     
     return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
   });
@@ -188,7 +190,7 @@ export default function Orders() {
                 key={order.id} 
                 to={`/customer/orders/${order.id}`}
                 onClick={() => {
-                  if (ACTIVE_STATUSES.includes((order.status || '').toLowerCase())) {
+                  if (isTrackableCustomerOrder(order)) {
                     restoreActiveOrderBar(order);
                   }
                 }}
