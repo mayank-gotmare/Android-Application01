@@ -16,10 +16,21 @@ import { getHomeRouteForRole } from '../../components/RoleRouteGuard';
 type AuthMode = 'login' | 'register' | 'google_phone';
 type RegisterRole = 'customer' | 'restaurant_partner' | 'delivery_partner';
 
-const PORTAL_ROLES: { key: RegisterRole; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+const PORTAL_CATEGORIES: { key: UserRole; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { key: 'customer', label: 'Customer', icon: 'fast-food-outline' },
   { key: 'restaurant_partner', label: 'Restaurant', icon: 'storefront-outline' },
   { key: 'delivery_partner', label: 'Delivery', icon: 'bicycle-outline' },
+  { key: 'admin', label: 'Admin', icon: 'shield-checkmark-outline' },
+];
+
+const REGISTER_CATEGORIES = PORTAL_CATEGORIES.filter(
+  (item): item is { key: RegisterRole; label: string; icon: keyof typeof Ionicons.glyphMap } =>
+    item.key !== 'admin'
+);
+
+const PORTAL_CATEGORY_ROWS = [
+  PORTAL_CATEGORIES.slice(0, 2),
+  PORTAL_CATEGORIES.slice(2, 4),
 ];
 
 interface GooglePendingProfile {
@@ -314,29 +325,33 @@ export default function LoginScreen() {
 
             <Text style={styles.label}>Account Type</Text>
             <View style={styles.roleRow}>
-              {([
-                { key: 'customer', label: 'Customer' },
-                { key: 'restaurant_partner', label: 'Restaurant' },
-                { key: 'delivery_partner', label: 'Delivery' },
-              ] as const).map((opt) => (
-                <TouchableOpacity
-                  key={opt.key}
-                  style={[
-                    styles.rolePill,
-                    registerRole === opt.key && styles.rolePillActive,
-                  ]}
-                  onPress={() => setRegisterRole(opt.key)}
-                >
-                  <Text
-                    style={[
-                      styles.rolePillText,
-                      registerRole === opt.key && styles.rolePillTextActive,
-                    ]}
+              {REGISTER_CATEGORIES.map((opt) => {
+                const active = registerRole === opt.key;
+                return (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[styles.rolePill, active && styles.rolePillActive]}
+                    onPress={() => setRegisterRole(opt.key)}
                   >
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+                    <Ionicons
+                      name={opt.icon}
+                      size={15}
+                      color={active ? BrandColors.primaryDark : BrandColors.textSecondary}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.85}
+                      style={[
+                        styles.rolePillText,
+                        active && styles.rolePillTextActive,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
             <Text style={styles.label}>Mobile Number *</Text>
@@ -373,34 +388,38 @@ export default function LoginScreen() {
           <>
         {/* Category / Portal Separation Selector */}
         <Text style={styles.portalCaption}>Select Account Category</Text>
-        <View style={styles.roleRow}>
-          {PORTAL_ROLES.map((opt) => {
-            const active = portalRole === opt.key;
-            return (
-              <TouchableOpacity
-                key={opt.key}
-                style={[styles.rolePill, active && styles.rolePillActive]}
-                onPress={() => handleSelectPortalRole(opt.key)}
-              >
-                <Ionicons
-                  name={opt.icon}
-                  size={15}
-                  color={active ? BrandColors.primary : BrandColors.textMuted}
-                />
-                <Text style={[styles.rolePillText, active && styles.rolePillTextActive]}>
-                  {opt.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-          <TouchableOpacity
-            style={[styles.adminChip, portalRole === 'admin' && styles.rolePillActive]}
-            onPress={() => handleSelectPortalRole('admin')}
-          >
-            <Text style={[styles.rolePillText, portalRole === 'admin' && styles.rolePillTextActive]}>
-              Admin
-            </Text>
-          </TouchableOpacity>
+        <View style={styles.categoryGrid}>
+          {PORTAL_CATEGORY_ROWS.map((row, rowIndex) => (
+            <View key={`portal-row-${rowIndex}`} style={styles.categoryRow}>
+              {row.map((opt) => {
+                const active = portalRole === opt.key;
+                return (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[styles.categoryCard, active && styles.categoryCardActive]}
+                    onPress={() => handleSelectPortalRole(opt.key)}
+                    activeOpacity={0.85}
+                  >
+                    <View style={[styles.categoryIconBox, active && styles.categoryIconBoxActive]}>
+                      <Ionicons
+                        name={opt.icon}
+                        size={16}
+                        color={active ? BrandColors.surface : BrandColors.textSecondary}
+                      />
+                    </View>
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.85}
+                      style={[styles.categoryLabel, active && styles.categoryLabelActive]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ))}
         </View>
 
         {/* Tab Switcher */}
@@ -513,7 +532,7 @@ export default function LoginScreen() {
                 disabled={loading}
               >
                 <Text style={styles.googleBtnText}>
-                  Continue with Google ({PORTAL_ROLES.find((r) => r.key === portalRole)?.label || 'Customer'})
+                  Continue with Google ({PORTAL_CATEGORIES.find((r) => r.key === portalRole)?.label || 'Customer'})
                 </Text>
               </TouchableOpacity>
 
@@ -550,7 +569,7 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: BrandColors.background },
   scroll: { flexGrow: 1, padding: 24, paddingTop: 60 },
-  header: { alignItems: 'center', marginBottom: 36 },
+  header: { alignItems: 'center', marginBottom: 28 },
   logo: {
     width: 200, height: 72, borderRadius: 16,
     backgroundColor: BrandColors.background, overflow: 'hidden',
@@ -644,46 +663,94 @@ const styles = StyleSheet.create({
     color: BrandColors.textSecondary,
     textTransform: 'uppercase',
     letterSpacing: 0.4,
-    marginBottom: 8,
+    marginBottom: 10,
+  },
+  categoryGrid: {
+    gap: 10,
+    marginBottom: 16,
+  },
+  categoryRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  categoryCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 48,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: BrandColors.border,
+    backgroundColor: BrandColors.surface,
+    overflow: 'hidden',
+  },
+  categoryCardActive: {
+    borderColor: BrandColors.primary,
+    backgroundColor: BrandColors.primaryLight,
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.14,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  categoryIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    backgroundColor: BrandColors.backgroundMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  categoryIconBoxActive: {
+    backgroundColor: BrandColors.primary,
+  },
+  categoryLabel: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: BrandColors.text,
+  },
+  categoryLabelActive: {
+    color: BrandColors.primaryDark,
+    fontWeight: '800',
   },
   roleRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     marginBottom: 14,
   },
   rolePill: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: '30%',
     flexDirection: 'row',
-    gap: 5,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: BrandColors.border,
-    backgroundColor: BrandColors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  adminChip: {
+    gap: 6,
+    paddingVertical: 11,
     paddingHorizontal: 10,
-    paddingVertical: 10,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: BrandColors.border,
     backgroundColor: BrandColors.surface,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   rolePillActive: {
     borderColor: BrandColors.primary,
     backgroundColor: BrandColors.primaryLight,
   },
   rolePillText: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '700',
     color: BrandColors.textMuted,
   },
   rolePillTextActive: {
-    color: BrandColors.primary,
+    color: BrandColors.primaryDark,
   },
   backRow: {
     flexDirection: 'row',
