@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Stack, router } from 'expo-router';
+import { Stack, router, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, ActivityIndicator, Image, StyleSheet } from 'react-native';
 import { useAuthStore } from '../store/authStore';
@@ -11,6 +11,7 @@ import { PopUpProvider } from '../components/ui/PopUpMessage';
 
 export default function RootLayout() {
   const { initAuth, initialized, user, loading } = useAuthStore();
+  const segments = useSegments();
 
   useEffect(() => {
     initAuth();
@@ -85,7 +86,10 @@ export default function RootLayout() {
     if (!hasNavigatedRef.current) {
       hasNavigatedRef.current = true;
       if (!user) {
-        // Always start unauthenticated users on Login / Signup flow
+        // Keep dedicated auth deep links (e.g. restaurant-login, delivery-login, admin-login) intact
+        if (segments[0] === '(auth)') {
+          return;
+        }
         router.replace('/(auth)/login');
         return;
       }

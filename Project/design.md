@@ -183,7 +183,7 @@ Status: Current (describes implemented design)
 
 | Area | Status | Notes |
 |---|---|---|
-| Customer Login page | IMPLEMENTED | Premium 2-column layout, Google button |
+| Customer Login page | IMPLEMENTED | Premium 2-column layout, Google button (`customer` role only); `/restaurant/login`, `/delivery/login`, and `/admin` live on dedicated routes (`/admin` hidden from public footer) |
 | Customer Register page | IMPLEMENTED | Multi-step form with Google pre-fill |
 | Customer Home | IMPLEMENTED | Sticky header, restaurant grid, search hero |
 | Public Sakoli Discovery | IMPLEMENTED | Responsive local landing page; listings and cuisine labels come from the live restaurant API |
@@ -201,7 +201,7 @@ Status: Current (describes implemented design)
 | Restaurant Transactions | IMPLEMENTED | Earnings table |
 | Delivery Dashboard (web) | IMPLEMENTED | Active orders, location toggle |
 | Admin Dashboard (web) | IMPLEMENTED | KPIs, user/restaurant/order management |
-| Mobile Customer Home | IMPLEMENTED | Restaurant discovery, Favorites chip filter, heart toggles, live ratings |
+| Mobile Customer Home | IMPLEMENTED | Restaurant discovery, Favorites chip filter, heart toggles, live ratings; clean default customer login (`/(auth)/login`) with separate non-visible deep-link portals (`restaurant-login`, `delivery-login`, `admin-login`) & logo long-press gateway |
 | Mobile Cart | IMPLEMENTED | Automatic default GPS delivery address creation/selection + manual change option, flattened customizations, coupon, Razorpay key guard / COD |
 | Mobile Orders | IMPLEMENTED | Order history + detail |
 | Mobile Profile | IMPLEMENTED | Profile edit + address management |

@@ -339,6 +339,16 @@ export const login = async (req, res) => {
             return;
         }
         const requestedLoginRole = String(role || '').trim();
+        if (user.role === 'admin' && requestedLoginRole !== 'admin') {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'ROLE_MISMATCH',
+                    message: 'Admin accounts must sign in through the dedicated Admin portal.',
+                },
+            });
+            return;
+        }
         if (requestedLoginRole && user.role !== requestedLoginRole) {
             res.status(403).json({
                 success: false,

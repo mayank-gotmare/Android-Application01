@@ -464,7 +464,6 @@ export default function Landing() {
               <ul className="space-y-4 text-sm font-medium text-gray-500">
                 <li><Link to="/restaurant" className="hover:text-brand-primary transition-colors flex items-center gap-2"><ChefHat className="w-4 h-4"/> Add Restaurant</Link></li>
                 <li><Link to="/onboarding/delivery" className="hover:text-brand-primary transition-colors flex items-center gap-2"><Bike className="w-4 h-4"/> Deliver with Us</Link></li>
-                <li className="pt-4"><Link to="/admin" className="text-gray-300 hover:text-brand-primary transition-colors block text-xs">Admin Console</Link></li>
               </ul>
             </div>
           </div>

@@ -229,6 +229,24 @@ describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
       expect(res.body.error.code).toBe('ROLE_MISMATCH');
     });
 
+    it('blocks admin login on POST /api/auth/login when role is omitted or not admin', async () => {
+      prismaMock.user.findUnique.mockResolvedValueOnce({
+        id: 'admin-portal-1',
+        email: 'admin@gmail.com',
+        phone: '1000000000',
+        name: 'Master Admin',
+        role: 'admin',
+        is_active: true,
+      });
+
+      const res = await request(app).post('/api/auth/login').send({
+        email: 'admin@gmail.com',
+        password: 'Password@123',
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('ROLE_MISMATCH');
+    });
+
     it('saves validated restaurant latitude and longitude via PUT /api/profile and rejects out-of-range coordinates', async () => {
       const { signAuthToken } = await import('../src/utils/jwt.js');
       const token = signAuthToken({ id: 'rp-geo-1', phone: '9333334444', email: 'geo@rest.test' });

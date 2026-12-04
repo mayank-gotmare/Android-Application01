@@ -288,7 +288,12 @@ export default function RegisterRestaurantScreen() {
             }
           </TouchableOpacity>
 
-          {/* Guest Browse */}
+          <TouchableOpacity
+            style={styles.ghostBtn}
+            onPress={() => router.replace('/(auth)/restaurant-login' as any)}
+          >
+            <Text style={styles.ghostBtnText}>Already registered? Partner Sign In →</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.ghostBtn} onPress={() => router.back()}>
             <Text style={styles.ghostBtnText}>← Back to Login</Text>
           </TouchableOpacity>

@@ -308,5 +308,8 @@ describe('Website Phase 5 Production & UX Parity Suite', () => {
 
     const checkoutSrc2 = readFileSync(resolve(process.cwd(), 'src/pages/customer/Checkout.tsx'), 'utf8');
     assert.equal(checkoutSrc2.includes('/payment-failed'), true);
+
+    const landingSrc = readFileSync(resolve(process.cwd(), 'src/pages/Landing.tsx'), 'utf8');
+    assert.equal(landingSrc.includes('to="/admin"'), false);
   });
 });

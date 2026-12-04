@@ -322,5 +322,22 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
 
     const cartSrc = readFileSync(resolve(rootDir, 'app/(customer)/cart.tsx'), 'utf8');
     assert.equal(cartSrc.includes('/payment-failed'), true);
+
+    const customerLoginSrc = readFileSync(resolve(rootDir, 'app/(auth)/login.tsx'), 'utf8');
+    assert.equal(customerLoginSrc.includes('portalRole="customer"'), true);
+    assert.equal(/Select Account Category/i.test(customerLoginSrc), false);
+
+    const restaurantLoginSrc = readFileSync(resolve(rootDir, 'app/(auth)/restaurant-login.tsx'), 'utf8');
+    assert.equal(restaurantLoginSrc.includes('portalRole="restaurant_partner"'), true);
+
+    const deliveryLoginSrc = readFileSync(resolve(rootDir, 'app/(auth)/delivery-login.tsx'), 'utf8');
+    assert.equal(deliveryLoginSrc.includes('portalRole="delivery_partner"'), true);
+
+    const adminLoginSrc = readFileSync(resolve(rootDir, 'app/(auth)/admin-login.tsx'), 'utf8');
+    assert.equal(adminLoginSrc.includes('portalRole="admin"'), true);
+
+    const portalScreenSrc = readFileSync(resolve(rootDir, 'components/auth/PortalAuthScreen.tsx'), 'utf8');
+    assert.equal(portalScreenSrc.includes('onLongPress={handleOpenHiddenGateway}'), true);
+    assert.equal(portalScreenSrc.includes('tastifyyapp://admin-login'), true);
   });
 });
