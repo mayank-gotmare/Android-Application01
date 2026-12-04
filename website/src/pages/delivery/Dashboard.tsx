@@ -5,6 +5,10 @@ import socketService from '../../api/socket';
 import { MapPin, Phone, Package, CheckCircle, Navigation, Loader2, ShieldCheck, KeyRound, IndianRupee } from 'lucide-react';
 import StatusBadge from '../../components/ui/StatusBadge';
 import { popup, toast } from '../../store/popupStore';
+import {
+  detectBrowserAddressViaGps,
+  lookupIndianPincodeAddress,
+} from '../../lib/geocode';
 
 export default function DeliveryDashboard() {
   const { user } = useAuthStore();
@@ -12,6 +16,10 @@ export default function DeliveryDashboard() {
   const [stats, setStats] = useState({ today_deliveries: 0, today_earnings: 0 });
   const [availableOrders, setAvailableOrders] = useState<any[]>([]);
   const [activeOrder, setActiveOrder] = useState<any>(null);
+  const [riderCoords, setRiderCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [locationLabel, setLocationLabel] = useState('');
+  const [pincodeInput, setPincodeInput] = useState('');
+  const [locatingAction, setLocatingAction] = useState<'gps' | 'pincode' | null>(null);
   
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
@@ -38,6 +46,11 @@ export default function DeliveryDashboard() {
           today_deliveries: dashRes.data.data.today_deliveries,
           today_earnings: dashRes.data.data.today_earnings
         });
+        const lat = Number(dashRes.data.data.current_latitude);
+        const lng = Number(dashRes.data.data.current_longitude);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+          setRiderCoords(prev => prev ?? { latitude: lat, longitude: lng });
+        }
       }
 
       if (activeRes.data.success && activeRes.data.data) {
@@ -119,10 +132,59 @@ export default function DeliveryDashboard() {
     try {
       setIsOnline(newVal);
       await api.patch('/delivery/status', { is_online: newVal });
+      if (newVal && !riderCoords) {
+        void handleSyncGpsLocation();
+      }
       fetchData(); // refresh pool
     } catch (err: any) {
       setIsOnline(!newVal); // revert
       popup.error('Status Error', err.response?.data?.error?.message || 'Failed to update online status');
+    }
+  };
+
+  const applyRiderCoordinates = async (latitude: number, longitude: number, label: string, pin?: string) => {
+    await api.post('/delivery/location', { latitude, longitude });
+    setRiderCoords({ latitude, longitude });
+    setLocationLabel(label);
+    if (pin !== undefined) setPincodeInput(pin);
+    await fetchData();
+  };
+
+  const handleSyncGpsLocation = async () => {
+    setLocatingAction('gps');
+    try {
+      const result = await detectBrowserAddressViaGps();
+      if (result.ok && result.address) {
+        const addr = result.address;
+        const label = addr.pincode ? `${addr.shortName || addr.city} • ${addr.pincode}` : (addr.shortName || addr.city);
+        await applyRiderCoordinates(addr.latitude, addr.longitude, label, addr.pincode || '');
+        toast.success(`Delivery location synced: ${label}`);
+      } else {
+        toast.error(result.error || 'Unable to detect GPS location. Enter your pincode instead.');
+      }
+    } catch (err: any) {
+      popup.error('Location Update Failed', err.response?.data?.error?.message || 'Unable to save GPS location');
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const handleApplyPincodeLocation = async () => {
+    setLocatingAction('pincode');
+    try {
+      const result = await lookupIndianPincodeAddress(pincodeInput);
+      if (result.ok && result.address) {
+        const addr = result.address;
+        const label = `${addr.shortName || addr.city} • ${addr.pincode}`;
+        await applyRiderCoordinates(addr.latitude, addr.longitude, label, addr.pincode);
+        toast.success(`Service area set to ${label}`);
+      } else {
+        toast.error(result.error || 'Could not resolve this pincode');
+      }
+    } catch (err: any) {
+      popup.error('Location Update Failed', err.response?.data?.error?.message || 'Unable to save pincode location');
+    } finally {
+      setLocatingAction(null);
     }
   };
 
@@ -210,6 +272,56 @@ export default function DeliveryDashboard() {
           <span className={`font-bold text-sm ${isOnline ? 'text-green-600' : 'text-gray-500'}`}>
             {isOnline ? 'Online' : 'Offline'}
           </span>
+        </div>
+      </div>
+
+      {/* Delivery Service Location & Pincode Picker */}
+      <div className="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-orange-50 text-brand-primary flex items-center justify-center shrink-0">
+            <MapPin className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-gray-400">Active Service Location</p>
+            <p className="text-sm font-bold text-gray-900">
+              {riderCoords
+                ? `${locationLabel ? `${locationLabel} • ` : ''}${riderCoords.latitude.toFixed(4)}, ${riderCoords.longitude.toFixed(4)}`
+                : 'Location not pinned yet — grant GPS or apply your pincode'}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSyncGpsLocation}
+            disabled={locatingAction !== null}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-primary bg-orange-50 hover:bg-orange-100 border border-orange-200 px-3 py-2.5 rounded-xl transition-colors disabled:opacity-60"
+          >
+            {locatingAction === 'gps' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Navigation className="w-3.5 h-3.5" />
+            )}
+            {locatingAction === 'gps' ? 'Detecting...' : 'Grant GPS'}
+          </button>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              maxLength={6}
+              value={pincodeInput}
+              onChange={e => setPincodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="6-digit Pincode"
+              className="w-36 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-bold text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-primary"
+            />
+            <button
+              type="button"
+              onClick={handleApplyPincodeLocation}
+              disabled={locatingAction !== null}
+              className="px-3 py-2 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-bold transition-colors disabled:opacity-60 whitespace-nowrap"
+            >
+              {locatingAction === 'pincode' ? 'Applying...' : 'Apply Pin'}
+            </button>
+          </div>
         </div>
       </div>
 

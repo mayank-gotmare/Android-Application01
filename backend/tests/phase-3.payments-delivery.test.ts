@@ -564,5 +564,70 @@ describe('Phase 3 — Payments, Webhooks, Settlement & Unified Delivery', () => 
       expect(chartDates.length).toBe(7);
       expect(earnRes.body.data.chartData.find((d: any) => d.date === todayKey).earnings).toBe(30);
     });
+
+    it('validates and persists delivery partner latitude/longitude across location, profile, and onboarding', async () => {
+      const riderToken = authFor('rider-geo-p3', 'delivery_partner', '9555555555');
+
+      const badLocRes = await request(app)
+        .post('/api/delivery/location')
+        .set('Authorization', `Bearer ${riderToken}`)
+        .send({ latitude: 95, longitude: 200 });
+      expect(badLocRes.status).toBe(400);
+      expect(badLocRes.body.error.code).toBe('VALIDATION_ERROR');
+
+      const badProfRes = await request(app)
+        .put('/api/delivery/profile')
+        .set('Authorization', `Bearer ${riderToken}`)
+        .send({ name: 'Geo Rider', phone: '9555555555', latitude: 'not-a-number', longitude: 79.98 });
+      expect(badProfRes.status).toBe(400);
+      expect(badProfRes.body.error.code).toBe('VALIDATION_ERROR');
+
+      prismaMock.deliveryPartner.findUnique.mockResolvedValueOnce({
+        id: 'dp-geo-1',
+        user_id: 'rider-geo-p3',
+        name: 'Geo Rider',
+        phone: '9555555555',
+      });
+      let savedProfileData: any = null;
+      prismaMock.$transaction.mockImplementationOnce(async (cb: any) =>
+        cb({
+          user: {
+            findUnique: jest.fn<any>().mockResolvedValue({ id: 'rider-geo-p3', phone: '9555555555' }),
+            update: jest.fn<any>().mockResolvedValue({}),
+          },
+          deliveryPartner: {
+            update: jest.fn<any>().mockImplementation(async (args: any) => {
+              savedProfileData = args.data;
+              return { id: 'dp-geo-1', ...args.data };
+            }),
+          },
+        })
+      );
+
+      const okProfRes = await request(app)
+        .put('/api/delivery/profile')
+        .set('Authorization', `Bearer ${riderToken}`)
+        .send({ name: 'Geo Rider', phone: '9555555555', latitude: 21.1458, longitude: 79.0882 });
+      expect(okProfRes.status).toBe(200);
+      expect(savedProfileData.current_latitude).toBe(21.1458);
+      expect(savedProfileData.current_longitude).toBe(79.0882);
+
+      prismaMock.deliveryPartner.findFirst.mockResolvedValueOnce({
+        id: 'dp-geo-1',
+        user_id: 'rider-geo-p3',
+      });
+      let onboardUpdateData: any = null;
+      prismaMock.deliveryPartner.update.mockImplementationOnce(async (args: any) => {
+        onboardUpdateData = args.data;
+        return { id: 'dp-geo-1', ...args.data };
+      });
+      const onboardRes = await request(app)
+        .post('/api/onboarding/delivery')
+        .set('Authorization', `Bearer ${riderToken}`)
+        .send({ vehicle_type: 'bike', vehicle_number: 'MH31AB1234', latitude: 21.0833, longitude: 79.9833 });
+      expect(onboardRes.status).toBe(200);
+      expect(onboardUpdateData.current_latitude).toBe(21.0833);
+      expect(onboardUpdateData.current_longitude).toBe(79.9833);
+    });
   });
 });

@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/axios';
+import {
+  detectBrowserAddressViaGps,
+  lookupIndianPincodeAddress,
+} from '../../lib/geocode';
 
 export default function DeliveryOnboarding() {
 
@@ -8,6 +12,9 @@ export default function DeliveryOnboarding() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [step, setStep] = useState(1);
+  const [locatingAction, setLocatingAction] = useState<'gps' | 'pincode' | null>(null);
+  const [pincode, setPincode] = useState('');
+  const [locationNotice, setLocationNotice] = useState('');
 
   const [formData, setFormData] = useState({
     vehicle_type: 'bike',
@@ -18,10 +25,71 @@ export default function DeliveryOnboarding() {
     ifsc_code: '',
     upi_id: '',
     availability_type: 'full_time',
+    latitude: '' as string,
+    longitude: '' as string,
   });
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    setFormData(prev => ({ ...prev, [e.target.name]: e.target.value }));
+  };
+
+  const handleUseGpsLocation = async () => {
+    setLocatingAction('gps');
+    setError('');
+    setLocationNotice('');
+    try {
+      const result = await detectBrowserAddressViaGps();
+      if (result.ok && result.address) {
+        const addr = result.address;
+        setFormData(prev => ({
+          ...prev,
+          latitude: String(addr.latitude),
+          longitude: String(addr.longitude),
+        }));
+        if (addr.pincode) setPincode(addr.pincode);
+        setLocationNotice(
+          `${addr.shortName || addr.city}${addr.pincode ? ` • ${addr.pincode}` : ''} (${addr.latitude.toFixed(4)}, ${addr.longitude.toFixed(4)})`
+        );
+      } else {
+        setError(result.error || 'Could not detect browser GPS location.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const handleApplyPincode = async () => {
+    setLocatingAction('pincode');
+    setError('');
+    setLocationNotice('');
+    try {
+      const result = await lookupIndianPincodeAddress(pincode);
+      if (result.ok && result.address) {
+        const addr = result.address;
+        setFormData(prev => ({
+          ...prev,
+          latitude: String(addr.latitude),
+          longitude: String(addr.longitude),
+        }));
+        setPincode(addr.pincode);
+        setLocationNotice(`Applied pincode ${addr.pincode} (${addr.city}, ${addr.state})`);
+      } else {
+        setError(result.error || 'Could not resolve this pincode.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const buildPayload = (onboardingStep: number | 'complete') => {
+    const parsedLat = formData.latitude !== '' ? Number(formData.latitude) : undefined;
+    const parsedLng = formData.longitude !== '' ? Number(formData.longitude) : undefined;
+    return {
+      ...formData,
+      latitude: Number.isFinite(parsedLat) ? parsedLat : undefined,
+      longitude: Number.isFinite(parsedLng) ? parsedLng : undefined,
+      onboarding_step: onboardingStep,
+    };
   };
 
   const handleNext = async (e: React.FormEvent) => {
@@ -30,7 +98,7 @@ export default function DeliveryOnboarding() {
     setError('');
 
     try {
-      await api.post('/onboarding/delivery', { ...formData, onboarding_step: step + 1 });
+      await api.post('/onboarding/delivery', buildPayload(step + 1));
       setStep(step + 1);
     } catch (err: any) {
       setError(err.response?.data?.error?.message || 'Failed to save progress');
@@ -45,7 +113,7 @@ export default function DeliveryOnboarding() {
     setError('');
 
     try {
-      await api.post('/onboarding/delivery', { ...formData, onboarding_step: 'complete' });
+      await api.post('/onboarding/delivery', buildPayload('complete'));
       await api.post('/onboarding/delivery/submit');
       navigate('/onboarding/status');
     } catch (err: any) {
@@ -139,7 +207,46 @@ export default function DeliveryOnboarding() {
           </form>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-6">
-            <h3 className="text-xl font-bold text-gray-800">Payout & Work Preferences</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xl font-bold text-gray-800">Location, Payout &amp; Work Preferences</h3>
+              <button
+                type="button"
+                onClick={handleUseGpsLocation}
+                disabled={locatingAction !== null}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-primary bg-orange-50 hover:bg-orange-100 border border-orange-200 px-3 py-2 rounded-xl transition-colors disabled:opacity-60"
+              >
+                {locatingAction === 'gps' ? 'Detecting GPS...' : '📍 Grant GPS Location'}
+              </button>
+            </div>
+
+            {formData.latitude && formData.longitude && (
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold px-3 py-2 rounded-xl">
+                GPS pinned: {Number(formData.latitude).toFixed(4)}, {Number(formData.longitude).toFixed(4)}
+                {locationNotice ? ` • ${locationNotice}` : ''}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-sm font-semibold text-gray-700 mb-2">Preferred Service Pincode</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={6}
+                  value={pincode}
+                  onChange={e => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit Pincode (e.g. 441802)"
+                  className="flex-1 px-4 py-3 rounded-xl border border-gray-200 focus:border-brand-primary outline-none transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyPincode}
+                  disabled={locatingAction !== null}
+                  className="px-4 py-3 rounded-xl bg-gray-900 hover:bg-black text-white text-sm font-bold transition-colors disabled:opacity-60 whitespace-nowrap"
+                >
+                  {locatingAction === 'pincode' ? 'Applying...' : 'Apply Pincode'}
+                </button>
+              </div>
+            </div>
 
             <div>
               <label className="block text-sm font-semibold text-gray-700 mb-2">Work Type</label>

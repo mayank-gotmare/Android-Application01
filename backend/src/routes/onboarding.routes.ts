@@ -7,6 +7,7 @@ import { uploadFile as uploadPrivateDocument, getSignedDocumentUrl } from '../ut
 import { uploadFile as uploadPublicAsset, validateFile, generateFilename } from '../services/storage.service.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
+import { parseOptionalCoordinates } from '../utils/coordinates.js';
 
 const router = Router();
 
@@ -230,8 +231,18 @@ router.post('/delivery', async (req: Request, res: Response) => {
   const {
     vehicle_type, vehicle_number, vehicle_model,
     license_number, bank_account_number, ifsc_code, upi_id,
-    availability_type, onboarding_step
+    availability_type, onboarding_step,
+    latitude, longitude, current_latitude, current_longitude,
   } = req.body;
+
+  const coordCheck = parseOptionalCoordinates(
+    latitude !== undefined ? latitude : current_latitude,
+    longitude !== undefined ? longitude : current_longitude
+  );
+  if (!coordCheck.valid) {
+    res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: coordCheck.message } });
+    return;
+  }
 
   try {
     const existing = await prisma.deliveryPartner.findFirst({ where: { user_id: user.id } });
@@ -255,6 +266,8 @@ router.post('/delivery', async (req: Request, res: Response) => {
           ifsc_code,
           upi_id: incomingUpi ?? existing.upi_id,
           availability_type,
+          ...(coordCheck.latitude !== undefined ? { current_latitude: coordCheck.latitude } : {}),
+          ...(coordCheck.longitude !== undefined ? { current_longitude: coordCheck.longitude } : {}),
           ...(bankChanged ? { razorpay_contact_id: null, razorpay_fund_account_id: null } : {}),
         }
       });
@@ -281,6 +294,8 @@ router.post('/delivery', async (req: Request, res: Response) => {
           ifsc_code: ifsc_code || '',
           upi_id: encryptPii(upi_id),
           availability_type: availability_type || 'full_time',
+          ...(coordCheck.latitude !== undefined ? { current_latitude: coordCheck.latitude } : {}),
+          ...(coordCheck.longitude !== undefined ? { current_longitude: coordCheck.longitude } : {}),
         }
       });
       await prisma.user.update({ where: { id: user.id }, data: { role: 'delivery_partner' } });

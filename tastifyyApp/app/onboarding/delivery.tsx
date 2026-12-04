@@ -1,13 +1,25 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import api from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
-import { popup } from '../../store/popupStore';
+import { popup, toast } from '../../store/popupStore';
+import LocationModal from '../../components/LocationModal';
+import {
+  detectDeviceAddressViaGps,
+  lookupAddressByPincode,
+  type DetectedAddress,
+} from '../../store/locationStore';
 
 export default function DeliveryOnboarding() {
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(1);
+  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [pincode, setPincode] = useState('');
+  const [locationLabel, setLocationLabel] = useState('');
+  const [locatingAction, setLocatingAction] = useState<'gps' | 'pincode' | null>(null);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
   const [formData, setFormData] = useState({
     vehicle_type: 'bike',
     vehicle_number: '',
@@ -23,6 +35,52 @@ export default function DeliveryOnboarding() {
     setFormData({ ...formData, [key]: value });
   };
 
+  const applySelectedLocation = (addr: DetectedAddress) => {
+    setCoords({ latitude: addr.latitude, longitude: addr.longitude });
+    if (addr.pincode) setPincode(addr.pincode);
+    setLocationLabel(addr.displayName || addr.shortName || addr.city || '');
+  };
+
+  const handleQuickGps = async () => {
+    setLocatingAction('gps');
+    try {
+      const result = await detectDeviceAddressViaGps();
+      if (result.ok && result.address) {
+        applySelectedLocation(result.address);
+        toast.success(
+          'Live GPS Applied 📍',
+          result.address.pincode
+            ? `${result.address.shortName || result.address.city} • ${result.address.pincode}`
+            : result.address.displayName
+        );
+      } else {
+        popup.error('GPS Unavailable', result.error || 'Could not detect GPS location.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const handleApplyPincode = async () => {
+    const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin)) {
+      toast.warning('Invalid Pincode', 'Please enter a valid 6-digit Indian pincode.');
+      return;
+    }
+    setLocatingAction('pincode');
+    try {
+      const result = await lookupAddressByPincode(cleanPin);
+      if (result.ok && result.address) {
+        applySelectedLocation(result.address);
+        toast.success('Pincode Applied 📍', `${result.address.city} • ${cleanPin}`);
+      } else {
+        toast.warning('Lookup Failed', result.error || 'Could not resolve this pincode.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
   const handleNext = async () => {
     if (!formData.vehicle_number || !formData.license_number) {
       popup.alert('Missing Info', 'Vehicle and License details are required.', 'warning');
@@ -30,7 +88,11 @@ export default function DeliveryOnboarding() {
     }
     setLoading(true);
     try {
-      await api.post('/onboarding/delivery', { ...formData, onboarding_step: step + 1 });
+      await api.post('/onboarding/delivery', {
+        ...formData,
+        ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
+        onboarding_step: step + 1,
+      });
       setStep(step + 1);
     } catch (err: any) {
       popup.error('Error', err.response?.data?.error?.message || 'Failed to save progress');
@@ -46,7 +108,11 @@ export default function DeliveryOnboarding() {
     }
     setLoading(true);
     try {
-      await api.post('/onboarding/delivery', { ...formData, onboarding_step: 'complete' });
+      await api.post('/onboarding/delivery', {
+        ...formData,
+        ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
+        onboarding_step: 'complete',
+      });
       await api.post('/onboarding/delivery/submit');
       router.replace('/onboarding/status');
     } catch (err: any) {
@@ -57,6 +123,7 @@ export default function DeliveryOnboarding() {
   };
 
   return (
+    <>
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.header}>
         <View>
@@ -117,7 +184,65 @@ export default function DeliveryOnboarding() {
         </View>
       ) : (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Payout & Preferences</Text>
+          <Text style={styles.sectionTitle}>Location, Payout & Preferences</Text>
+
+          <Text style={styles.label}>Preferred Delivery Area (GPS / Pincode)</Text>
+          <View style={styles.locationToolbar}>
+            <TouchableOpacity
+              style={styles.locationActionBtn}
+              onPress={handleQuickGps}
+              disabled={locatingAction !== null}
+            >
+              {locatingAction === 'gps' ? (
+                <ActivityIndicator size="small" color={BrandColors.primary} />
+              ) : (
+                <Ionicons name="locate" size={15} color={BrandColors.primary} />
+              )}
+              <Text style={styles.locationActionText}>
+                {locatingAction === 'gps' ? 'Detecting GPS...' : 'Grant GPS Location'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.locationPickerBtn}
+              onPress={() => setLocationModalVisible(true)}
+              disabled={locatingAction !== null}
+            >
+              <Ionicons name="map-outline" size={15} color={BrandColors.text} />
+              <Text style={styles.locationPickerText}>Location Picker</Text>
+            </TouchableOpacity>
+          </View>
+
+          {coords && (
+            <View style={styles.coordsPill}>
+              <Ionicons name="checkmark-circle" size={14} color={BrandColors.secondary} />
+              <Text style={styles.coordsText} numberOfLines={2}>
+                {locationLabel ? `${locationLabel} • ` : ''}
+                ({coords.latitude.toFixed(4)}, {coords.longitude.toFixed(4)})
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.pincodeApplyRow}>
+            <TextInput
+              style={[styles.input, { flex: 1 }]}
+              placeholder="6-digit Pincode (e.g. 441802)"
+              keyboardType="number-pad"
+              maxLength={6}
+              value={pincode}
+              onChangeText={(val) => setPincode(val.replace(/\D/g, '').slice(0, 6))}
+            />
+            <TouchableOpacity
+              style={[styles.applyPinBtn, locatingAction !== null && styles.btnDisabled]}
+              onPress={handleApplyPincode}
+              disabled={locatingAction !== null}
+            >
+              {locatingAction === 'pincode' ? (
+                <ActivityIndicator size="small" color={BrandColors.surface} />
+              ) : (
+                <Text style={styles.applyPinBtnText}>Apply Pin</Text>
+              )}
+            </TouchableOpacity>
+          </View>
 
           <Text style={styles.label}>Work Type</Text>
           <View style={styles.tabs}>
@@ -167,6 +292,17 @@ export default function DeliveryOnboarding() {
         </View>
       )}
     </ScrollView>
+
+    <LocationModal
+      isOpen={locationModalVisible}
+      onClose={() => setLocationModalVisible(false)}
+      title="Preferred Delivery Area"
+      subtitle="Use GPS or apply your 6-digit pincode"
+      currentAddress={locationLabel || (coords ? `${coords.latitude.toFixed(4)}, ${coords.longitude.toFixed(4)}` : null)}
+      currentPincode={pincode}
+      onSelectLocation={applySelectedLocation}
+    />
+    </>
   );
 }
 
@@ -180,6 +316,57 @@ const styles = StyleSheet.create({
   icon: { fontSize: 28 },
   section: { backgroundColor: BrandColors.surface, padding: 20, borderRadius: 20, shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 10, elevation: 3 },
   sectionTitle: { fontSize: 18, fontWeight: '800', color: BrandColors.text, marginBottom: 16 },
+  locationToolbar: { flexDirection: 'row', gap: 10, marginBottom: 8 },
+  locationActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: BrandColors.primaryLight,
+    borderWidth: 1,
+    borderColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+  },
+  locationActionText: { fontSize: 12, fontWeight: '800', color: BrandColors.primaryDark },
+  locationPickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  locationPickerText: { fontSize: 12, fontWeight: '700', color: BrandColors.text },
+  coordsPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  coordsText: { fontSize: 11, fontWeight: '700', color: '#047857', flex: 1 },
+  pincodeApplyRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  applyPinBtn: {
+    backgroundColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyPinBtnText: { color: BrandColors.surface, fontSize: 12, fontWeight: '800' },
   label: { fontSize: 13, fontWeight: '600', color: BrandColors.text, marginBottom: 6, marginTop: 12 },
   input: { backgroundColor: BrandColors.background, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, fontSize: 15, color: BrandColors.text, borderWidth: 1, borderColor: BrandColors.border },
   tabs: { flexDirection: 'row', backgroundColor: BrandColors.border, borderRadius: 12, padding: 4, marginBottom: 8 },

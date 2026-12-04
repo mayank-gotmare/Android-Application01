@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/axios';
-import { User, Phone, Mail, Truck, Save, Loader2, AlertCircle, Hash, Building2 } from 'lucide-react';
+import { User, Phone, Mail, Truck, Save, Loader2, AlertCircle, Hash, Building2, MapPin, Navigation } from 'lucide-react';
 import { ImageUploadButton } from '../../components/ui/ImageUploadButton';
 import { popup, toast } from '../../store/popupStore';
+import {
+  detectBrowserAddressViaGps,
+  lookupIndianPincodeAddress,
+} from '../../lib/geocode';
 
 export default function DeliveryProfile() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [locatingAction, setLocatingAction] = useState<'gps' | 'pincode' | null>(null);
+  const [pincode, setPincode] = useState('');
+  const [locationNotice, setLocationNotice] = useState('');
   
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -21,6 +28,8 @@ export default function DeliveryProfile() {
     bank_account_number: '',
     ifsc_code: '',
     upi_id: '',
+    latitude: '' as string,
+    longitude: '' as string,
     profile_photo_url: null as string | null
   });
 
@@ -41,6 +50,8 @@ export default function DeliveryProfile() {
         bank_account_number: data.bank_account_number || '',
         ifsc_code: data.ifsc_code || '',
         upi_id: data.upi_id || '',
+        latitude: data.current_latitude != null ? String(data.current_latitude) : '',
+        longitude: data.current_longitude != null ? String(data.current_longitude) : '',
         profile_photo_url: data.profile_photo_url
       });
     } catch (err: any) {
@@ -50,11 +61,61 @@ export default function DeliveryProfile() {
     }
   };
 
+  const handleUseGpsLocation = async () => {
+    setLocatingAction('gps');
+    setError(null);
+    setLocationNotice('');
+    try {
+      const result = await detectBrowserAddressViaGps();
+      if (result.ok && result.address) {
+        const addr = result.address;
+        setProfile(prev => ({
+          ...prev,
+          latitude: String(addr.latitude),
+          longitude: String(addr.longitude),
+        }));
+        if (addr.pincode) setPincode(addr.pincode);
+        setLocationNotice(
+          `${addr.shortName || addr.city}${addr.pincode ? ` • ${addr.pincode}` : ''} (${addr.latitude.toFixed(4)}, ${addr.longitude.toFixed(4)})`
+        );
+      } else {
+        setError(result.error || 'Unable to detect browser GPS location.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
+  const handleApplyPincode = async () => {
+    setLocatingAction('pincode');
+    setError(null);
+    setLocationNotice('');
+    try {
+      const result = await lookupIndianPincodeAddress(pincode);
+      if (result.ok && result.address) {
+        const addr = result.address;
+        setProfile(prev => ({
+          ...prev,
+          latitude: String(addr.latitude),
+          longitude: String(addr.longitude),
+        }));
+        setPincode(addr.pincode);
+        setLocationNotice(`Applied pincode ${addr.pincode} (${addr.city}, ${addr.state})`);
+      } else {
+        setError(result.error || 'Could not resolve this pincode.');
+      }
+    } finally {
+      setLocatingAction(null);
+    }
+  };
+
   const handleSave = async () => {
     setError(null);
     setSuccess(null);
     setSaving(true);
     try {
+      const parsedLat = profile.latitude !== '' ? Number(profile.latitude) : undefined;
+      const parsedLng = profile.longitude !== '' ? Number(profile.longitude) : undefined;
       await api.put('/delivery/profile', {
         name: profile.name,
         phone: profile.phone,
@@ -63,9 +124,11 @@ export default function DeliveryProfile() {
         vehicle_number: profile.vehicle_number,
         bank_account_number: profile.bank_account_number,
         ifsc_code: profile.ifsc_code,
-        upi_id: profile.upi_id
+        upi_id: profile.upi_id,
+        latitude: Number.isFinite(parsedLat) ? parsedLat : undefined,
+        longitude: Number.isFinite(parsedLng) ? parsedLng : undefined,
       });
-      setSuccess('Profile updated successfully');
+      setSuccess('Profile & service location updated successfully');
     } catch (err: any) {
       setError(err.response?.data?.error?.message || 'Failed to update profile');
     } finally {
@@ -231,6 +294,53 @@ export default function DeliveryProfile() {
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-primary focus:border-transparent uppercase transition-all"
                   />
                 </div>
+              </div>
+            </div>
+
+            {/* Service Area & GPS / Pincode Picker */}
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-2 border-b border-gray-100">
+                <h3 className="text-lg font-black text-gray-900 flex items-center gap-2">
+                  <MapPin className="w-5 h-5 text-brand-primary" />
+                  Service Location &amp; Pincode
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleUseGpsLocation}
+                  disabled={locatingAction !== null}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-primary bg-orange-50 hover:bg-orange-100 border border-orange-200 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-60"
+                >
+                  {locatingAction === 'gps' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Navigation className="w-3.5 h-3.5" />
+                  )}
+                  {locatingAction === 'gps' ? 'Detecting GPS...' : 'Grant GPS Location'}
+                </button>
+              </div>
+              {profile.latitude && profile.longitude && (
+                <p className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 mb-4">
+                  GPS pinned: {Number(profile.latitude).toFixed(4)}, {Number(profile.longitude).toFixed(4)}
+                  {locationNotice ? ` • ${locationNotice}` : ''}
+                </p>
+              )}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={6}
+                  value={pincode}
+                  onChange={e => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Enter 6-digit service pincode (e.g. 441802)"
+                  className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-primary focus:border-transparent transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyPincode}
+                  disabled={locatingAction !== null}
+                  className="px-4 py-3 rounded-xl bg-gray-900 hover:bg-black text-white text-sm font-bold transition-colors disabled:opacity-60 whitespace-nowrap"
+                >
+                  {locatingAction === 'pincode' ? 'Applying...' : 'Apply Pincode'}
+                </button>
               </div>
             </div>
 

@@ -4,6 +4,7 @@ import { prisma } from '../utils/prisma.js';
 import { uploadFile, deleteFile, validateFile, generateFilename, getPublicUrl } from '../services/storage.service.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
+import { parseOptionalCoordinates } from '../utils/coordinates.js';
 import multer from 'multer';
 const router = Router();
 // All profile routes require restaurant_partner auth
@@ -68,21 +69,10 @@ router.get('/', async (req, res) => {
 router.put('/', async (req, res) => {
     const restaurant_id = req.restaurant_id;
     const { name, owner_name, phone, email, address_line, city, state, pincode, latitude, longitude, cuisine_tags, type, is_pure_veg, avg_preparation_time_mins, service_radius_km, is_open, pan_number, bank_account_number, ifsc_code, bank_beneficiary_name, } = req.body;
-    let parsedLat;
-    if (latitude !== undefined && latitude !== null && latitude !== '') {
-        parsedLat = Number(latitude);
-        if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
-            res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid latitude (-90 to 90) is required' } });
-            return;
-        }
-    }
-    let parsedLng;
-    if (longitude !== undefined && longitude !== null && longitude !== '') {
-        parsedLng = Number(longitude);
-        if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
-            res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid longitude (-180 to 180) is required' } });
-            return;
-        }
+    const coordCheck = parseOptionalCoordinates(latitude, longitude);
+    if (!coordCheck.valid) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: coordCheck.message } });
+        return;
     }
     try {
         const normalizedPincode = pincode !== undefined ? String(pincode).trim() : undefined;
@@ -97,8 +87,8 @@ router.put('/', async (req, res) => {
                 ...(city !== undefined && { city: String(city).trim() }),
                 ...(state !== undefined && { state: String(state).trim() }),
                 ...(normalizedPincode !== undefined && { pincode: normalizedPincode }),
-                ...(parsedLat !== undefined && { latitude: parsedLat }),
-                ...(parsedLng !== undefined && { longitude: parsedLng }),
+                ...(coordCheck.latitude !== undefined && { latitude: coordCheck.latitude }),
+                ...(coordCheck.longitude !== undefined && { longitude: coordCheck.longitude }),
                 ...(cuisine_tags !== undefined && { cuisine_tags }),
                 ...(type !== undefined && { type }),
                 ...(is_pure_veg !== undefined && { is_pure_veg }),

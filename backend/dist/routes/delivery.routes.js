@@ -9,6 +9,7 @@ import { calculateDistanceKm, computeRiderEarning, getBaseDeliveryFee } from '..
 import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
 import { getIndiaDayStart, indiaDateKey, shiftIndiaDays } from '../utils/timezone.js';
 import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
+import { parseOptionalCoordinates } from '../utils/coordinates.js';
 import multer from 'multer';
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -77,9 +78,14 @@ router.get('/profile', async (req, res) => {
     }
 });
 router.put('/profile', async (req, res) => {
-    const { name, phone, email, vehicle_type, vehicle_number, vehicle_model, bank_account_number, ifsc_code, bank_beneficiary_name, upi_id } = req.body;
+    const { name, phone, email, vehicle_type, vehicle_number, vehicle_model, bank_account_number, ifsc_code, bank_beneficiary_name, upi_id, latitude, longitude, current_latitude, current_longitude, } = req.body;
     if (!name || !phone) {
         res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Name and phone are required' } });
+        return;
+    }
+    const coordCheck = parseOptionalCoordinates(latitude !== undefined ? latitude : current_latitude, longitude !== undefined ? longitude : current_longitude);
+    if (!coordCheck.valid) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: coordCheck.message } });
         return;
     }
     try {
@@ -111,6 +117,8 @@ router.put('/profile', async (req, res) => {
                     ifsc_code,
                     ...(bank_beneficiary_name !== undefined ? { bank_beneficiary_name } : {}),
                     ...(upi_id !== undefined ? { upi_id: encryptPii(upi_id) } : {}),
+                    ...(coordCheck.latitude !== undefined ? { current_latitude: coordCheck.latitude } : {}),
+                    ...(coordCheck.longitude !== undefined ? { current_longitude: coordCheck.longitude } : {}),
                     // Invalidate cached RazorpayX Contact/Fund Account whenever payout bank/UPI or identity changes
                     ...(payoutDetailsChanged ? { razorpay_contact_id: null, razorpay_fund_account_id: null } : {}),
                 }
@@ -193,6 +201,14 @@ router.post('/location', async (req, res) => {
         res.status(400).json({ success: false, error: { code: 'INVALID_INPUT', message: 'Latitude and longitude required' } });
         return;
     }
+    const coordCheck = parseOptionalCoordinates(latitude, longitude);
+    if (!coordCheck.valid || coordCheck.latitude === undefined || coordCheck.longitude === undefined) {
+        res.status(400).json({
+            success: false,
+            error: { code: 'VALIDATION_ERROR', message: coordCheck.message || 'Valid latitude and longitude are required' },
+        });
+        return;
+    }
     try {
         const partner = await requireActivePartner(req.user.id, res);
         if (!partner)
@@ -200,8 +216,8 @@ router.post('/location', async (req, res) => {
         await prisma.deliveryPartner.update({
             where: { id: partner.id },
             data: {
-                current_latitude: latitude,
-                current_longitude: longitude,
+                current_latitude: coordCheck.latitude,
+                current_longitude: coordCheck.longitude,
             }
         });
         if (partner.is_online) {
@@ -617,6 +633,8 @@ router.get('/dashboard', async (req, res) => {
                 status: partner.status,
                 today_deliveries: todayDeliveries,
                 today_earnings: Number(todayEarnings._sum.earning_amount || 0),
+                current_latitude: partner.current_latitude != null ? Number(partner.current_latitude) : null,
+                current_longitude: partner.current_longitude != null ? Number(partner.current_longitude) : null,
             }
         });
     }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,7 +6,6 @@ import {
   Switch,
   FlatList,
   TouchableOpacity,
-  Alert,
   ActivityIndicator,
   RefreshControl,
   TextInput,
@@ -20,6 +19,11 @@ import { socketService } from '../../api/socket';
 import { useAuthStore } from '../../store/authStore';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
+import LocationModal from '../../components/LocationModal';
+import {
+  detectDeviceAddressViaGps,
+  type DetectedAddress,
+} from '../../store/locationStore';
 
 const SAKOLI_CENTER = { lat: 21.0827, lng: 79.9839 };
 const SERVICE_RADIUS_KM = 5;
@@ -56,89 +60,77 @@ export default function DeliveryHomeScreen() {
   } | null>(null);
   const [gpsActive, setGpsActive] = useState(false);
   const [riderCoords, setRiderCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [riderLocationLabel, setRiderLocationLabel] = useState<string | null>(null);
+  const [riderPincode, setRiderPincode] = useState<string | null>(null);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
   const [isSyncingLocation, setIsSyncingLocation] = useState(false);
 
   const locationSubscriptionRef = useRef<Location.LocationSubscription | null>(null);
   const fallbackIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const pushRiderCoordinates = async (
+    latitude: number,
+    longitude: number,
+    label?: string | null,
+    pin?: string | null
+  ) => {
+    setRiderCoords({ lat: latitude, lng: longitude });
+    setGpsActive(true);
+    if (label) setRiderLocationLabel(label);
+    if (pin !== undefined) setRiderPincode(pin);
+
+    await api.post('/delivery/location', {
+      latitude,
+      longitude,
+    });
+  };
+
   const syncCurrentLocation = async () => {
     setIsSyncingLocation(true);
     try {
-      let { status } = await Location.getForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        const req = await Location.requestForegroundPermissionsAsync();
-        status = req.status;
-      }
-      if (status !== 'granted') {
-        popup.alert(
-          'Location Permission Required',
-          'Tastifyy needs location access to receive nearby delivery orders and calculate route distance.',
-          'warning'
-        );
-        setIsSyncingLocation(false);
-        return false;
-      }
+      const result = await detectDeviceAddressViaGps();
+      if (result.ok && result.address) {
+        const addr = result.address;
+        const label = addr.shortName || addr.city;
+        await pushRiderCoordinates(addr.latitude, addr.longitude, label, addr.pincode || null);
 
-      // Check if location services are enabled on device
-      try {
-        const servicesEnabled = await Location.hasServicesEnabledAsync();
-        if (!servicesEnabled) {
-          toast.warning(
-            'Device GPS Disabled',
-            'Please turn on GPS/Location in your phone settings to receive delivery orders.'
-          );
+        const distKm = getDistanceKm(addr.latitude, addr.longitude, SAKOLI_CENTER.lat, SAKOLI_CENTER.lng);
+        if (addr.pincode) {
+          toast.success('Location Synced 📍', `${label} • ${addr.pincode}`);
+        } else if (distKm <= SERVICE_RADIUS_KM) {
+          toast.success('In Service Zone (Sakoli)', `${addr.latitude.toFixed(4)}, ${addr.longitude.toFixed(4)} • Ready`);
+        } else {
+          toast.success('GPS Synced 📍', `${label} (${addr.latitude.toFixed(4)}, ${addr.longitude.toFixed(4)})`);
         }
-      } catch (_) {}
-
-      let pos: Location.LocationObject | null = null;
-      try {
-        pos = await Promise.race<Location.LocationObject>([
-          Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.Balanced,
-          }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Rider GPS timed out')), 10000)
-          ),
-        ]);
-      } catch (gpsErr) {
-        pos = await Location.getLastKnownPositionAsync({ maxAge: 300000 });
-        if (!pos) throw gpsErr;
+        return true;
       }
 
-      const { latitude, longitude } = pos.coords;
-      setRiderCoords({ lat: latitude, lng: longitude });
-      setGpsActive(true);
-
-      // Post to backend so delivery partner has non-null current_latitude for assignment
-      await api.post('/delivery/location', {
-        latitude,
-        longitude,
-      });
-
-      const distKm = getDistanceKm(latitude, longitude, SAKOLI_CENTER.lat, SAKOLI_CENTER.lng);
-      if (distKm > SERVICE_RADIUS_KM) {
-        toast.warning(
-          'Outside Sakoli Service Zone',
-          `You are ${distKm.toFixed(1)} km away. Move within ${SERVICE_RADIUS_KM} km of Sakoli restaurants for auto-assignment.`
-        );
-      } else {
-        toast.success('In Service Zone (Sakoli)', `${latitude.toFixed(4)}, ${longitude.toFixed(4)} • Ready for dispatch`);
-      }
-      return true;
-    } catch (err: any) {
-      console.warn('GPS sync error, using fallback coordinates:', err);
-      // Fallback to Sakoli base coordinates if emulator or indoor
-      const fallbackLat = 21.0827;
-      const fallbackLng = 79.9839;
-      setRiderCoords({ lat: fallbackLat, lng: fallbackLng });
-      setGpsActive(true);
-      try {
-        await api.post('/delivery/location', {
-          latitude: fallbackLat,
-          longitude: fallbackLng,
-        });
-      } catch (_) {}
+      toast.warning(
+        'GPS Unavailable',
+        result.error || 'Could not detect GPS. Tap Area / Pin to select your pincode.'
+      );
       return false;
+    } catch (err: any) {
+      console.warn('GPS sync error:', err);
+      toast.warning('GPS Sync Failed', 'Tap Area / Pin to set your service pincode manually.');
+      return false;
+    } finally {
+      setIsSyncingLocation(false);
+    }
+  };
+
+  const handleSelectModalLocation = async (addr: DetectedAddress) => {
+    setIsSyncingLocation(true);
+    try {
+      const label = addr.shortName || addr.city;
+      await pushRiderCoordinates(addr.latitude, addr.longitude, label, addr.pincode || null);
+      toast.success(
+        'Delivery Area Updated 📍',
+        addr.pincode ? `${label} • ${addr.pincode}` : addr.displayName
+      );
+      await fetchOrders();
+    } catch (err: any) {
+      popup.error('Location Update Failed', err.response?.data?.error?.message || 'Unable to save selected location.');
     } finally {
       setIsSyncingLocation(false);
     }
@@ -149,13 +141,24 @@ export default function DeliveryHomeScreen() {
       const res = await api.get('/delivery/dashboard');
       if (res.data?.success) {
         setIsOnline(res.data.data.is_online);
+        const savedLat = Number(res.data.data.current_latitude);
+        const savedLng = Number(res.data.data.current_longitude);
+        if (Number.isFinite(savedLat) && Number.isFinite(savedLng) && (savedLat !== 0 || savedLng !== 0)) {
+          setRiderCoords(prev => prev ?? { lat: savedLat, lng: savedLng });
+          setGpsActive(true);
+        }
       }
     } catch (err) {
       console.error('Failed to fetch delivery dashboard status', err);
     }
   };
 
-  const fetchOrders = async () => {
+  const isOnlineRef = useRef(isOnline);
+  useEffect(() => {
+    isOnlineRef.current = isOnline;
+  }, [isOnline]);
+
+  const fetchOrders = useCallback(async (onlineOverride?: boolean) => {
     try {
       // Check if we have an active assigned order first
       const activeRes = await api.get('/delivery/orders/active');
@@ -165,7 +168,7 @@ export default function DeliveryHomeScreen() {
       } else {
         setActiveOrder(null);
         // If no active order, fetch available ones
-        if (isOnline) {
+        if (onlineOverride ?? isOnlineRef.current) {
           const availRes = await api.get('/delivery/orders/available');
           setAvailableOrders(availRes.data?.data || []);
         } else {
@@ -178,23 +181,29 @@ export default function DeliveryHomeScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchDashboardStatus().then(() => {
-      fetchOrders();
-      syncCurrentLocation();
-    });
+    const timer = setTimeout(() => {
+      void fetchDashboardStatus().then(() => {
+        void fetchOrders();
+        void syncCurrentLocation();
+      });
+    }, 0);
+    return () => clearTimeout(timer);
+    // Initial mount hydration only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Socket listener setup via socketService singleton
+  const userId = user?.id;
   useEffect(() => {
     const socket = socketService.getSocket();
-    if (socket && user) {
-      socket.emit('join', { role: 'delivery_partner', id: user.id });
+    if (socket && userId) {
+      socket.emit('join', { role: 'delivery_partner', id: userId });
 
       const onDeliveryAssigned = () => {
-        fetchOrders();
+        void fetchOrders();
       };
 
       socket.on('delivery:assigned', onDeliveryAssigned);
@@ -203,12 +212,15 @@ export default function DeliveryHomeScreen() {
         socket.off('delivery:assigned', onDeliveryAssigned);
       };
     }
-  }, [user?.id]);
+  }, [userId, fetchOrders]);
 
   // Refetch when online toggle changes
   useEffect(() => {
-    fetchOrders();
-  }, [isOnline]);
+    const timer = setTimeout(() => {
+      void fetchOrders(isOnline);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isOnline, fetchOrders]);
 
   // Live Continuous Location Tracking & Broadcasting during 'out_for_delivery'
   useEffect(() => {
@@ -220,7 +232,6 @@ export default function DeliveryHomeScreen() {
       clearInterval(fallbackIntervalRef.current);
       fallbackIntervalRef.current = null;
     }
-    setGpsActive(false);
 
     if (activeOrder && activeOrder.status === 'out_for_delivery') {
       let isMounted = true;
@@ -289,7 +300,7 @@ export default function DeliveryHomeScreen() {
         }
       };
 
-      startTracking();
+      void startTracking();
 
       return () => {
         isMounted = false;
@@ -301,14 +312,13 @@ export default function DeliveryHomeScreen() {
           clearInterval(fallbackIntervalRef.current);
           fallbackIntervalRef.current = null;
         }
-        setGpsActive(false);
       };
     }
   }, [activeOrder]);
 
   const onRefresh = () => {
     setRefreshing(true);
-    fetchDashboardStatus().then(fetchOrders);
+    void fetchDashboardStatus().then(() => fetchOrders());
   };
 
   const toggleOnline = async () => {
@@ -318,13 +328,12 @@ export default function DeliveryHomeScreen() {
       await api.patch('/delivery/status', { is_online: newState });
       if (newState) {
         toast.success('You are Online 🟢', 'Ready to receive nearby delivery dispatches');
-        syncCurrentLocation();
-        fetchOrders();
+        void syncCurrentLocation();
+        void fetchOrders(true);
       } else {
         toast.info('You are Offline ⚪', 'No longer receiving order dispatches');
-        setGpsActive(false);
       }
-    } catch (err) {
+    } catch {
       setIsOnline(!newState); // revert
       toast.error('Status Error', 'Failed to update online status');
     }
@@ -444,36 +453,49 @@ export default function DeliveryHomeScreen() {
         const distKm = riderCoords
           ? getDistanceKm(riderCoords.lat, riderCoords.lng, SAKOLI_CENTER.lat, SAKOLI_CENTER.lng)
           : 0;
-        const inZone = riderCoords ? distKm <= SERVICE_RADIUS_KM : true;
+        const inSakoliZone = riderCoords ? distKm <= SERVICE_RADIUS_KM : false;
+        const locationSummary = riderCoords
+          ? riderLocationLabel || riderPincode
+            ? `${riderLocationLabel || 'Pinned'}${riderPincode ? ` • ${riderPincode}` : ''} (${riderCoords.lat.toFixed(4)}, ${riderCoords.lng.toFixed(4)})`
+            : inSakoliZone
+              ? `In Service Zone • ${riderCoords.lat.toFixed(4)}, ${riderCoords.lng.toFixed(4)} (Sakoli)`
+              : `GPS Active • ${riderCoords.lat.toFixed(4)}, ${riderCoords.lng.toFixed(4)}`
+          : isSyncingLocation
+            ? 'Acquiring GPS location...'
+            : 'Tap GPS or Area / Pin to set service zone';
         return (
           <View style={styles.locationBar}>
             <View style={styles.locationInfo}>
               <Ionicons
-                name={gpsActive ? (inZone ? 'navigate-circle' : 'warning') : 'navigate-circle-outline'}
+                name={gpsActive ? 'navigate-circle' : 'navigate-circle-outline'}
                 size={18}
-                color={gpsActive ? (inZone ? BrandColors.secondary : BrandColors.warning) : BrandColors.textMuted}
+                color={gpsActive ? BrandColors.secondary : BrandColors.textMuted}
               />
-              <Text style={[styles.locationText, !inZone && { color: BrandColors.warning }]} numberOfLines={1}>
-                {riderCoords
-                  ? inZone
-                    ? `In Service Zone • ${riderCoords.lat.toFixed(4)}, ${riderCoords.lng.toFixed(4)} (Sakoli)`
-                    : `Outside ${SERVICE_RADIUS_KM}km Zone (${distKm.toFixed(1)} km from Sakoli)`
-                  : isSyncingLocation
-                  ? 'Acquiring GPS location...'
-                  : 'Tap refresh to sync location'}
+              <Text style={styles.locationText} numberOfLines={1}>
+                {locationSummary}
               </Text>
             </View>
-            <TouchableOpacity
-              style={styles.refreshLocBtn}
-              onPress={syncCurrentLocation}
-              disabled={isSyncingLocation}
-            >
-              {isSyncingLocation ? (
-                <ActivityIndicator size="small" color={BrandColors.primary} />
-              ) : (
-                <Ionicons name="refresh" size={16} color={BrandColors.primary} />
-              )}
-            </TouchableOpacity>
+            <View style={styles.locationActionsRow}>
+              <TouchableOpacity
+                style={styles.pickerLocBtn}
+                onPress={() => setLocationModalVisible(true)}
+                disabled={isSyncingLocation}
+              >
+                <Ionicons name="location-outline" size={14} color={BrandColors.primaryDark} />
+                <Text style={styles.pickerLocBtnText}>Area / Pin</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.refreshLocBtn}
+                onPress={syncCurrentLocation}
+                disabled={isSyncingLocation}
+              >
+                {isSyncingLocation ? (
+                  <ActivityIndicator size="small" color={BrandColors.primary} />
+                ) : (
+                  <Ionicons name="refresh" size={16} color={BrandColors.primary} />
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
         );
       })()}
@@ -492,7 +514,7 @@ export default function DeliveryHomeScreen() {
                 <View style={styles.badge}>
                   <Text style={styles.badgeText}>ACTIVE TRIP</Text>
                 </View>
-                {gpsActive && (
+                {gpsActive && activeOrder.status === 'out_for_delivery' && (
                   <View style={styles.gpsLivePill}>
                     <Ionicons name="radio" size={12} color={BrandColors.surface} style={{ marginRight: 4 }} />
                     <Text style={styles.gpsLiveText}>GPS Broadcasting</Text>
@@ -775,6 +797,19 @@ export default function DeliveryHomeScreen() {
           )}
         />
       )}
+
+      <LocationModal
+        isOpen={locationModalVisible}
+        onClose={() => setLocationModalVisible(false)}
+        title="Delivery Service Area"
+        subtitle="Use GPS or enter your 6-digit pincode"
+        currentAddress={
+          riderLocationLabel ||
+          (riderCoords ? `${riderCoords.lat.toFixed(4)}, ${riderCoords.lng.toFixed(4)}` : null)
+        }
+        currentPincode={riderPincode}
+        onSelectLocation={handleSelectModalLocation}
+      />
     </View>
   );
 }
@@ -1200,6 +1235,27 @@ const styles = StyleSheet.create({
     color: BrandColors.textSecondary,
     fontWeight: '600',
     marginLeft: 8,
+  },
+  locationActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pickerLocBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: BrandColors.primaryLight,
+    borderWidth: 1,
+    borderColor: BrandColors.primary,
+  },
+  pickerLocBtnText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: BrandColors.primaryDark,
   },
   refreshLocBtn: {
     padding: 6,
