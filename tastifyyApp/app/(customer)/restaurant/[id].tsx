@@ -6,6 +6,7 @@ import api from '../../../api/axios';
 import { useCartStore } from '../../../store/cartStore';
 import { useAuthStore } from '../../../store/authStore';
 import { useFavoriteStore } from '../../../store/favoriteStore';
+import { useLocationStore, calculateDistanceKm, formatDistanceLabel } from '../../../store/locationStore';
 import FloatingCart from '../../../components/FloatingCart';
 import CustomizationModal from '../../../components/CustomizationModal';
 import { BrandColors } from '../../../constants/theme';
@@ -13,6 +14,7 @@ import { BrandColors } from '../../../constants/theme';
 export default function RestaurantMenu() {
   const { id } = useLocalSearchParams();
   const { user } = useAuthStore();
+  const { coords } = useLocationStore();
   const { favoriteIds, loaded: favLoaded, fetchFavorites, toggleFavorite } = useFavoriteStore();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -33,7 +35,13 @@ export default function RestaurantMenu() {
   }, [user?.role, favLoaded]);
 
   useEffect(() => {
-    api.get(`/customer/restaurants/${id}/menu`)
+    const params = new URLSearchParams();
+    if (coords?.latitude && coords?.longitude) {
+      params.set('latitude', String(coords.latitude));
+      params.set('longitude', String(coords.longitude));
+    }
+    const qs = params.toString();
+    api.get(`/customer/restaurants/${id}/menu${qs ? `?${qs}` : ''}`)
       .then(res => {
         setData(res.data.data);
         if (res.data.data.menu?.length > 0) {
@@ -42,7 +50,7 @@ export default function RestaurantMenu() {
       })
       .catch(err => console.error(err))
       .finally(() => setLoading(false));
-  }, [id]);
+  }, [id, coords?.latitude, coords?.longitude]);
 
   if (loading) return <View style={styles.center}><ActivityIndicator size="large" color={BrandColors.primary} /></View>;
   if (!data) return <View style={styles.center}><Text style={styles.errorText}>Restaurant not found</Text></View>;
@@ -148,7 +156,15 @@ export default function RestaurantMenu() {
               </View>
               <View style={styles.metaCol}>
                 <Ionicons name="location" size={16} color={BrandColors.primary} />
-                <Text style={styles.metaText}>{restaurant.city}</Text>
+                <Text style={styles.metaText}>
+                  {(() => {
+                    const d = typeof restaurant.distance_km === 'number'
+                      ? restaurant.distance_km
+                      : calculateDistanceKm(coords, restaurant);
+                    const lbl = formatDistanceLabel(d);
+                    return lbl ? `${restaurant.city} • ${lbl}` : restaurant.city;
+                  })()}
+                </Text>
               </View>
               <View style={styles.metaCol}>
                 <Ionicons name="bicycle" size={16} color={BrandColors.primary} />

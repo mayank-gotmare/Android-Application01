@@ -311,5 +311,19 @@ describe('Website Phase 5 Production & UX Parity Suite', () => {
 
     const landingSrc = readFileSync(resolve(process.cwd(), 'src/pages/Landing.tsx'), 'utf8');
     assert.equal(landingSrc.includes('to="/admin"'), false);
+
+    const webLocMod = await viteServer.ssrLoadModule('/src/store/locationStore.ts');
+    const webKm = webLocMod.calculateWebDistanceKm(
+      { latitude: 21.0833, longitude: 79.9833 },
+      { latitude: 21.095, longitude: 79.995 }
+    );
+    assert.ok(typeof webKm === 'number' && webKm > 1 && webKm < 3);
+    assert.equal(
+      webLocMod.findMatchingWebAddress(
+        [{ id: 'a-1', address_line: 'Ganesh Ward, Sakoli', pincode: '441802', latitude: 21.0834, longitude: 79.9834 }],
+        { pincode: '441802', coords: { latitude: 21.0833, longitude: 79.9833 } }
+      )?.id,
+      'a-1'
+    );
   });
 });

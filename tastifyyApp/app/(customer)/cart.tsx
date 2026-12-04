@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, TextInput, StatusBar, Image, NativeModules } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Modal, TextInput, StatusBar, Image, NativeModules } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 import api from '../../api/axios';
 import { useCartStore } from '../../store/cartStore';
 import { useAuthStore } from '../../store/authStore';
-import { useLocationStore } from '../../store/locationStore';
+import { useLocationStore, SAKOLI_COORDS, findMatchingAddress } from '../../store/locationStore';
+import LocationModal from '../../components/LocationModal';
 import { useActiveOrderStore } from '../../store/activeOrderStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { RAZORPAY_KEY_ID } from '../../constants/config';
@@ -34,6 +35,8 @@ export default function CartScreen() {
   const [launchSettings, setLaunchSettings] = useState<any>(null);
   const [addresses, setAddresses] = useState<any[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [addressModalVisible, setAddressModalVisible] = useState(false);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
 
   const cartItems = useCartStore(state => state.items);
   const restaurantId = useCartStore(state => state.restaurantId);
@@ -89,7 +92,9 @@ export default function CartScreen() {
     toast.info('Coupon Removed', 'Standard pricing restored');
   };
 
-  const hasLoadedRef = useRef(false);
+  const lastSyncedSigRef = useRef<string | null>(null);
+  const suppressNextAutoSyncRef = useRef(false);
+  const isSyncingAddressRef = useRef(false);
   const userId = user?.id;
   const userRole = user?.role;
 
@@ -98,41 +103,126 @@ export default function CartScreen() {
     fullAddress,
     shortName,
     city,
-    stateName,
     pincode,
+    selectedZone,
     isLocating,
     detectLiveLocation,
+    setDetectedAddress,
   } = useLocationStore();
 
-  const createDefaultGpsAddress = async (): Promise<string | null> => {
-    if (!coords) return null;
+  const locationSignature = [
+    pincode || '',
+    city || '',
+    shortName || '',
+    fullAddress || '',
+    selectedZone?.id || '',
+    coords ? `${coords.latitude.toFixed(4)},${coords.longitude.toFixed(4)}` : '',
+  ].join('|');
+
+  const createAddressFromLocation = useCallback(async (locOverride?: ReturnType<typeof useLocationStore.getState>): Promise<string | null> => {
+    const loc = locOverride || useLocationStore.getState();
+    if (!loc.coords && !loc.pincode && !loc.fullAddress && !loc.selectedZone) return null;
     try {
       const payload = {
         label: 'home',
-        address_line: fullAddress || shortName || 'Current GPS Location',
-        city: city || 'Sakoli',
-        state: stateName || 'Maharashtra',
-        pincode: pincode || '441802',
-        latitude: coords.latitude,
-        longitude: coords.longitude,
+        address_line: loc.fullAddress || loc.shortName || loc.selectedZone?.name || 'Current GPS Location',
+        city: loc.city || 'Sakoli',
+        state: loc.stateName || 'Maharashtra',
+        pincode: loc.pincode || '441802',
+        latitude: loc.coords?.latitude || 0,
+        longitude: loc.coords?.longitude || 0,
         is_default: true,
       };
       const res = await api.post('/customer/addresses', payload);
       const created = res.data?.data;
       if (created?.id) {
-        setAddresses((prev) => [created, ...prev]);
+        setAddresses((prev) => [created, ...prev.filter((a) => a.id !== created.id)]);
         setSelectedAddressId(created.id);
         return created.id;
       }
-    } catch (_) { }
+    } catch {
+      // Fall back to existing default selection on error
+    }
     return null;
-  };
+  }, []);
+
+  const syncCartDeliveryAddress = useCallback(async (forceCreate = false) => {
+    if (!userId || userRole !== 'customer' || isSyncingAddressRef.current) return;
+    isSyncingAddressRef.current = true;
+    try {
+      const res = await api.get('/customer/addresses');
+      const data: any[] = Array.isArray(res.data?.data) ? res.data.data : [];
+      setAddresses(data);
+
+      const loc = useLocationStore.getState();
+      const sig = [
+        loc.pincode || '',
+        loc.city || '',
+        loc.shortName || '',
+        loc.fullAddress || '',
+        loc.selectedZone?.id || '',
+        loc.coords ? `${loc.coords.latitude.toFixed(4)},${loc.coords.longitude.toFixed(4)}` : '',
+      ].join('|');
+      const hasLocationSelection = Boolean(loc.coords || loc.pincode || loc.fullAddress || loc.selectedZone);
+
+      if (suppressNextAutoSyncRef.current) {
+        suppressNextAutoSyncRef.current = false;
+        lastSyncedSigRef.current = sig;
+        if (!selectedAddressId && data.length > 0) {
+          const def = data.find((a) => a.is_default) || data[0];
+          setSelectedAddressId(def.id);
+        }
+        return;
+      }
+
+      const matched = hasLocationSelection
+        ? findMatchingAddress(data, {
+            pincode: loc.pincode,
+            addressLine: loc.fullAddress,
+            shortName: loc.shortName,
+            coords: loc.coords,
+          })
+        : null;
+
+      if (matched) {
+        setSelectedAddressId(matched.id);
+        lastSyncedSigRef.current = sig;
+        if (!matched.is_default) {
+          api.patch(`/customer/addresses/${matched.id}/default`).catch(() => {});
+        }
+        return;
+      }
+
+      if (hasLocationSelection && (forceCreate || data.length === 0 || lastSyncedSigRef.current !== sig)) {
+        const createdId = await createAddressFromLocation(loc);
+        if (createdId) {
+          lastSyncedSigRef.current = sig;
+          return;
+        }
+      }
+
+      const defaultAddr = data.find((a) => a.is_default) || data[0];
+      if (defaultAddr) {
+        setSelectedAddressId(defaultAddr.id);
+        lastSyncedSigRef.current = sig;
+      }
+    } catch (err: any) {
+      if (err?.response?.status !== 401 && err?.response?.status !== 403 && err?.response?.status !== 429) {
+        console.warn('Failed to sync delivery addresses', err);
+      }
+    } finally {
+      isSyncingAddressRef.current = false;
+    }
+  }, [userId, userRole, createAddressFromLocation, selectedAddressId]);
 
   useFocusEffect(
     useCallback(() => {
-      // Always clear stale payment loading state when returning to Cart to order again
+      // Always clear stale payment loading state and re-sync active delivery location on focus
       setLoading(false);
-    }, [])
+      if (userId && userRole === 'customer') {
+        void syncCartDeliveryAddress();
+      }
+    }, [userId, userRole, syncCartDeliveryAddress])
   );
 
   const finalizeOrderAndOpenTracker = (orderData: any, title: string, message: string) => {
@@ -172,37 +262,22 @@ export default function CartScreen() {
       .then(res => setLaunchSettings(res.data.data))
       .catch(() => undefined);
 
-    if (userId && userRole === 'customer') {
-      if (!hasLoadedRef.current) {
-        hasLoadedRef.current = true;
-        const fetchAddresses = async () => {
-          try {
-            const res = await api.get('/customer/addresses');
-            const data = res.data.data || [];
-            setAddresses(data);
-            const defaultAddr = data.find((a: any) => a.is_default);
-            if (defaultAddr) {
-              setSelectedAddressId(defaultAddr.id);
-            } else if (data.length > 0) {
-              setSelectedAddressId(data[0].id);
-            } else if (coords) {
-              // No saved address yet, automatically use & save tracked GPS location as default
-              await createDefaultGpsAddress();
-            }
-          } catch (err: any) {
-            if (err?.response?.status !== 401 && err?.response?.status !== 403 && err?.response?.status !== 429) {
-              console.warn('Failed to fetch addresses', err);
-            }
-          }
-        };
-        fetchAddresses();
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      if (userId && userRole === 'customer') {
+        void syncCartDeliveryAddress();
+      } else {
+        lastSyncedSigRef.current = null;
+        setAddresses([]);
+        setSelectedAddressId(null);
       }
-    } else {
-      hasLoadedRef.current = false;
-      setAddresses([]);
-      setSelectedAddressId(null);
-    }
-  }, [userId, userRole]);
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [userId, userRole, locationSignature, syncCartDeliveryAddress]);
 
   const handleCheckout = async () => {
     if (cartItems.length === 0) return;
@@ -240,8 +315,8 @@ export default function CartScreen() {
     setLoading(true);
     let activeAddressId = selectedAddressId;
 
-    if (!activeAddressId && coords) {
-      activeAddressId = await createDefaultGpsAddress();
+    if (!activeAddressId && (coords || pincode || fullAddress || selectedZone)) {
+      activeAddressId = await createAddressFromLocation();
     }
 
     if (!activeAddressId) {
@@ -511,7 +586,7 @@ export default function CartScreen() {
                   {addresses.find(a => a.id === selectedAddressId)?.pincode ? ` - ${addresses.find(a => a.id === selectedAddressId)?.pincode}` : ''}
                 </Text>
               </View>
-              <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => router.push('/(customer)/profile')}>
+              <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => setAddressModalVisible(true)}>
                 <Text style={styles.changeAddressBtn}>CHANGE</Text>
               </TouchableOpacity>
             </View>
@@ -523,7 +598,7 @@ export default function CartScreen() {
                   {pincode ? ` - ${pincode}` : ''}
                 </Text>
               </View>
-              <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => router.push('/(customer)/profile')}>
+              <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => setAddressModalVisible(true)}>
                 <Text style={styles.changeAddressBtn}>CHANGE</Text>
               </TouchableOpacity>
             </View>
@@ -534,9 +609,10 @@ export default function CartScreen() {
                 onPress={async () => {
                   const ok = await detectLiveLocation(true);
                   if (ok) {
+                    await syncCartDeliveryAddress(true);
                     toast.success('GPS Detected 📍', 'Delivery address set automatically');
                   } else {
-                    router.push('/(customer)/profile');
+                    setLocationModalVisible(true);
                   }
                 }}
                 disabled={isLocating}
@@ -550,9 +626,9 @@ export default function CartScreen() {
                   {isLocating ? 'Detecting GPS Address...' : 'Use Current GPS Location'}
                 </Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.addAddressBtn, { borderStyle: 'solid' }]} onPress={() => router.push('/(customer)/profile')}>
-                <Ionicons name="add-circle-outline" size={20} color={BrandColors.textSecondary} style={{ marginRight: 8 }} />
-                <Text style={[styles.addAddressBtnText, { color: BrandColors.textSecondary }]}>Or Add Manual Address</Text>
+              <TouchableOpacity style={[styles.addAddressBtn, { borderStyle: 'solid' }]} onPress={() => setLocationModalVisible(true)}>
+                <Ionicons name="location-outline" size={20} color={BrandColors.textSecondary} style={{ marginRight: 8 }} />
+                <Text style={[styles.addAddressBtnText, { color: BrandColors.textSecondary }]}>Pick Area or Enter Pincode</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -728,6 +804,123 @@ export default function CartScreen() {
           )}
         </TouchableOpacity>
       </View>
+
+      {/* In-Cart Delivery Address Picker Modal */}
+      <Modal
+        visible={addressModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAddressModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalSheetHeader}>
+              <Text style={styles.modalSheetTitle}>Choose Delivery Address</Text>
+              <TouchableOpacity onPress={() => setAddressModalVisible(false)} style={styles.modalCloseBtn}>
+                <Ionicons name="close" size={20} color={BrandColors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.modalActionRow}>
+              <TouchableOpacity
+                style={styles.modalGpsBtn}
+                disabled={isLocating}
+                onPress={async () => {
+                  const ok = await detectLiveLocation(true);
+                  if (ok) {
+                    await syncCartDeliveryAddress(true);
+                    setAddressModalVisible(false);
+                    toast.success('GPS Address Active 📍', 'Cart delivery address updated');
+                  } else {
+                    toast.warning('GPS Unavailable', 'Try selecting area or entering your 6-digit pincode.');
+                  }
+                }}
+              >
+                {isLocating ? (
+                  <ActivityIndicator size="small" color={BrandColors.primary} />
+                ) : (
+                  <Ionicons name="locate" size={17} color={BrandColors.primary} />
+                )}
+                <Text style={styles.modalGpsBtnText}>Use Live GPS</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.modalPinBtn}
+                onPress={() => {
+                  setAddressModalVisible(false);
+                  setLocationModalVisible(true);
+                }}
+              >
+                <Ionicons name="pin-outline" size={17} color={BrandColors.text} />
+                <Text style={styles.modalPinBtnText}>Area / Pincode</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.modalAddressList} showsVerticalScrollIndicator={false}>
+              {addresses.length === 0 ? (
+                <Text style={styles.emptySavedText}>No saved addresses yet. Use Live GPS or Area / Pincode above.</Text>
+              ) : (
+                addresses.map((addr) => {
+                  const isSelected = selectedAddressId === addr.id;
+                  return (
+                    <TouchableOpacity
+                      key={addr.id}
+                      style={[styles.savedAddrRow, isSelected && styles.savedAddrRowActive]}
+                      onPress={() => {
+                        setSelectedAddressId(addr.id);
+                        suppressNextAutoSyncRef.current = true;
+                        const lat = Number(addr.latitude);
+                        const lng = Number(addr.longitude);
+                        const valid = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+                        setDetectedAddress({
+                          displayName: [addr.address_line, addr.city, addr.state, addr.pincode].filter(Boolean).join(', '),
+                          shortName: String(addr.address_line || addr.city || 'Saved Address').split(',')[0].trim(),
+                          city: addr.city || 'Sakoli',
+                          state: addr.state || 'Maharashtra',
+                          pincode: addr.pincode || '',
+                          latitude: valid ? lat : SAKOLI_COORDS.latitude,
+                          longitude: valid ? lng : SAKOLI_COORDS.longitude,
+                        });
+                        api.patch(`/customer/addresses/${addr.id}/default`).catch(() => {});
+                        setAddressModalVisible(false);
+                        toast.success('Delivery Address Selected 📍', `${addr.city}${addr.pincode ? ` • ${addr.pincode}` : ''}`);
+                      }}
+                    >
+                      <Ionicons
+                        name={isSelected ? 'radio-button-on' : 'radio-button-off'}
+                        size={20}
+                        color={isSelected ? BrandColors.primary : BrandColors.textMuted}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.savedAddrLabel}>{String(addr.label || 'Home').toUpperCase()}</Text>
+                        <Text style={styles.savedAddrLine} numberOfLines={2}>
+                          {addr.address_line}, {addr.city}{addr.pincode ? ` - ${addr.pincode}` : ''}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </ScrollView>
+
+            <TouchableOpacity
+              style={styles.manageProfileBtn}
+              onPress={() => {
+                setAddressModalVisible(false);
+                router.push('/(customer)/profile');
+              }}
+            >
+              <Ionicons name="add-circle-outline" size={18} color={BrandColors.primary} />
+              <Text style={styles.manageProfileBtnText}>Manage or Add Custom Address in Profile</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <LocationModal
+        isOpen={locationModalVisible}
+        onClose={() => setLocationModalVisible(false)}
+      />
     </View>
   );
 }
@@ -760,6 +953,24 @@ const styles = StyleSheet.create({
   changeAddressBtn: { color: BrandColors.primary, fontWeight: '800', fontSize: 12 },
   addAddressBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 16, borderWidth: 1, borderColor: BrandColors.primary, borderRadius: 16, borderStyle: 'dashed', backgroundColor: BrandColors.background },
   addAddressBtnText: { color: BrandColors.primary, fontWeight: '800', fontSize: 15 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  modalSheet: { backgroundColor: BrandColors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: '78%' },
+  modalSheetHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
+  modalSheetTitle: { fontSize: 18, fontWeight: '900', color: BrandColors.text },
+  modalCloseBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: BrandColors.background, alignItems: 'center', justifyContent: 'center' },
+  modalActionRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  modalGpsBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: BrandColors.primaryLight, paddingVertical: 12, borderRadius: 12 },
+  modalGpsBtnText: { fontSize: 13, fontWeight: '800', color: BrandColors.primaryDark },
+  modalPinBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: BrandColors.background, borderWidth: 1, borderColor: BrandColors.border, paddingVertical: 12, borderRadius: 12 },
+  modalPinBtnText: { fontSize: 13, fontWeight: '700', color: BrandColors.text },
+  modalAddressList: { maxHeight: 260, marginBottom: 12 },
+  emptySavedText: { textAlign: 'center', color: BrandColors.textMuted, fontSize: 13, paddingVertical: 20 },
+  savedAddrRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: BrandColors.border, marginBottom: 10, backgroundColor: BrandColors.background },
+  savedAddrRowActive: { borderColor: BrandColors.primary, backgroundColor: BrandColors.primaryLight },
+  savedAddrLabel: { fontSize: 11, fontWeight: '900', color: BrandColors.primaryDark, marginBottom: 2 },
+  savedAddrLine: { fontSize: 13.5, fontWeight: '600', color: BrandColors.text, lineHeight: 19 },
+  manageProfileBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 12, borderTopWidth: 1, borderTopColor: BrandColors.border },
+  manageProfileBtnText: { fontSize: 13, fontWeight: '800', color: BrandColors.primary },
 
   itemsCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, marginBottom: 16, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
   itemRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 16 },

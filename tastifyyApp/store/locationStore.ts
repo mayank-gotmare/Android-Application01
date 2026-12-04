@@ -31,6 +31,97 @@ export const SAKOLI_COORDS: Coordinates = {
   longitude: 79.9833,
 };
 
+function isValidCoordPair(lat: unknown, lng: unknown): boolean {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return false;
+  if (numLat < -90 || numLat > 90 || numLng < -180 || numLng > 180) return false;
+  return !(numLat === 0 && numLng === 0);
+}
+
+/**
+ * Computes rounded Haversine distance in kilometers between customer and restaurant coordinates.
+ */
+export function calculateDistanceKm(
+  from: { latitude?: unknown; longitude?: unknown } | null | undefined,
+  to: { latitude?: unknown; longitude?: unknown } | null | undefined
+): number | null {
+  if (!from || !to) return null;
+  if (!isValidCoordPair(from.latitude, from.longitude) || !isValidCoordPair(to.latitude, to.longitude)) {
+    return null;
+  }
+
+  const lat1 = Number(from.latitude);
+  const lng1 = Number(from.longitude);
+  const lat2 = Number(to.latitude);
+  const lng2 = Number(to.longitude);
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const bounded = Math.min(1, Math.max(0, a));
+  const km = 6371 * 2 * Math.atan2(Math.sqrt(bounded), Math.sqrt(1 - bounded));
+  return Number(km.toFixed(1));
+}
+
+export function formatDistanceLabel(distanceKm: number | null | undefined): string | null {
+  if (typeof distanceKm !== 'number' || !Number.isFinite(distanceKm) || distanceKm < 0) return null;
+  if (distanceKm < 0.1) return '100 m';
+  return `${distanceKm < 10 ? distanceKm.toFixed(1) : Math.round(distanceKm)} km`;
+}
+
+/**
+ * Finds an existing saved address matching the active GPS/pincode/zone delivery selection.
+ */
+export function findMatchingAddress<
+  T extends {
+    id: string;
+    address_line?: string | null;
+    city?: string | null;
+    pincode?: string | null;
+    latitude?: number | string | null;
+    longitude?: number | string | null;
+  }
+>(
+  addresses: T[],
+  target: {
+    pincode?: string | null;
+    addressLine?: string | null;
+    shortName?: string | null;
+    coords?: Coordinates | null;
+  }
+): T | null {
+  if (!Array.isArray(addresses) || addresses.length === 0) return null;
+
+  const targetPin = String(target.pincode || '').trim();
+  const targetLine = String(target.addressLine || '').trim().toLowerCase();
+  const targetShort = String(target.shortName || '').trim().toLowerCase();
+
+  for (const addr of addresses) {
+    const addrLine = String(addr.address_line || '').trim().toLowerCase();
+    const addrPin = String(addr.pincode || '').trim();
+
+    if (targetLine && addrLine === targetLine && (!targetPin || !addrPin || targetPin === addrPin)) {
+      return addr;
+    }
+
+    if (target.coords && isValidCoordPair(addr.latitude, addr.longitude)) {
+      const dist = calculateDistanceKm(target.coords, addr);
+      if (dist !== null && dist <= 0.25 && (!targetPin || !addrPin || targetPin === addrPin)) {
+        return addr;
+      }
+    }
+
+    if (targetPin && addrPin === targetPin && targetShort && addrLine.includes(targetShort)) {
+      return addr;
+    }
+  }
+
+  return null;
+}
+
 export const DELIVERY_ZONES: LocationZone[] = [
   { id: '1', name: 'Manohar Bhai Patel College area', deliveryTime: '20-25 mins', baseFee: 30 },
   { id: '2', name: 'Karanjekar College area', deliveryTime: '25-30 mins', baseFee: 35 },

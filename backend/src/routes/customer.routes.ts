@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate, authorizeRole, optionalAuthenticate } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
 import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
+import { calculateDistanceKm, parseOptionalCoordinates } from '../utils/coordinates.js';
 import multer from 'multer';
 import type { Request, Response } from 'express';
 
@@ -237,6 +238,12 @@ router.post('/addresses', async (req: Request, res: Response) => {
     res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Missing required address fields' } });
     return;
   }
+
+  const parsedCoords = parseOptionalCoordinates(latitude, longitude);
+  if (!parsedCoords.valid) {
+    res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: parsedCoords.message } });
+    return;
+  }
   
   try {
     const user_id = (req.user as any).id;
@@ -261,8 +268,8 @@ router.post('/addresses', async (req: Request, res: Response) => {
         city,
         state,
         pincode,
-        latitude: latitude ? Number(latitude) : 0,
-        longitude: longitude ? Number(longitude) : 0,
+        latitude: parsedCoords.latitude ?? 0,
+        longitude: parsedCoords.longitude ?? 0,
         is_default: shouldBeDefault
       }
     });
@@ -350,24 +357,33 @@ router.get('/restaurants', optionalAuthenticate, async (req: Request, res: Respo
   const filter = (req.query.filter as string) || 'all';
   const queryPincode = req.query.pincode ? String(req.query.pincode).trim() : '';
   const queryCity = req.query.city ? String(req.query.city).trim() : '';
+  const queryCoords = parseOptionalCoordinates(req.query.latitude, req.query.longitude);
   const customerId = (req.user as any)?.id;
 
   try {
     let targetPincode = /^\d{6}$/.test(queryPincode) ? queryPincode : '';
     let targetCity = queryCity;
+    let targetLat = queryCoords.valid ? queryCoords.latitude : undefined;
+    let targetLng = queryCoords.valid ? queryCoords.longitude : undefined;
 
-    // Fallback to customer's default saved address pincode/city when logged in
-    if (customerId && (!targetPincode || !targetCity)) {
+    // Fallback to customer's default saved address pincode/city/coords when logged in
+    if (customerId && (!targetPincode || !targetCity || targetLat === undefined || targetLng === undefined)) {
       const defaultAddr = await prisma.address.findFirst({
         where: { user_id: customerId, is_deleted: false },
         orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
-        select: { pincode: true, city: true },
+        select: { pincode: true, city: true, latitude: true, longitude: true },
       });
       if (!targetPincode && defaultAddr?.pincode && /^\d{6}$/.test(defaultAddr.pincode.trim())) {
         targetPincode = defaultAddr.pincode.trim();
       }
       if (!targetCity && defaultAddr?.city) {
         targetCity = defaultAddr.city.trim();
+      }
+      if (targetLat === undefined && defaultAddr?.latitude !== undefined && Number(defaultAddr.latitude) !== 0) {
+        targetLat = Number(defaultAddr.latitude);
+      }
+      if (targetLng === undefined && defaultAddr?.longitude !== undefined && Number(defaultAddr.longitude) !== 0) {
+        targetLng = Number(defaultAddr.longitude);
       }
     }
 
@@ -409,6 +425,8 @@ router.get('/restaurants', optionalAuthenticate, async (req: Request, res: Respo
         address_line: true,
         city: true,
         pincode: true,
+        latitude: true,
+        longitude: true,
         service_radius_km: true,
         cover_image_url: true,
         logo_url: true,
@@ -475,6 +493,10 @@ router.get('/restaurants', optionalAuthenticate, async (req: Request, res: Respo
         pincode_distance = 500;
       }
 
+      const rLat = r.latitude !== null && r.latitude !== undefined ? Number(r.latitude) : null;
+      const rLng = r.longitude !== null && r.longitude !== undefined ? Number(r.longitude) : null;
+      const distance_km = calculateDistanceKm(targetLat, targetLng, rLat, rLng);
+
       return {
         id: r.id,
         name: r.name,
@@ -482,6 +504,9 @@ router.get('/restaurants', optionalAuthenticate, async (req: Request, res: Respo
         address_line: r.address_line,
         city: r.city,
         pincode: rPin,
+        latitude: rLat,
+        longitude: rLng,
+        distance_km,
         service_radius_km: Number(r.service_radius_km || 5),
         pincode_tier,
         pincode_distance,
@@ -532,10 +557,15 @@ router.get('/restaurants', optionalAuthenticate, async (req: Request, res: Respo
     }
 
     result = result.sort((a: any, b: any) => {
-      // 1. Pincode tier takes primary priority when target pincode/city exists
+      // 1. Pincode tier & physical Haversine distance take primary priority
       if (targetPincode || targetCity) {
         if (a.pincode_tier !== b.pincode_tier) return a.pincode_tier - b.pincode_tier;
+        if (a.distance_km !== null && b.distance_km !== null && a.distance_km !== b.distance_km) {
+          return a.distance_km - b.distance_km;
+        }
         if (a.pincode_distance !== b.pincode_distance) return a.pincode_distance - b.pincode_distance;
+      } else if (a.distance_km !== null && b.distance_km !== null && a.distance_km !== b.distance_km) {
+        return a.distance_km - b.distance_km;
       }
 
       // 2. Open restaurants prioritized over closed ones
@@ -568,7 +598,25 @@ router.get('/restaurants', optionalAuthenticate, async (req: Request, res: Respo
 // Fetch restaurant details and its active menu items, grouped by category
 router.get('/restaurants/:id/menu', optionalAuthenticate, async (req: Request, res: Response) => {
   const id = req.params.id as string;
+  const queryCoords = parseOptionalCoordinates(req.query.latitude, req.query.longitude);
+  const customerId = (req.user as any)?.id;
   try {
+    let targetLat = queryCoords.valid ? queryCoords.latitude : undefined;
+    let targetLng = queryCoords.valid ? queryCoords.longitude : undefined;
+    if (customerId && (targetLat === undefined || targetLng === undefined)) {
+      const defaultAddr = await prisma.address.findFirst({
+        where: { user_id: customerId, is_deleted: false },
+        orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+        select: { latitude: true, longitude: true },
+      });
+      if (targetLat === undefined && defaultAddr?.latitude !== undefined && Number(defaultAddr.latitude) !== 0) {
+        targetLat = Number(defaultAddr.latitude);
+      }
+      if (targetLng === undefined && defaultAddr?.longitude !== undefined && Number(defaultAddr.longitude) !== 0) {
+        targetLng = Number(defaultAddr.longitude);
+      }
+    }
+
     const restaurant = await prisma.restaurant.findUnique({
       where: { 
         id, 
@@ -581,7 +629,11 @@ router.get('/restaurants/:id/menu', optionalAuthenticate, async (req: Request, r
         id: true,
         name: true,
         type: true,
+        address_line: true,
         city: true,
+        pincode: true,
+        latitude: true,
+        longitude: true,
         is_pure_veg: true,
         cuisine_tags: true,
         avg_preparation_time_mins: true,
@@ -671,10 +723,16 @@ router.get('/restaurants/:id/menu', optionalAuthenticate, async (req: Request, r
       const sum = restaurant.ratings.reduce((acc, curr) => acc + curr.restaurant_rating, 0);
       rating = Number((sum / restaurant.ratings.length).toFixed(1));
     }
-    const { ratings, ...restRestaurant } = restaurant;
+    const { ratings, ...restRestaurant } = restaurant as any;
+    const rLat = restRestaurant.latitude !== null && restRestaurant.latitude !== undefined ? Number(restRestaurant.latitude) : null;
+    const rLng = restRestaurant.longitude !== null && restRestaurant.longitude !== undefined ? Number(restRestaurant.longitude) : null;
+    const distance_km = calculateDistanceKm(targetLat, targetLng, rLat, rLng);
 
     const formattedRestaurant = {
       ...restRestaurant,
+      latitude: rLat,
+      longitude: rLng,
+      distance_km,
       rating,
       reviews_count: restaurant.ratings.length,
       logo_url: getPublicUrl(restaurant.logo_url),

@@ -277,6 +277,13 @@ export default function CustomerHome() {
       }
 
       return true;
+    })
+    .sort((a, b) => {
+      if (typeof a.distance_km === 'number' && typeof b.distance_km === 'number' && a.distance_km !== b.distance_km) {
+        return a.distance_km - b.distance_km;
+      }
+      if (a.is_open !== b.is_open) return a.is_open ? -1 : 1;
+      return 0;
     });
   }, [activeCategory, coords, restaurants, searchQuery]);
 

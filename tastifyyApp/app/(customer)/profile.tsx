@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, Alert, ActivityIndicator, StatusBar, ImageBackground, Image } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, ActivityIndicator, StatusBar, ImageBackground, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuthStore } from '../../store/authStore';
 import { router } from 'expo-router';
@@ -8,6 +8,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
 import { ToastBanner } from '../../components/ui/PopUpMessage';
+import {
+  useLocationStore,
+  SAKOLI_COORDS,
+  detectDeviceAddressViaGps,
+  lookupAddressByPincode,
+  type DetectedAddress,
+} from '../../store/locationStore';
+import LocationModal from '../../components/LocationModal';
 
 export default function ProfileScreen() {
   const { user, updateUser, logout } = useAuthStore();
@@ -15,9 +23,32 @@ export default function ProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
+  const {
+    shortName: locShortName,
+    fullAddress: locFullAddress,
+    city: locCity,
+    stateName: locState,
+    pincode: locPincode,
+    coords: locCoords,
+    selectedZone: locZone,
+    setDetectedAddress,
+  } = useLocationStore();
+
   // Address Modal State
   const [isModalVisible, setIsModalVisible] = useState(false);
-  const [newAddress, setNewAddress] = useState({ label: 'Home', address_line: '', city: '', state: '', pincode: '' });
+  const [deliveryPickerVisible, setDeliveryPickerVisible] = useState(false);
+  const [addressFormPickerVisible, setAddressFormPickerVisible] = useState(false);
+  const [detectingGps, setDetectingGps] = useState(false);
+  const [applyingPin, setApplyingPin] = useState(false);
+  const [newAddress, setNewAddress] = useState({
+    label: 'Home',
+    address_line: '',
+    city: '',
+    state: '',
+    pincode: '',
+    latitude: 0,
+    longitude: 0,
+  });
   const [submitting, setSubmitting] = useState(false);
 
   // Edit Profile Modal State
@@ -236,10 +267,99 @@ export default function ProfileScreen() {
     });
   };
 
+  const syncStoreWithAddress = (addr: {
+    address_line?: string;
+    city?: string;
+    state?: string;
+    pincode?: string;
+    latitude?: number | string | null;
+    longitude?: number | string | null;
+  }) => {
+    const lat = Number(addr.latitude);
+    const lng = Number(addr.longitude);
+    const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+    setDetectedAddress({
+      displayName: [addr.address_line, addr.city, addr.state, addr.pincode].filter(Boolean).join(', '),
+      shortName: String(addr.address_line || addr.city || 'Saved Address').split(',')[0].trim(),
+      city: addr.city || 'Sakoli',
+      state: addr.state || 'Maharashtra',
+      pincode: addr.pincode || '',
+      latitude: hasCoords ? lat : SAKOLI_COORDS.latitude,
+      longitude: hasCoords ? lng : SAKOLI_COORDS.longitude,
+    });
+  };
+
+  const applyDetectedToForm = (detected: DetectedAddress) => {
+    setNewAddress((prev) => ({
+      ...prev,
+      address_line: detected.displayName || prev.address_line,
+      city: detected.city || prev.city,
+      state: detected.state || prev.state || 'Maharashtra',
+      pincode: detected.pincode || prev.pincode,
+      latitude: detected.latitude,
+      longitude: detected.longitude,
+    }));
+  };
+
+  const handleOpenAddModal = () => {
+    setNewAddress({
+      label: 'Home',
+      address_line: locFullAddress || locShortName || locZone?.name || '',
+      city: locCity || '',
+      state: locState || 'Maharashtra',
+      pincode: locPincode || '',
+      latitude: locCoords?.latitude || 0,
+      longitude: locCoords?.longitude || 0,
+    });
+    setIsModalVisible(true);
+  };
+
+  const handleDetectAddressGps = async () => {
+    setDetectingGps(true);
+    try {
+      const result = await detectDeviceAddressViaGps();
+      if (result.ok && result.address) {
+        applyDetectedToForm(result.address);
+        toast.success(
+          'GPS Location Applied 📍',
+          result.address.pincode ? `Pincode: ${result.address.pincode}` : result.address.city
+        );
+      } else {
+        toast.warning('GPS Unavailable', result.error || 'Please enter your 6-digit pincode or use Location Picker.');
+      }
+    } finally {
+      setDetectingGps(false);
+    }
+  };
+
+  const handleApplyAddressPincode = async () => {
+    const cleanPin = newAddress.pincode.replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin)) {
+      toast.warning('Invalid Pincode', 'Please enter a valid 6-digit Indian pincode.');
+      return;
+    }
+    setApplyingPin(true);
+    try {
+      const result = await lookupAddressByPincode(cleanPin);
+      if (result.ok && result.address) {
+        applyDetectedToForm(result.address);
+        toast.success('Pincode Applied 📍', `${result.address.city} • ${cleanPin}`);
+      } else {
+        toast.warning('Lookup Failed', result.error || 'Could not resolve this pincode.');
+      }
+    } finally {
+      setApplyingPin(false);
+    }
+  };
+
   const handleSetDefault = async (id: string) => {
     try {
       await api.patch(`/customer/addresses/${id}/default`);
-      toast.success('Default Address', 'Updated primary delivery destination');
+      const chosen = addresses.find((a) => a.id === id);
+      if (chosen) {
+        syncStoreWithAddress(chosen);
+      }
+      toast.success('Default Address', 'Updated primary delivery location & distances');
       fetchAddresses();
     } catch (err) {
       popup.error('Error', 'Failed to set default address');
@@ -253,9 +373,37 @@ export default function ProfileScreen() {
     }
     setSubmitting(true);
     try {
-      await api.post('/customer/addresses', newAddress);
+      let coordsToSave = { latitude: newAddress.latitude, longitude: newAddress.longitude };
+      if ((!coordsToSave.latitude || !coordsToSave.longitude) && /^\d{6}$/.test(newAddress.pincode.trim())) {
+        const pinLookup = await lookupAddressByPincode(newAddress.pincode.trim());
+        if (pinLookup.ok && pinLookup.address) {
+          coordsToSave = {
+            latitude: pinLookup.address.latitude,
+            longitude: pinLookup.address.longitude,
+          };
+        }
+      }
+      const res = await api.post('/customer/addresses', {
+        ...newAddress,
+        state: newAddress.state.trim() || 'Maharashtra',
+        latitude: coordsToSave.latitude || 0,
+        longitude: coordsToSave.longitude || 0,
+        is_default: addresses.length === 0,
+      });
+      const created = res.data?.data;
+      if (created?.is_default || addresses.length === 0) {
+        syncStoreWithAddress(created || { ...newAddress, ...coordsToSave });
+      }
       setIsModalVisible(false);
-      setNewAddress({ label: 'Home', address_line: '', city: '', state: '', pincode: '' });
+      setNewAddress({
+        label: 'Home',
+        address_line: '',
+        city: '',
+        state: '',
+        pincode: '',
+        latitude: 0,
+        longitude: 0,
+      });
       toast.success('Address Added! 📍', 'New address is ready for delivery');
       fetchAddresses();
     } catch (err) {
@@ -351,9 +499,26 @@ export default function ProfileScreen() {
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Saved Addresses</Text>
-            <TouchableOpacity onPress={() => setIsModalVisible(true)} style={styles.addBtnWrap}>
+            <TouchableOpacity onPress={handleOpenAddModal} style={styles.addBtnWrap}>
               <Ionicons name="add" size={16} color={BrandColors.primary} />
               <Text style={styles.addBtnText}>Add New</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.activeDeliveryBanner}>
+            <Ionicons name="navigate-circle" size={20} color={BrandColors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.activeDeliveryCaption}>ACTIVE DELIVERY LOCATION</Text>
+              <Text style={styles.activeDeliveryText} numberOfLines={2}>
+                {locFullAddress || locShortName || locZone?.name || locCity || 'Select via GPS or Pincode'}
+                {locPincode && !(locFullAddress || '').includes(locPincode) ? ` • ${locPincode}` : ''}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.activeDeliveryBtn}
+              onPress={() => setDeliveryPickerVisible(true)}
+            >
+              <Text style={styles.activeDeliveryBtnText}>GPS / Pin</Text>
             </TouchableOpacity>
           </View>
 
@@ -504,6 +669,31 @@ export default function ProfileScreen() {
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
+              {/* Auto-detect / Pick GPS Location */}
+              <View style={styles.gpsActionRow}>
+                <TouchableOpacity
+                  style={styles.gpsPrimaryActionBtn}
+                  onPress={handleDetectAddressGps}
+                  disabled={detectingGps}
+                >
+                  {detectingGps ? (
+                    <ActivityIndicator size="small" color={BrandColors.primary} />
+                  ) : (
+                    <Ionicons name="locate" size={16} color={BrandColors.primary} />
+                  )}
+                  <Text style={styles.gpsPrimaryActionText}>
+                    {detectingGps ? 'Detecting GPS...' : 'Grant GPS Location'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.gpsOutlineActionBtn}
+                  onPress={() => setAddressFormPickerVisible(true)}
+                >
+                  <Ionicons name="map-outline" size={16} color={BrandColors.text} />
+                  <Text style={styles.gpsOutlineActionText}>Location Picker</Text>
+                </TouchableOpacity>
+              </View>
+
               {/* Address Form Inputs */}
               <Text style={styles.inputLabel}>Address Label</Text>
               <View style={styles.row}>
@@ -557,14 +747,28 @@ export default function ProfileScreen() {
               </View>
 
               <Text style={styles.inputLabel}>Pincode *</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. 441802"
-                placeholderTextColor={BrandColors.textMuted}
-                keyboardType="numeric"
-                value={newAddress.pincode}
-                onChangeText={(t) => setNewAddress({ ...newAddress, pincode: t })}
-              />
+              <View style={styles.pinRow}>
+                <TextInput
+                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                  placeholder="e.g. 441802"
+                  placeholderTextColor={BrandColors.textMuted}
+                  keyboardType="numeric"
+                  maxLength={6}
+                  value={newAddress.pincode}
+                  onChangeText={(t) => setNewAddress({ ...newAddress, pincode: t.replace(/\D/g, '').slice(0, 6) })}
+                />
+                <TouchableOpacity
+                  style={[styles.applyPinBtn, applyingPin && { opacity: 0.6 }]}
+                  onPress={handleApplyAddressPincode}
+                  disabled={applyingPin}
+                >
+                  {applyingPin ? (
+                    <ActivityIndicator size="small" color={BrandColors.surface} />
+                  ) : (
+                    <Text style={styles.applyPinBtnText}>Apply Pin</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
 
               <TouchableOpacity
                 style={styles.saveBtn}
@@ -578,6 +782,21 @@ export default function ProfileScreen() {
           <ToastBanner />
         </View>
       </Modal>
+
+      <LocationModal
+        isOpen={deliveryPickerVisible}
+        onClose={() => setDeliveryPickerVisible(false)}
+      />
+
+      <LocationModal
+        isOpen={addressFormPickerVisible}
+        onClose={() => setAddressFormPickerVisible(false)}
+        title="Pick Address Location"
+        subtitle="Use GPS, pincode, or a local service zone"
+        currentAddress={newAddress.address_line || newAddress.city}
+        currentPincode={newAddress.pincode}
+        onSelectLocation={applyDetectedToForm}
+      />
     </View>
   );
 }
@@ -612,6 +831,19 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 18, fontWeight: '900', color: BrandColors.text },
   addBtnWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, backgroundColor: BrandColors.background, borderRadius: 8 },
   addBtnText: { color: BrandColors.primary, fontWeight: '800', fontSize: 13, marginLeft: 4 },
+  activeDeliveryBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 20, marginBottom: 14, padding: 12, borderRadius: 14, backgroundColor: BrandColors.background, borderWidth: 1, borderColor: BrandColors.border },
+  activeDeliveryCaption: { fontSize: 10, fontWeight: '800', color: BrandColors.primaryDark, letterSpacing: 0.4 },
+  activeDeliveryText: { fontSize: 13, fontWeight: '600', color: BrandColors.text, marginTop: 2 },
+  activeDeliveryBtn: { backgroundColor: BrandColors.primaryLight, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 },
+  activeDeliveryBtnText: { fontSize: 12, fontWeight: '800', color: BrandColors.primaryDark },
+  gpsActionRow: { flexDirection: 'row', gap: 8, marginBottom: 16 },
+  gpsPrimaryActionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: BrandColors.primaryLight, paddingVertical: 11, paddingHorizontal: 10, borderRadius: 12 },
+  gpsPrimaryActionText: { fontSize: 12.5, fontWeight: '800', color: BrandColors.primaryDark },
+  gpsOutlineActionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: BrandColors.surface, borderWidth: 1, borderColor: BrandColors.border, paddingVertical: 11, paddingHorizontal: 10, borderRadius: 12 },
+  gpsOutlineActionText: { fontSize: 12.5, fontWeight: '700', color: BrandColors.text },
+  pinRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 },
+  applyPinBtn: { backgroundColor: BrandColors.primary, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 16, alignItems: 'center', justifyContent: 'center' },
+  applyPinBtnText: { color: BrandColors.surface, fontSize: 13, fontWeight: '800' },
 
   emptyState: { padding: 40, alignItems: 'center' },
   emptyText: { color: BrandColors.textMuted, fontSize: 15, marginTop: 12, fontWeight: '500' },

@@ -10,10 +10,23 @@ interface LocationModalProps {
 }
 
 export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
-  const { city, selectedZone, fullAddress, setCity, setZone, isLocating, locationError, detectLiveLocation } = useLocationStore();
+  const { city, pincode, selectedZone, fullAddress, setCity, setZone, setManualPincode, isLocating, locationError, detectLiveLocation } = useLocationStore();
   const [searchQuery, setSearchQuery] = useState('');
+  const [pincodeInput, setPincodeInput] = useState(pincode || '');
 
   if (!isOpen) return null;
+
+  const handleApplyPincode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await setManualPincode(pincodeInput);
+    if (ok) {
+      toast.success(`Location updated to pincode ${pincodeInput.replace(/\D/g, '').slice(0, 6)}`);
+      onClose();
+    } else {
+      const err = useLocationStore.getState().locationError;
+      if (err) toast.error(err);
+    }
+  };
 
   const handleZoneSelect = (zoneId: string) => {
     const zone = DELIVERY_ZONES.find(z => z.id === zoneId);
@@ -107,6 +120,26 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
               {locationError}
             </div>
           )}
+
+          {/* Pincode Lookup */}
+          <form onSubmit={handleApplyPincode} className="flex items-center gap-2 mb-4">
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              value={pincodeInput}
+              onChange={(e) => setPincodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="Enter 6-digit pincode (e.g. 441802)"
+              className="flex-1 px-4 py-3 bg-white border border-gray-200 rounded-2xl text-sm font-medium text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary"
+            />
+            <button
+              type="submit"
+              disabled={isLocating}
+              className="px-4 py-3 rounded-2xl bg-brand-primary text-white text-sm font-bold hover:bg-brand-secondary transition-colors disabled:opacity-60"
+            >
+              Apply Pin
+            </button>
+          </form>
 
           {/* Search */}
           <div className="relative mb-6">

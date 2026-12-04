@@ -4,12 +4,12 @@ import { router } from 'expo-router';
 import api from '../../api/axios';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
-import { useLocationStore } from '../../store/locationStore';
+import { useLocationStore, calculateDistanceKm, formatDistanceLabel } from '../../store/locationStore';
 
 export default function SearchScreen() {
   const [restaurants, setRestaurants] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const { pincode, city } = useLocationStore();
+  const { pincode, city, coords } = useLocationStore();
   
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -24,6 +24,10 @@ export default function SearchScreen() {
     const params = new URLSearchParams();
     if (pincode) params.set('pincode', pincode);
     if (city) params.set('city', city);
+    if (coords?.latitude && coords?.longitude) {
+      params.set('latitude', String(coords.latitude));
+      params.set('longitude', String(coords.longitude));
+    }
     const query = params.toString();
 
     api.get(`/customer/restaurants${query ? `?${query}` : ''}`)
@@ -33,7 +37,7 @@ export default function SearchScreen() {
       })
       .catch(err => console.error(err))
       .finally(() => setLoading(false));
-  }, [pincode, city]);
+  }, [pincode, city, coords?.latitude, coords?.longitude]);
 
   const filteredRestaurants = restaurants.filter(r => {
     const matchesSearch = r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -90,7 +94,13 @@ export default function SearchScreen() {
           </View>
           <View style={styles.metaItem}>
             <Ionicons name="location" size={16} color={BrandColors.primary} />
-            <Text style={styles.metaText}>{item.city}</Text>
+            <Text style={styles.metaText}>
+              {(() => {
+                const d = typeof item.distance_km === 'number' ? item.distance_km : calculateDistanceKm(coords, item);
+                const lbl = formatDistanceLabel(d);
+                return lbl ? `${item.city || 'Nearby'} • ${lbl}` : item.city;
+              })()}
+            </Text>
           </View>
         </View>
       </View>

@@ -283,7 +283,12 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
     await signOutGoogleSafely();
     assert.equal(nativeSignedOut, 1);
 
-    const { lookupAddressByPincode } = loadTsModule('store/locationStore.ts', {
+    const {
+      lookupAddressByPincode,
+      calculateDistanceKm,
+      formatDistanceLabel,
+      findMatchingAddress,
+    } = loadTsModule('store/locationStore.ts', {
       '@react-native-async-storage/async-storage': {
         __esModule: true,
         default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
@@ -298,6 +303,23 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
 
     const badPinRes = await lookupAddressByPincode('12');
     assert.equal(badPinRes.ok, false);
+
+    const km = calculateDistanceKm(
+      { latitude: 21.0833, longitude: 79.9833 },
+      { latitude: 21.095, longitude: 79.995 }
+    );
+    assert.ok(typeof km === 'number' && km > 1 && km < 3);
+    assert.equal(formatDistanceLabel(km), `${km.toFixed(1)} km`);
+    assert.equal(calculateDistanceKm({ latitude: 0, longitude: 0 }, { latitude: 21.08, longitude: 79.98 }), null);
+
+    const matched = findMatchingAddress(
+      [
+        { id: 'addr-old', address_line: 'Old Market', pincode: '440001', latitude: 21.1458, longitude: 79.0882 },
+        { id: 'addr-sakoli', address_line: 'Main Chowk, Sakoli', pincode: '441802', latitude: 21.0835, longitude: 79.9835 },
+      ],
+      { pincode: '441802', coords: { latitude: 21.0833, longitude: 79.9833 } }
+    );
+    assert.equal(matched?.id, 'addr-sakoli');
 
     const { isTrackableCustomerOrder } = loadTsModule('store/activeOrderStore.ts', {
       '@react-native-async-storage/async-storage': {

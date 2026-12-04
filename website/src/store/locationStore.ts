@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import {
   detectBrowserAddressViaGps,
+  lookupIndianPincodeAddress,
   WEB_SAKOLI_COORDS,
   type WebCoordinates,
   type WebDetectedAddress,
@@ -24,6 +25,78 @@ export const SAKOLI_COORDS: WebCoordinates = WEB_SAKOLI_COORDS;
 
 export type DetectedAddress = WebDetectedAddress;
 
+function isUsableWebCoords(lat: unknown, lng: unknown): boolean {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return false;
+  if (numLat < -90 || numLat > 90 || numLng < -180 || numLng > 180) return false;
+  return !(numLat === 0 && numLng === 0);
+}
+
+export function calculateWebDistanceKm(
+  from: { latitude?: unknown; longitude?: unknown } | null | undefined,
+  to: { latitude?: unknown; longitude?: unknown } | null | undefined
+): number | null {
+  if (!from || !to) return null;
+  if (!isUsableWebCoords(from.latitude, from.longitude) || !isUsableWebCoords(to.latitude, to.longitude)) {
+    return null;
+  }
+  const lat1 = Number(from.latitude);
+  const lng1 = Number(from.longitude);
+  const lat2 = Number(to.latitude);
+  const lng2 = Number(to.longitude);
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const bounded = Math.min(1, Math.max(0, a));
+  return Number((6371 * 2 * Math.atan2(Math.sqrt(bounded), Math.sqrt(1 - bounded))).toFixed(1));
+}
+
+export function findMatchingWebAddress<
+  T extends {
+    id: string;
+    address_line?: string | null;
+    city?: string | null;
+    pincode?: string | null;
+    latitude?: number | string | null;
+    longitude?: number | string | null;
+  }
+>(
+  addresses: T[],
+  target: {
+    pincode?: string | null;
+    addressLine?: string | null;
+    shortName?: string | null;
+    coords?: Coordinates | null;
+  }
+): T | null {
+  if (!Array.isArray(addresses) || addresses.length === 0) return null;
+  const targetPin = String(target.pincode || '').trim();
+  const targetLine = String(target.addressLine || '').trim().toLowerCase();
+  const targetShort = String(target.shortName || '').trim().toLowerCase();
+
+  for (const addr of addresses) {
+    const addrLine = String(addr.address_line || '').trim().toLowerCase();
+    const addrPin = String(addr.pincode || '').trim();
+    if (targetLine && addrLine === targetLine && (!targetPin || !addrPin || targetPin === addrPin)) {
+      return addr;
+    }
+    if (target.coords && isUsableWebCoords(addr.latitude, addr.longitude)) {
+      const dist = calculateWebDistanceKm(target.coords, addr);
+      if (dist !== null && dist <= 0.25 && (!targetPin || !addrPin || targetPin === addrPin)) {
+        return addr;
+      }
+    }
+    if (targetPin && addrPin === targetPin && targetShort && addrLine.includes(targetShort)) {
+      return addr;
+    }
+  }
+  return null;
+}
+
 export const DELIVERY_ZONES: LocationZone[] = [
   { id: '1', name: 'Manohar Bhai Patel College area', deliveryTime: '20-25 mins', baseFee: 30 },
   { id: '2', name: 'Karanjekar College area', deliveryTime: '25-30 mins', baseFee: 35 },
@@ -43,6 +116,8 @@ export type City = string;
 
 interface LocationState {
   city: City;
+  stateName: string | null;
+  pincode: string | null;
   selectedZone: LocationZone | null;
   fullAddress: string | null;
   shortName: string | null;
@@ -54,6 +129,7 @@ interface LocationState {
   setZone: (zone: LocationZone) => void;
   setCoords: (coords: Coordinates | null) => void;
   setDetectedAddress: (addr: DetectedAddress) => void;
+  setManualPincode: (rawPin: string) => Promise<boolean>;
   detectLiveLocation: (force?: boolean) => Promise<boolean>;
 }
 
@@ -61,6 +137,8 @@ export const useLocationStore = create<LocationState>()(
   persist(
     (set, get) => ({
       city: 'Sakoli',
+      stateName: 'Maharashtra',
+      pincode: null,
       selectedZone: null,
       fullAddress: null,
       shortName: null,
@@ -74,9 +152,11 @@ export const useLocationStore = create<LocationState>()(
         set({
           selectedZone: zone,
           city: 'Sakoli',
+          stateName: 'Maharashtra',
+          pincode: '441802',
           coords: SAKOLI_COORDS,
           shortName: zone.name,
-          fullAddress: zone.fullAddress || `${zone.name}, Sakoli 441802`,
+          fullAddress: zone.fullAddress || `${zone.name}, Sakoli, Maharashtra 441802`,
           locationError: null,
         }),
       setCoords: (coords: Coordinates | null) => set({ coords }),
@@ -94,9 +174,48 @@ export const useLocationStore = create<LocationState>()(
           fullAddress: addr.displayName,
           shortName: addr.shortName,
           city: addr.city,
+          stateName: addr.state || 'Maharashtra',
+          pincode: addr.pincode || null,
           coords: { latitude: addr.latitude, longitude: addr.longitude },
           locationError: null,
         });
+      },
+
+      setManualPincode: async (rawPin: string) => {
+        const cleanPin = rawPin.replace(/\D/g, '').slice(0, 6);
+        if (!/^\d{6}$/.test(cleanPin)) {
+          set({ locationError: 'Please enter a valid 6-digit Indian pincode.' });
+          return false;
+        }
+        set({ isLocating: true, locationError: null });
+        const result = await lookupIndianPincodeAddress(cleanPin);
+        if (!result.ok || !result.address) {
+          set({
+            isLocating: false,
+            locationError: result.error || 'Could not resolve this pincode.',
+          });
+          return false;
+        }
+        const addr = result.address;
+        const zone: LocationZone = {
+          id: 'manual_pincode',
+          name: addr.shortName,
+          fullAddress: addr.displayName,
+          deliveryTime: '20-30 mins',
+          baseFee: 30,
+        };
+        set({
+          selectedZone: zone,
+          city: addr.city,
+          stateName: addr.state || 'Maharashtra',
+          pincode: addr.pincode || cleanPin,
+          shortName: addr.shortName,
+          fullAddress: addr.displayName,
+          coords: { latitude: addr.latitude, longitude: addr.longitude },
+          isLocating: false,
+          locationError: null,
+        });
+        return true;
       },
 
       detectLiveLocation: async (force = false) => {
@@ -126,6 +245,8 @@ export const useLocationStore = create<LocationState>()(
             shortName: detected.shortName,
             coords: { latitude: detected.latitude, longitude: detected.longitude },
             city: detected.city,
+            stateName: detected.state || 'Maharashtra',
+            pincode: detected.pincode || null,
             isLocating: false,
             locationError: null,
           });
@@ -145,6 +266,8 @@ export const useLocationStore = create<LocationState>()(
       storage: createJSONStorage(() => localStorage),
       partialize: (state) => ({
         city: state.city,
+        stateName: state.stateName,
+        pincode: state.pincode,
         selectedZone: state.selectedZone,
         fullAddress: state.fullAddress,
         shortName: state.shortName,

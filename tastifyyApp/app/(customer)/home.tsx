@@ -18,7 +18,7 @@ import { useAuthStore } from '../../store/authStore';
 import api from '../../api/axios';
 import { router } from 'expo-router';
 import { useCartStore } from '../../store/cartStore';
-import { useLocationStore } from '../../store/locationStore';
+import { useLocationStore, calculateDistanceKm, formatDistanceLabel } from '../../store/locationStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useFavoriteStore } from '../../store/favoriteStore';
 import socketService from '../../api/socket';
@@ -43,6 +43,9 @@ interface RestaurantItem {
   address_line: string;
   city: string;
   pincode?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  distance_km?: number | null;
   is_nearby_pincode?: boolean;
   is_pure_veg: boolean;
   cuisine_tags: string[];
@@ -75,7 +78,7 @@ export default function CustomerHome() {
   const [searchQuery, setSearchQuery] = useState('');
   const [locationModalOpen, setLocationModalOpen] = useState(false);
 
-  const { shortName, selectedZone, pincode, city, detectLiveLocation } = useLocationStore();
+  const { shortName, selectedZone, pincode, city, coords, detectLiveLocation } = useLocationStore();
 
   const cartItems = useCartStore(state => state.items);
   const addItem = useCartStore(state => state.addItem);
@@ -88,6 +91,10 @@ export default function CustomerHome() {
       const params = new URLSearchParams();
       if (pincode) params.set('pincode', pincode);
       if (city) params.set('city', city);
+      if (coords?.latitude && coords?.longitude) {
+        params.set('latitude', String(coords.latitude));
+        params.set('longitude', String(coords.longitude));
+      }
       const query = params.toString();
       const res = await api.get(`/customer/restaurants${query ? `?${query}` : ''}`);
       setRestaurants(res.data.data || []);
@@ -104,8 +111,11 @@ export default function CustomerHome() {
   }, []);
 
   useEffect(() => {
-    fetchRestaurants();
-  }, [pincode, city]);
+    const timer = setTimeout(() => {
+      void fetchRestaurants();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [pincode, city, coords?.latitude, coords?.longitude]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -350,6 +360,9 @@ export default function CustomerHome() {
     const reviewsText = item.reviews_count && item.reviews_count > 0 ? `${item.reviews_count}` : '0 reviews';
     const prepTime = item.avg_preparation_time_mins ? `${item.avg_preparation_time_mins} min` : '30-40 min';
     const cuisinesList = item.cuisine_tags.length > 0 ? item.cuisine_tags.join(' • ') : 'Delicious Bites';
+    const measuredDistance =
+      typeof item.distance_km === 'number' ? item.distance_km : calculateDistanceKm(coords, item);
+    const distanceLabel = formatDistanceLabel(measuredDistance);
     const isFav = favoriteIds.includes(item.id);
 
     return (
@@ -373,6 +386,12 @@ export default function CustomerHome() {
           <View style={styles.restaurantInfoCol}>
             <Text style={styles.restaurantName} numberOfLines={1}>{item.name}</Text>
             <Text style={styles.restaurantCuisines} numberOfLines={1}>{cuisinesList}</Text>
+            {(item.address_line || item.city) ? (
+              <Text style={styles.restaurantLocationText} numberOfLines={1}>
+                {item.address_line || item.city}
+                {item.city && item.address_line && !item.address_line.toLowerCase().includes(item.city.toLowerCase()) ? `, ${item.city}` : ''}
+              </Text>
+            ) : null}
             <View style={styles.metaRow}>
               <Ionicons name="star" size={14} color={BrandColors.primary} />
               <Text style={styles.ratingText}> {ratingValue} </Text>
@@ -380,6 +399,15 @@ export default function CustomerHome() {
               <Text style={styles.metaDot}>•</Text>
               <MaterialCommunityIcons name="moped" size={16} color={BrandColors.textSecondary} />
               <Text style={styles.deliveryTimeText}> {prepTime}</Text>
+              {distanceLabel ? (
+                <>
+                  <Text style={styles.metaDot}>•</Text>
+                  <Ionicons name="location" size={13} color={BrandColors.primary} />
+                  <Text style={[styles.deliveryTimeText, { color: BrandColors.primaryDark, fontWeight: '800' }]}>
+                    {' '}{distanceLabel}
+                  </Text>
+                </>
+              ) : null}
               {item.pincode ? (
                 <>
                   <Text style={styles.metaDot}>•</Text>
@@ -846,8 +874,15 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     marginTop: 2,
   },
+  restaurantLocationText: {
+    fontSize: 11.5,
+    color: BrandColors.textSecondary,
+    fontWeight: '600',
+    marginTop: 2,
+  },
   metaRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     marginTop: 4,
   },

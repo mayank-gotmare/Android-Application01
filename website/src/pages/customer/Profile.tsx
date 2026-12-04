@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import Header from '../../components/customer/Header';
 import { popup, toast } from '../../store/popupStore';
+import { useLocationStore } from '../../store/locationStore';
+import { detectBrowserAddressViaGps, lookupIndianPincodeAddress } from '../../lib/geocode';
 
 async function geocodeAddress(addressLine: string, city: string, state: string, pincode: string) {
   const query = [addressLine, city, state, pincode].filter(Boolean).join(', ');
@@ -168,8 +170,26 @@ export default function CustomerProfile() {
     e.preventDefault();
     setError(null); setSuccess(null); setLoadingAddresses(true);
     try {
-      const coordinates = await geocodeAddress(newAddress.address_line, newAddress.city, newAddress.state, newAddress.pincode);
-      await api.post('/customer/addresses', { ...newAddress, ...coordinates });
+      let coordinates = await geocodeAddress(newAddress.address_line, newAddress.city, newAddress.state, newAddress.pincode);
+      if (coordinates.latitude === 0 && coordinates.longitude === 0 && /^\d{6}$/.test(newAddress.pincode.trim())) {
+        const pinRes = await lookupIndianPincodeAddress(newAddress.pincode.trim());
+        if (pinRes.ok && pinRes.address) {
+          coordinates = { latitude: pinRes.address.latitude, longitude: pinRes.address.longitude };
+        }
+      }
+      const createRes = await api.post('/customer/addresses', { ...newAddress, ...coordinates });
+      const created = createRes.data?.data;
+      if (created?.is_default || newAddress.is_default || addresses.length === 0) {
+        useLocationStore.getState().setDetectedAddress({
+          displayName: [newAddress.address_line, newAddress.city, newAddress.state, newAddress.pincode].filter(Boolean).join(', '),
+          shortName: newAddress.address_line.split(',')[0].trim() || newAddress.city,
+          city: newAddress.city,
+          state: newAddress.state,
+          pincode: newAddress.pincode,
+          latitude: coordinates.latitude || 21.0833,
+          longitude: coordinates.longitude || 79.9833,
+        });
+      }
       setSuccess('Address added successfully');
       setShowAddForm(false);
       setNewAddress({ label: 'Home', address_line: '', city: '', state: '', pincode: '', is_default: false });
@@ -180,6 +200,39 @@ export default function CustomerProfile() {
       setError(err.response?.data?.error?.message || 'Failed to add address');
     } finally {
       setLoadingAddresses(false);
+    }
+  };
+
+  const handleAutofillAddressGps = async () => {
+    setError(null);
+    const gps = await detectBrowserAddressViaGps();
+    if (gps.ok && gps.address) {
+      setNewAddress((prev) => ({
+        ...prev,
+        address_line: gps.address!.displayName || prev.address_line,
+        city: gps.address!.city || prev.city,
+        state: gps.address!.state || prev.state || 'Maharashtra',
+        pincode: gps.address!.pincode || prev.pincode,
+      }));
+      toast.success('GPS location detected');
+    } else {
+      toast.error(gps.error || 'Could not detect GPS location');
+    }
+  };
+
+  const handleAutofillAddressPincode = async () => {
+    const pinRes = await lookupIndianPincodeAddress(newAddress.pincode);
+    if (pinRes.ok && pinRes.address) {
+      setNewAddress((prev) => ({
+        ...prev,
+        address_line: prev.address_line || pinRes.address!.displayName,
+        city: pinRes.address!.city || prev.city,
+        state: pinRes.address!.state || prev.state || 'Maharashtra',
+        pincode: pinRes.address!.pincode || prev.pincode,
+      }));
+      toast.success(`Resolved pincode ${pinRes.address.pincode}`);
+    } else {
+      toast.error(pinRes.error || 'Enter a valid 6-digit pincode');
     }
   };
 
@@ -206,6 +259,18 @@ export default function CustomerProfile() {
     try {
       await api.patch(`/customer/addresses/${id}/default`);
       // Update local state: mark this as default, unmark others
+      const chosen = addresses.find((a) => a.id === id);
+      if (chosen) {
+        useLocationStore.getState().setDetectedAddress({
+          displayName: [chosen.address_line, chosen.city, chosen.state, chosen.pincode].filter(Boolean).join(', '),
+          shortName: String(chosen.address_line || chosen.city || 'Saved').split(',')[0].trim(),
+          city: chosen.city || 'Sakoli',
+          state: chosen.state || 'Maharashtra',
+          pincode: chosen.pincode || '',
+          latitude: Number(chosen.latitude) || 21.0833,
+          longitude: Number(chosen.longitude) || 79.9833,
+        });
+      }
       setAddresses(addresses.map(a => ({ ...a, is_default: a.id === id })));
       setSuccess('Default address updated');
     } catch (err: any) {
@@ -345,9 +410,14 @@ export default function CustomerProfile() {
 
                 {showAddForm ? (
                   <form onSubmit={handleAddAddress} className="bg-orange-50/50 rounded-2xl p-6 border border-brand-primary/20 mb-8">
-                    <div className="flex justify-between items-center mb-4">
+                    <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
                       <h3 className="font-bold text-brand-dark">Add New Address</h3>
-                      <button type="button" onClick={() => setShowAddForm(false)} className="p-1 hover:bg-orange-100 rounded-lg text-gray-500"><X className="w-5 h-5"/></button>
+                      <div className="flex items-center gap-2">
+                        <button type="button" onClick={handleAutofillAddressGps} className="px-3 py-1.5 rounded-lg bg-brand-primary/10 text-brand-primary text-xs font-bold hover:bg-brand-primary/20">
+                          Detect via GPS
+                        </button>
+                        <button type="button" onClick={() => setShowAddForm(false)} className="p-1 hover:bg-orange-100 rounded-lg text-gray-500"><X className="w-5 h-5"/></button>
+                      </div>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="md:col-span-2">
@@ -372,7 +442,12 @@ export default function CustomerProfile() {
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-gray-700 mb-1">Pincode</label>
-                        <input required type="text" value={newAddress.pincode} onChange={e => setNewAddress({...newAddress, pincode: e.target.value})} className="w-full bg-white border border-gray-200 rounded-xl px-4 py-2 font-medium text-gray-900 focus:outline-none focus:border-brand-primary" />
+                        <div className="flex gap-2">
+                          <input required type="text" maxLength={6} value={newAddress.pincode} onChange={e => setNewAddress({...newAddress, pincode: e.target.value.replace(/\D/g, '').slice(0, 6)})} className="flex-1 bg-white border border-gray-200 rounded-xl px-4 py-2 font-medium text-gray-900 focus:outline-none focus:border-brand-primary" />
+                          <button type="button" onClick={handleAutofillAddressPincode} className="px-3 py-2 rounded-xl bg-brand-primary text-white text-xs font-bold hover:bg-brand-secondary shrink-0">
+                            Apply Pin
+                          </button>
+                        </div>
                       </div>
                       <div className="flex items-center">
                         <label className="flex items-center gap-2 cursor-pointer pt-6">

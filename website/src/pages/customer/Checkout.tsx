@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import { useCartStore } from '../../store/cartStore';
@@ -6,7 +6,9 @@ import { useActiveOrderStore } from '../../store/activeOrderStore';
 import { popup, toast } from '../../store/popupStore';
 import api from '../../api/axios';
 import Header from '../../components/customer/Header';
-import { useLocationStore } from '../../store/locationStore';
+import LocationModal from '../../components/customer/LocationModal';
+import { useLocationStore, findMatchingWebAddress, SAKOLI_COORDS } from '../../store/locationStore';
+import { detectBrowserAddressViaGps, lookupIndianPincodeAddress } from '../../lib/geocode';
 import { CreditCard, Banknote, MapPin, Receipt, CheckCircle, Tag, Wallet, Landmark, Plus, Check } from 'lucide-react';
 
 interface CheckoutAddress {
@@ -103,6 +105,7 @@ export default function Checkout() {
   const [addresses, setAddresses] = useState<CheckoutAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [showAddressModal, setShowAddressModal] = useState(false);
+  const [showLocationModal, setShowLocationModal] = useState(false);
   const [showAddAddressForm, setShowAddAddressForm] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [newAddress, setNewAddress] = useState({
@@ -113,6 +116,28 @@ export default function Checkout() {
   const [profile, setProfile] = useState<CheckoutProfile | null>(null);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
 
+  const lastSyncedSigRef = useRef<string | null>(null);
+  const suppressNextAutoSyncRef = useRef(false);
+  const isSyncingRef = useRef(false);
+  const {
+    coords: locCoords,
+    fullAddress: locFullAddress,
+    shortName: locShortName,
+    city: locCity,
+    pincode: locPincode,
+    selectedZone: locZone,
+    setDetectedAddress,
+  } = useLocationStore();
+
+  const locationSignature = [
+    locPincode || '',
+    locCity || '',
+    locShortName || '',
+    locFullAddress || '',
+    locZone?.id || '',
+    locCoords ? `${locCoords.latitude.toFixed(4)},${locCoords.longitude.toFixed(4)}` : '',
+  ].join('|');
+
   const fetchProfile = async () => {
     try {
       const res = await api.get('/customer/profile');
@@ -122,26 +147,93 @@ export default function Checkout() {
     }
   };
 
-  const fetchAddresses = async () => {
+  const syncCheckoutAddressesWithLocation = useCallback(async (forceCreate = false) => {
+    if (isSyncingRef.current) return;
+    isSyncingRef.current = true;
     try {
       const res = await api.get('/customer/addresses');
       const data: CheckoutAddress[] = Array.isArray(res.data?.data) ? res.data.data : [];
       setAddresses(data);
+
+      const loc = useLocationStore.getState();
+      const sig = [
+        loc.pincode || '',
+        loc.city || '',
+        loc.shortName || '',
+        loc.fullAddress || '',
+        loc.selectedZone?.id || '',
+        loc.coords ? `${loc.coords.latitude.toFixed(4)},${loc.coords.longitude.toFixed(4)}` : '',
+      ].join('|');
+      const hasLocationSelection = Boolean(loc.coords || loc.pincode || loc.fullAddress || loc.selectedZone);
+
+      if (suppressNextAutoSyncRef.current) {
+        suppressNextAutoSyncRef.current = false;
+        lastSyncedSigRef.current = sig;
+        if (data.length > 0 && !selectedAddressId) {
+          const def = data.find((a) => a.is_default) || data[0];
+          setSelectedAddressId(def.id);
+          setIsAddressConfirmed(true);
+        }
+        return;
+      }
+
+      const matched = hasLocationSelection
+        ? findMatchingWebAddress(data, {
+            pincode: loc.pincode,
+            addressLine: loc.fullAddress,
+            shortName: loc.shortName,
+            coords: loc.coords,
+          })
+        : null;
+
+      if (matched) {
+        setSelectedAddressId(matched.id);
+        setIsAddressConfirmed(true);
+        lastSyncedSigRef.current = sig;
+        if (!matched.is_default) {
+          api.patch(`/customer/addresses/${matched.id}/default`).catch(() => undefined);
+        }
+        return;
+      }
+
+      if (hasLocationSelection && (forceCreate || data.length === 0 || lastSyncedSigRef.current !== sig)) {
+        const createRes = await api.post('/customer/addresses', {
+          label: 'home',
+          address_line: loc.fullAddress || loc.shortName || loc.selectedZone?.name || 'Selected Delivery Location',
+          city: loc.city || 'Sakoli',
+          state: loc.stateName || 'Maharashtra',
+          pincode: loc.pincode || '441802',
+          latitude: loc.coords?.latitude || 0,
+          longitude: loc.coords?.longitude || 0,
+          is_default: true,
+        });
+        const created = createRes.data?.data as CheckoutAddress | undefined;
+        if (created?.id) {
+          setAddresses((prev) => [created, ...prev.filter((a) => a.id !== created.id)]);
+          setSelectedAddressId(created.id);
+          setIsAddressConfirmed(true);
+          lastSyncedSigRef.current = sig;
+          return;
+        }
+      }
+
       if (data.length > 0) {
         const defaultAddr = data.find((a) => a.is_default) || data[0];
         setSelectedAddressId(defaultAddr.id);
         setIsAddressConfirmed(true);
+        lastSyncedSigRef.current = sig;
       }
     } catch (err) {
-      console.error('Failed to load addresses', err);
+      console.error('Failed to sync checkout addresses', err);
+    } finally {
+      isSyncingRef.current = false;
     }
-  };
+  }, [selectedAddressId]);
 
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (!cancelled) {
-        void fetchAddresses();
         void fetchProfile();
         api.get('/orders/checkout-config').then(res => setLaunchSettings(res.data.data)).catch(() => undefined);
       }
@@ -151,6 +243,19 @@ export default function Checkout() {
       window.clearTimeout(timer);
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void syncCheckoutAddressesWithLocation();
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [locationSignature, syncCheckoutAddressesWithLocation]);
 
   const rawTotals = cart.getTotals();
   const resolvedDeliveryFee = launchSettings?.freeDeliveryEnabled
@@ -186,47 +291,39 @@ export default function Checkout() {
   };
 
   const handleUseCurrentLocation = async () => {
-    const savedCoords = useLocationStore.getState().coords;
     setError(null);
-    setShowAddressModal(true);
-    setShowAddAddressForm(true);
-
-    if (!savedCoords) {
-      setNewAddress({
-        label: 'Home', address_line: '', city: '', state: '', pincode: '',
-        latitude: 0, longitude: 0, is_default: addresses.length === 0,
-      });
-      return;
-    }
-
     setIsLocating(true);
     try {
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${savedCoords.latitude}&lon=${savedCoords.longitude}`,
-        { headers: { 'Accept-Language': 'en' } }
-      );
-      if (!response.ok) throw new Error('Reverse geocoding failed');
-      const data = await response.json();
-      const address = data.address || {};
-      setNewAddress({
-        label: 'Home',
-        address_line: data.display_name || address.road || '',
-        city: address.city || address.town || address.village || address.county || '',
-        state: address.state || '',
-        pincode: address.postcode || '',
-        latitude: savedCoords.latitude,
-        longitude: savedCoords.longitude,
-        is_default: addresses.length === 0
-      });
-    } catch {
-      setNewAddress({
-        label: 'Home', address_line: '', city: '', state: '', pincode: '',
-        latitude: savedCoords.latitude, longitude: savedCoords.longitude,
-        is_default: addresses.length === 0,
-      });
-      setError('Could not determine the address from your saved location. Please enter it manually.');
+      const gpsRes = await detectBrowserAddressViaGps();
+      if (gpsRes.ok && gpsRes.address) {
+        useLocationStore.getState().setDetectedAddress(gpsRes.address);
+        await syncCheckoutAddressesWithLocation(true);
+        toast.success('Delivery address updated to live GPS location');
+      } else {
+        setShowAddressModal(true);
+        setShowAddAddressForm(true);
+        setError(gpsRes.error || 'Could not determine your live GPS address. Try entering your 6-digit pincode.');
+      }
     } finally {
       setIsLocating(false);
+    }
+  };
+
+  const handleApplyPincodeInForm = async () => {
+    const res = await lookupIndianPincodeAddress(newAddress.pincode);
+    if (res.ok && res.address) {
+      setNewAddress((prev) => ({
+        ...prev,
+        address_line: prev.address_line || res.address!.displayName,
+        city: res.address!.city || prev.city,
+        state: res.address!.state || prev.state || 'Maharashtra',
+        pincode: res.address!.pincode || prev.pincode,
+        latitude: res.address!.latitude,
+        longitude: res.address!.longitude,
+      }));
+      toast.success(`Resolved pincode ${res.address.pincode}`);
+    } else {
+      toast.error(res.error || 'Enter a valid 6-digit pincode');
     }
   };
 
@@ -496,15 +593,24 @@ export default function Checkout() {
                       <button onClick={() => setShowAddressModal(true)} className="text-sm font-bold text-brand-primary hover:underline">Change</button>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleUseCurrentLocation}
-                    disabled={isLocating}
-                    className="mb-4 inline-flex items-center gap-2 text-sm font-bold text-brand-primary hover:text-brand-secondary disabled:opacity-60"
-                  >
-                    <MapPin className="w-4 h-4" />
-                    {isLocating ? 'Detecting location...' : 'Use Current Location'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3 mb-4">
+                    <button
+                      type="button"
+                      onClick={handleUseCurrentLocation}
+                      disabled={isLocating}
+                      className="inline-flex items-center gap-2 text-sm font-bold text-brand-primary hover:text-brand-secondary disabled:opacity-60"
+                    >
+                      <MapPin className="w-4 h-4" />
+                      {isLocating ? 'Detecting location...' : 'Use Current GPS Location'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowLocationModal(true)}
+                      className="inline-flex items-center gap-1.5 text-sm font-bold text-gray-700 hover:text-brand-primary"
+                    >
+                      Change Area / Pincode
+                    </button>
+                  </div>
                   {addresses.length > 0 && selectedAddressId ? (() => {
                     const addr = addresses.find(a => a.id === selectedAddressId);
                     if (!addr) return null;
@@ -763,7 +869,12 @@ export default function Checkout() {
                     <input required placeholder="City" value={newAddress.city} onChange={e => setNewAddress({ ...newAddress, city: e.target.value })} className="border border-gray-200 rounded-xl px-3 py-2" />
                     <input required placeholder="State" value={newAddress.state} onChange={e => setNewAddress({ ...newAddress, state: e.target.value })} className="border border-gray-200 rounded-xl px-3 py-2" />
                   </div>
-                  <input required placeholder="Pincode" value={newAddress.pincode} onChange={e => setNewAddress({ ...newAddress, pincode: e.target.value })} className="w-full border border-gray-200 rounded-xl px-3 py-2" />
+                  <div className="flex gap-2">
+                    <input required placeholder="Pincode" maxLength={6} value={newAddress.pincode} onChange={e => setNewAddress({ ...newAddress, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })} className="flex-1 border border-gray-200 rounded-xl px-3 py-2" />
+                    <button type="button" onClick={handleApplyPincodeInForm} className="px-3 py-2 rounded-xl bg-brand-primary text-white text-xs font-bold hover:bg-brand-secondary shrink-0">
+                      Apply Pin
+                    </button>
+                  </div>
                   <button type="submit" className="w-full py-3 rounded-xl bg-brand-primary text-white font-bold">Save Address</button>
                 </form>
               ) : addresses.map((address) => (
@@ -772,6 +883,20 @@ export default function Checkout() {
                   onClick={() => { 
                     setSelectedAddressId(address.id); 
                     setIsAddressConfirmed(true);
+                    suppressNextAutoSyncRef.current = true;
+                    const lat = Number(address.latitude);
+                    const lng = Number(address.longitude);
+                    const valid = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+                    setDetectedAddress({
+                      displayName: [address.address_line, address.city, address.state, address.pincode].filter(Boolean).join(', '),
+                      shortName: String(address.address_line || address.city || 'Saved').split(',')[0].trim(),
+                      city: address.city || 'Sakoli',
+                      state: address.state || 'Maharashtra',
+                      pincode: address.pincode || '',
+                      latitude: valid ? lat : SAKOLI_COORDS.latitude,
+                      longitude: valid ? lng : SAKOLI_COORDS.longitude,
+                    });
+                    api.patch(`/customer/addresses/${address.id}/default`).catch(() => undefined);
                     setShowAddressModal(false); 
                   }}
                   className={`p-4 rounded-2xl border-2 cursor-pointer transition-all ${selectedAddressId === address.id ? 'border-brand-primary bg-orange-50/30' : 'border-gray-100 bg-white hover:border-brand-primary/30'}`}
@@ -797,6 +922,11 @@ export default function Checkout() {
           </div>
         </div>
       )}
+
+      <LocationModal
+        isOpen={showLocationModal}
+        onClose={() => setShowLocationModal(false)}
+      />
     </div>
   );
 }
