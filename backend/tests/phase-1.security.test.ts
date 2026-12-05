@@ -232,6 +232,10 @@ describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
     it('returns 401 GOOGLE_CLIENT_MISMATCH instead of 500 when Google token audience mismatches', async () => {
       const prevClientId = process.env.GOOGLE_CLIENT_ID;
       process.env.GOOGLE_CLIENT_ID = ' "1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com" ';
+      const payloadSegment = Buffer.from(
+        JSON.stringify({ aud: '659404659092-4sit9srf6eu77bmo6cnj78l1mu47lqdh.apps.googleusercontent.com' })
+      ).toString('base64url');
+      const fakeToken = `header.${payloadSegment}.sig`;
       const { OAuth2Client } = await import('google-auth-library');
       const verifySpy = jest
         .spyOn(OAuth2Client.prototype, 'verifyIdToken')
@@ -239,15 +243,17 @@ describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
 
       try {
         const res = await request(app).post('/api/auth/google').send({
-          credential: 'mock-id-token',
+          credential: fakeToken,
           role: 'customer',
         });
         expect(verifySpy).toHaveBeenCalledWith({
-          idToken: 'mock-id-token',
+          idToken: fakeToken,
           audience: '1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com',
         });
         expect(res.status).toBe(401);
         expect(res.body.error.code).toBe('GOOGLE_CLIENT_MISMATCH');
+        expect(res.body.error.message).toContain('659404659092-4sit9srf6eu77bmo6cnj78l1mu47lqdh.apps.googleusercontent.com');
+        expect(res.body.error.message).toContain('1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com');
       } finally {
         verifySpy.mockRestore();
         if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;

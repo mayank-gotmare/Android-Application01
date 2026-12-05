@@ -459,6 +459,20 @@ const getAllowedGoogleAudiences = (): string[] =>
     .map((id) => id.trim().replace(/^['"]|['"]$/g, ''))
     .filter(Boolean);
 
+const decodeUnverifiedJwtClaims = (token: string): { aud?: string; azp?: string } => {
+  try {
+    const segment = String(token || '').split('.')[1];
+    if (!segment) return {};
+    const parsed = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
+    return {
+      aud: typeof parsed?.aud === 'string' ? parsed.aud : undefined,
+      azp: typeof parsed?.azp === 'string' ? parsed.azp : undefined,
+    };
+  } catch {
+    return {};
+  }
+};
+
 // POST /auth/google
 export const googleLogin = async (req: Request, res: Response): Promise<void> => {
   const { credential, role } = req.body;
@@ -498,14 +512,20 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
       });
     } catch (verifyErr: any) {
       const verifyMsg = String(verifyErr?.message || verifyErr || '');
-      console.error('Google ID Token Verification Failed:', verifyMsg);
       const isAudienceMismatch = /Wrong recipient|audience/i.test(verifyMsg);
+      const claims = isAudienceMismatch ? decodeUnverifiedJwtClaims(credential) : {};
+      console.error('Google ID Token Verification Failed:', {
+        reason: verifyMsg,
+        tokenAud: claims.aud,
+        tokenAzp: claims.azp,
+        expectedAudiences: audiences,
+      });
       res.status(401).json({
         success: false,
         error: {
           code: isAudienceMismatch ? 'GOOGLE_CLIENT_MISMATCH' : 'AUTH_FAILED',
           message: isAudienceMismatch
-            ? 'Google Client ID mismatch between the app and server. Ensure GOOGLE_CLIENT_ID matches the app build.'
+            ? `Google Client ID mismatch: app sent ${claims.aud || 'unknown'}, server expects ${audiences.join(', ')}.`
             : 'Invalid or expired Google credential. Please try signing in again.',
         },
       });
