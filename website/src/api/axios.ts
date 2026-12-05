@@ -1,7 +1,7 @@
 import axios, { type AxiosRequestConfig } from 'axios';
 
 const apiBaseUrl =
-  import.meta.env.VITE_API_URL || 'https://tastifyyps.onrender.com/api';
+  import.meta.env.VITE_API_URL || 'https://tastifyy-test-backend.onrender.com/api';
 
 type UnauthorizedHandler = () => void;
 let onUnauthorized: UnauthorizedHandler | null = null;

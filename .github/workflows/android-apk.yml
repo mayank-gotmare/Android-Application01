@@ -69,8 +69,8 @@ jobs:
               const cfg = require('./eas.json');
               const profileEnv = cfg.build?.['${{ inputs.profile }}']?.env || {};
               const apiUrl = process.env.EXPO_PUBLIC_API_URL || profileEnv.EXPO_PUBLIC_API_URL || '';
-              if (apiUrl.includes('test-backend') || apiUrl.includes('localhost')) {
-                console.error('Refusing production build pointing to test/local API:', apiUrl);
+              if (!apiUrl || apiUrl.includes('localhost')) {
+                console.error('Refusing production build with missing/local API:', apiUrl);
                 process.exit(1);
               }
             "

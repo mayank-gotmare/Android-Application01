@@ -394,6 +394,10 @@ export const logout = async (req, res) => {
     }
     res.json({ success: true, message: 'Logged out successfully' });
 };
+const getAllowedGoogleAudiences = () => String(process.env.GOOGLE_CLIENT_ID || '')
+    .split(',')
+    .map((id) => id.trim().replace(/^['"]|['"]$/g, ''))
+    .filter(Boolean);
 // POST /auth/google
 export const googleLogin = async (req, res) => {
     const { credential, role } = req.body;
@@ -415,15 +419,33 @@ export const googleLogin = async (req, res) => {
     }
     let createdSupabaseUserId = null;
     try {
-        const audience = process.env.GOOGLE_CLIENT_ID;
-        if (!audience) {
+        const audiences = getAllowedGoogleAudiences();
+        if (audiences.length === 0) {
             res.status(503).json({ success: false, error: { code: 'AUTH_CONFIGURATION_ERROR', message: 'Google authentication is not configured' } });
             return;
         }
-        const ticket = await googleClient.verifyIdToken({
-            idToken: credential,
-            audience,
-        });
+        let ticket;
+        try {
+            ticket = await googleClient.verifyIdToken({
+                idToken: credential,
+                audience: audiences.length === 1 ? audiences[0] : audiences,
+            });
+        }
+        catch (verifyErr) {
+            const verifyMsg = String(verifyErr?.message || verifyErr || '');
+            console.error('Google ID Token Verification Failed:', verifyMsg);
+            const isAudienceMismatch = /Wrong recipient|audience/i.test(verifyMsg);
+            res.status(401).json({
+                success: false,
+                error: {
+                    code: isAudienceMismatch ? 'GOOGLE_CLIENT_MISMATCH' : 'AUTH_FAILED',
+                    message: isAudienceMismatch
+                        ? 'Google Client ID mismatch between the app and server. Ensure GOOGLE_CLIENT_ID matches the app build.'
+                        : 'Invalid or expired Google credential. Please try signing in again.',
+                },
+            });
+            return;
+        }
         const payload = ticket.getPayload();
         if (!payload || !payload.email || payload.email_verified !== true) {
             res.status(401).json({ success: false, error: { code: 'AUTH_FAILED', message: 'Invalid or unverified Google account' } });
@@ -434,9 +456,22 @@ export const googleLogin = async (req, res) => {
         let dbUser = await prisma.user.findUnique({ where: { email } });
         if (!dbUser) {
             if (req.body.phone) {
-                const rawPhone = normalizePhone(req.body.phone);
-                const formattedPhone = rawPhone.startsWith('+') ? rawPhone : `+91${rawPhone}`;
-                const existingPhone = await prisma.user.findFirst({ where: { phone: formattedPhone } });
+                const cleanedPhone = normalizePhone(req.body.phone).replace(/[\s()-]/g, '');
+                const digits = cleanedPhone.replace(/\D/g, '');
+                const local10 = digits.length >= 10 ? digits.slice(-10) : '';
+                if (local10.length !== 10) {
+                    res.status(400).json({
+                        success: false,
+                        error: { code: 'VALIDATION_ERROR', message: 'Please enter a valid 10-digit mobile number.' },
+                    });
+                    return;
+                }
+                const formattedPhone = cleanedPhone.startsWith('+') ? cleanedPhone : `+91${local10}`;
+                const existingPhone = await prisma.user.findFirst({
+                    where: {
+                        OR: [{ phone: formattedPhone }, { phone: local10 }],
+                    },
+                });
                 if (existingPhone) {
                     res.status(409).json({
                         success: false,
@@ -478,10 +513,24 @@ export const googleLogin = async (req, res) => {
                             return;
                         }
                     }
+                    else if (adminError.code === 'phone_exists' || /phone/i.test(adminError.message || '')) {
+                        res.status(409).json({
+                            success: false,
+                            error: {
+                                code: 'PHONE_ALREADY_REGISTERED',
+                                message: 'This phone number is already registered to another account. Please sign in with that number.',
+                            },
+                        });
+                        return;
+                    }
                     else {
                         res.status(400).json({ success: false, error: { code: 'AUTH_ERROR', message: adminError.message } });
                         return;
                     }
+                }
+                else if (!adminData?.user) {
+                    res.status(400).json({ success: false, error: { code: 'AUTH_ERROR', message: 'Failed to create user in identity provider' } });
+                    return;
                 }
                 else {
                     supabaseUserId = adminData.user.id;

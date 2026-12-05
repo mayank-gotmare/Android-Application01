@@ -453,6 +453,12 @@ export const logout = async (req: Request, res: Response): Promise<void> => {
   res.json({ success: true, message: 'Logged out successfully' });
 };
 
+const getAllowedGoogleAudiences = (): string[] =>
+  String(process.env.GOOGLE_CLIENT_ID || '')
+    .split(',')
+    .map((id) => id.trim().replace(/^['"]|['"]$/g, ''))
+    .filter(Boolean);
+
 // POST /auth/google
 export const googleLogin = async (req: Request, res: Response): Promise<void> => {
   const { credential, role } = req.body;
@@ -478,16 +484,33 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
   let createdSupabaseUserId: string | null = null;
 
   try {
-    const audience = process.env.GOOGLE_CLIENT_ID;
-    if (!audience) {
+    const audiences = getAllowedGoogleAudiences();
+    if (audiences.length === 0) {
       res.status(503).json({ success: false, error: { code: 'AUTH_CONFIGURATION_ERROR', message: 'Google authentication is not configured' } });
       return;
     }
 
-    const ticket: any = await googleClient.verifyIdToken({
-      idToken: credential,
-      audience,
-    });
+    let ticket: any;
+    try {
+      ticket = await googleClient.verifyIdToken({
+        idToken: credential,
+        audience: audiences.length === 1 ? audiences[0] : audiences,
+      });
+    } catch (verifyErr: any) {
+      const verifyMsg = String(verifyErr?.message || verifyErr || '');
+      console.error('Google ID Token Verification Failed:', verifyMsg);
+      const isAudienceMismatch = /Wrong recipient|audience/i.test(verifyMsg);
+      res.status(401).json({
+        success: false,
+        error: {
+          code: isAudienceMismatch ? 'GOOGLE_CLIENT_MISMATCH' : 'AUTH_FAILED',
+          message: isAudienceMismatch
+            ? 'Google Client ID mismatch between the app and server. Ensure GOOGLE_CLIENT_ID matches the app build.'
+            : 'Invalid or expired Google credential. Please try signing in again.',
+        },
+      });
+      return;
+    }
 
     const payload = ticket.getPayload();
     if (!payload || !payload.email || payload.email_verified !== true) {
@@ -502,10 +525,23 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
 
     if (!dbUser) {
       if (req.body.phone) {
-        const rawPhone = normalizePhone(req.body.phone);
-        const formattedPhone = rawPhone.startsWith('+') ? rawPhone : `+91${rawPhone}`;
+        const cleanedPhone = normalizePhone(req.body.phone).replace(/[\s()-]/g, '');
+        const digits = cleanedPhone.replace(/\D/g, '');
+        const local10 = digits.length >= 10 ? digits.slice(-10) : '';
+        if (local10.length !== 10) {
+          res.status(400).json({
+            success: false,
+            error: { code: 'VALIDATION_ERROR', message: 'Please enter a valid 10-digit mobile number.' },
+          });
+          return;
+        }
+        const formattedPhone = cleanedPhone.startsWith('+') ? cleanedPhone : `+91${local10}`;
 
-        const existingPhone = await prisma.user.findFirst({ where: { phone: formattedPhone } });
+        const existingPhone = await prisma.user.findFirst({
+          where: {
+            OR: [{ phone: formattedPhone }, { phone: local10 }],
+          },
+        });
         if (existingPhone) {
           res.status(409).json({
             success: false,
@@ -547,10 +583,22 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
               res.status(400).json({ success: false, error: { code: 'AUTH_ERROR', message: 'Email already registered in identity provider' } });
               return;
             }
+          } else if (adminError.code === 'phone_exists' || /phone/i.test(adminError.message || '')) {
+            res.status(409).json({
+              success: false,
+              error: {
+                code: 'PHONE_ALREADY_REGISTERED',
+                message: 'This phone number is already registered to another account. Please sign in with that number.',
+              },
+            });
+            return;
           } else {
             res.status(400).json({ success: false, error: { code: 'AUTH_ERROR', message: adminError.message } });
             return;
           }
+        } else if (!adminData?.user) {
+          res.status(400).json({ success: false, error: { code: 'AUTH_ERROR', message: 'Failed to create user in identity provider' } });
+          return;
         } else {
           supabaseUserId = adminData.user.id;
           createdSupabaseUserId = supabaseUserId;

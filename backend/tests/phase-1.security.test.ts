@@ -229,6 +229,32 @@ describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
       expect(res.body.error.code).toBe('ROLE_MISMATCH');
     });
 
+    it('returns 401 GOOGLE_CLIENT_MISMATCH instead of 500 when Google token audience mismatches', async () => {
+      const prevClientId = process.env.GOOGLE_CLIENT_ID;
+      process.env.GOOGLE_CLIENT_ID = ' "1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com" ';
+      const { OAuth2Client } = await import('google-auth-library');
+      const verifySpy = jest
+        .spyOn(OAuth2Client.prototype, 'verifyIdToken')
+        .mockRejectedValueOnce(new Error('Wrong recipient, payload audience != requiredAudience') as never);
+
+      try {
+        const res = await request(app).post('/api/auth/google').send({
+          credential: 'mock-id-token',
+          role: 'customer',
+        });
+        expect(verifySpy).toHaveBeenCalledWith({
+          idToken: 'mock-id-token',
+          audience: '1028956766177-qvoti5b218bob87h3gou6uieosbghii0.apps.googleusercontent.com',
+        });
+        expect(res.status).toBe(401);
+        expect(res.body.error.code).toBe('GOOGLE_CLIENT_MISMATCH');
+      } finally {
+        verifySpy.mockRestore();
+        if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+        else process.env.GOOGLE_CLIENT_ID = prevClientId;
+      }
+    });
+
     it('blocks admin login on POST /api/auth/login when role is omitted or not admin', async () => {
       prismaMock.user.findUnique.mockResolvedValueOnce({
         id: 'admin-portal-1',

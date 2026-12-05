@@ -52,3 +52,7 @@ services:
         sync: false
       - key: WHATSAPP_PHONE_NUMBER_ID
         sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: PII_ENCRYPTION_KEY
+        sync: false

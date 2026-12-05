@@ -203,8 +203,8 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
 
     try {
       const cfg = loadTsModule('constants/config.ts');
-      assert.equal(cfg.API_BASE_URL, 'https://tastifyyps.onrender.com/api');
-      assert.equal(cfg.SOCKET_URL, 'https://tastifyyps.onrender.com');
+      assert.equal(cfg.API_BASE_URL, 'https://tastifyy-test-backend.onrender.com/api');
+      assert.equal(cfg.SOCKET_URL, 'https://tastifyy-test-backend.onrender.com');
       assert.ok(cfg.RAZORPAY_KEY_ID.startsWith('rzp_live_'));
 
       const theme = loadTsModule('constants/theme.ts', {

@@ -9,7 +9,7 @@ on:
         description: Target API base URL (without trailing /api)
         required: true
         type: string
-        default: https://tastifyyps.onrender.com
+        default: https://tastifyy-test-backend.onrender.com
       web_base_url:
         description: Target Website base URL
         required: true
@@ -71,7 +71,7 @@ jobs:
     steps:
       - name: Probe live backend and website endpoints
         env:
-          API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://tastifyyps.onrender.com' }}
+          API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://tastifyy-test-backend.onrender.com' }}
           WEB_BASE_URL: ${{ github.event.inputs.web_base_url || 'https://tastifyy.in' }}
         run: |
           check_url() {
