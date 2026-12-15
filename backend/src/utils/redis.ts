@@ -4,6 +4,8 @@ interface RedisLike {
   setex(key: string, seconds: number, value: string): Promise<unknown>;
   get(key: string): Promise<string | null>;
   del(key: string): Promise<unknown>;
+  incr?(key: string): Promise<number>;
+  expire?(key: string, seconds: number): Promise<unknown>;
   on(event: string, cb: (...args: any[]) => void): unknown;
 }
 
@@ -47,6 +49,25 @@ class MemoryRedis implements RedisLike {
       clearTimeout(record.expiry);
     }
     this.store.delete(key);
+  }
+
+  async incr(key: string): Promise<number> {
+    const existing = await this.get(key);
+    const next = (Number(existing) || 0) + 1;
+    const record = this.store.get(key);
+    if (record) {
+      record.value = String(next);
+    } else {
+      await this.setex(key, 900, String(next));
+    }
+    return next;
+  }
+
+  async expire(key: string, seconds: number) {
+    const existing = await this.get(key);
+    if (existing !== null) {
+      await this.setex(key, seconds, existing);
+    }
   }
 
   on(event: string, cb: (...args: any[]) => void) {
@@ -136,6 +157,28 @@ export const redisClient: RedisLike = {
       }
     }
     return memoryFallback.del(key);
+  },
+
+  async incr(key: string): Promise<number> {
+    if (liveRedis && redisReady) {
+      try {
+        return await liveRedis.incr(key);
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.incr(key);
+  },
+
+  async expire(key: string, seconds: number) {
+    if (liveRedis && redisReady) {
+      try {
+        return await liveRedis.expire(key, Math.max(1, Math.floor(seconds)));
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.expire(key, seconds);
   },
 
   on(event: string, cb: (...args: any[]) => void) {

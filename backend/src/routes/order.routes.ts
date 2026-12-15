@@ -13,6 +13,8 @@ import { validateAndCalculateCoupon, CouponValidationError } from '../services/c
 import { stripOrderSensitiveFields, verifyDeliveryOtpWithLockout, parseValidatedRating } from '../utils/orderSanitizer.js';
 import { verifyRazorpayPaymentSignature, confirmPaidOrder } from '../services/paymentLifecycle.service.js';
 import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
+import { enqueueOutboxEvent } from '../utils/outbox.js';
+import { setLogContext } from '../utils/logger.js';
 
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
@@ -523,6 +525,18 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
           },
         });
       }
+
+      await enqueueOutboxEvent(tx, {
+        aggregateType: 'Order',
+        aggregateId: createdOrder.id,
+        topic: 'order.placed',
+        payload: {
+          customerId: user.id,
+          restaurantId: restaurant_id,
+          paymentMethod: resolvedPaymentMethod,
+          totalAmount: total_amount,
+        },
+      });
 
       return createdOrder;
     });
@@ -1049,6 +1063,8 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       return;
     }
 
+    setLogContext({ orderId: order.id });
+
     // BUG-002 Fix: Strict State Machine & Authorization
     const allowedTransitions: Record<string, string[]> = {
       pending: ['restaurant_confirmed', 'cancelled', 'rejected'],
@@ -1129,6 +1145,18 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
         cancellation_reason: cancellation_reason || null,
         cancelled_by: status === 'cancelled' ? (user.role === 'restaurant_partner' ? 'restaurant' : user.role === 'admin' ? 'admin' : 'customer') : null
       }
+    });
+
+    await enqueueOutboxEvent(prisma, {
+      aggregateType: 'Order',
+      aggregateId: updated.id,
+      topic: 'order.status_changed',
+      payload: {
+        fromStatus: order.status,
+        toStatus: updated.status,
+        actorId: user.id,
+        actorRole: user.role,
+      },
     });
 
     const statusMessages: Record<string, { title: string; body: string }> = {

@@ -92,7 +92,7 @@ export default function CustomerLogin() {
       const res = await api.post('/auth/otp/verify', { phone: `+91${phone}`, otp });
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid response from server');
-      setAuth(res.data.user, token);
+      setAuth(res.data.user, token, res.data.session?.refresh_token);
       handleRedirect(res.data.user.role);
     } catch (err: any) {
       setError(err.response?.data?.error?.message || 'Invalid OTP');
@@ -110,7 +110,7 @@ export default function CustomerLogin() {
       const res = await api.post('/auth/login', { email, password, role: 'customer' });
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid response from server');
-      setAuth(res.data.user, token);
+      setAuth(res.data.user, token, res.data.session?.refresh_token);
       handleRedirect(res.data.user.role);
     } catch (err: any) {
       setError(err.response?.data?.error?.message || 'Authentication failed');
@@ -129,7 +129,7 @@ export default function CustomerLogin() {
       });
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid response from server');
-      setAuth(res.data.user, token);
+      setAuth(res.data.user, token, res.data.session?.refresh_token);
       handleRedirect(res.data.user.role);
     } catch (err: any) {
       if (err.response?.data?.error?.code === 'GOOGLE_USER_NOT_REGISTERED') {
@@ -186,7 +186,7 @@ export default function CustomerLogin() {
 
       const token = res.data.session?.access_token;
       if (!token || !res.data.user) throw new Error('Invalid response from server');
-      setAuth(res.data.user, token);
+      setAuth(res.data.user, token, res.data.session?.refresh_token);
       handleRedirect(res.data.user.role);
     } catch (err: any) {
       setError(err.response?.data?.error?.message || 'Failed to complete registration. Please try again.');

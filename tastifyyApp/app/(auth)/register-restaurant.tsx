@@ -98,7 +98,7 @@ export default function RegisterRestaurantScreen() {
       const token = res.data.session?.access_token;
       if (!res.data.user || !token) throw new Error('Registration failed');
 
-      await setAuth(res.data.user, token);
+      await setAuth(res.data.user, token, res.data.session?.refresh_token);
 
       // 2. Create restaurant record with Pincode so nearby customers can discover it immediately
       await api.post('/onboarding/restaurant', {

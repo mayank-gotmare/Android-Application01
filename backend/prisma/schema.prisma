@@ -201,6 +201,12 @@ enum LocationChangeRequestStatus {
   completed
 }
 
+enum OutboxStatus {
+  pending
+  published
+  failed
+}
+
 // Models
 model User {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -225,6 +231,7 @@ model User {
   favorites            UserFavorite[]
   delivery_partner     DeliveryPartner?
   approved_restaurants Restaurant[]       @relation("RestaurantApprover")
+  refresh_tokens       RefreshToken[]
 
   @@map("users")
 }
@@ -773,4 +780,48 @@ model DeliveryAssignment {
   @@index([partner_id, status, updated_at])
   @@index([payout_status])
   @@map("delivery_assignments")
+}
+
+model RefreshToken {
+  id          String    @id @default(uuid()) @db.Uuid
+  user_id     String    @db.Uuid
+  token_hash  String    @unique @db.VarChar(128)
+  device_id   String    @db.VarChar(128)
+  user_agent  String?   @db.VarChar(255)
+  expires_at  DateTime  @db.Timestamptz
+  revoked_at  DateTime? @db.Timestamptz
+  replaced_by String?   @db.Uuid
+  created_at  DateTime  @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, revoked_at])
+  @@index([device_id])
+  @@map("refresh_tokens")
+}
+
+model OutboxEvent {
+  id             String       @id @default(uuid()) @db.Uuid
+  aggregate_type String       @db.VarChar(64)
+  aggregate_id   String       @db.Uuid
+  topic          String       @db.VarChar(128)
+  payload        Json
+  status         OutboxStatus @default(pending)
+  attempts       Int          @default(0)
+  next_retry_at  DateTime?    @db.Timestamptz
+  published_at   DateTime?    @db.Timestamptz
+  created_at     DateTime     @default(now()) @db.Timestamptz
+
+  @@index([status, created_at])
+  @@index([aggregate_type, aggregate_id])
+  @@map("outbox_events")
+}
+
+model ProcessedEvent {
+  event_id       String   @db.Uuid
+  consumer_group String   @db.VarChar(100)
+  processed_at   DateTime @default(now()) @db.Timestamptz
+
+  @@id([event_id, consumer_group])
+  @@map("processed_events")
 }

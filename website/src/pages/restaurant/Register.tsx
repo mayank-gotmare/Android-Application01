@@ -96,7 +96,7 @@ export default function RestaurantRegister() {
       });
       const token = authRes.data.session?.access_token;
       if (!token || !authRes.data.user) throw new Error('Invalid account session returned');
-      setAuth(authRes.data.user, token);
+      setAuth(authRes.data.user, token, authRes.data.session?.refresh_token);
       const parsedLat = formData.latitude !== '' ? Number(formData.latitude) : undefined;
       const parsedLng = formData.longitude !== '' ? Number(formData.longitude) : undefined;
       await api.post('/onboarding/restaurant', {

@@ -21,7 +21,7 @@ export default function AdminLogin() {
     try {
       const res = await api.post('/auth/login', { email, password, role: 'admin' });
       const token = res.data.token || res.data.session?.access_token;
-      setAuth(res.data.user, token);
+      setAuth(res.data.user, token, res.data.session?.refresh_token);
       navigate('/admin/dashboard');
     } catch (err: any) {
       setError(err.response?.data?.error || 'Authentication failed');

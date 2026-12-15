@@ -3,6 +3,8 @@ interface RedisLike {
     setex(key: string, seconds: number, value: string): Promise<unknown>;
     get(key: string): Promise<string | null>;
     del(key: string): Promise<unknown>;
+    incr?(key: string): Promise<number>;
+    expire?(key: string, seconds: number): Promise<unknown>;
     on(event: string, cb: (...args: any[]) => void): unknown;
 }
 /**

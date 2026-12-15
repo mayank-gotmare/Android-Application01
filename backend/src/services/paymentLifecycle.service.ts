@@ -4,6 +4,7 @@ import { getIO } from '../socket.js';
 import { cancelOrderTimeout, assignmentQueue, notificationQueue, refundQueue } from '../jobs/queues.js';
 import { enqueueWhatsAppAlerts } from './whatsapp.service.js';
 import { findRestaurantUserByRestaurantId } from '../utils/restaurantPartner.js';
+import { enqueueOutboxEvent } from '../utils/outbox.js';
 
 export function isRazorpayConfigured(): boolean {
   return Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
@@ -90,6 +91,17 @@ export async function confirmPaidOrder(params: {
   });
 
   if (claimed.count === 1) {
+    await enqueueOutboxEvent(prisma, {
+      aggregateType: 'Order',
+      aggregateId: order.id,
+      topic: 'payment.succeeded',
+      payload: {
+        razorpayPaymentId,
+        customerId: order.customer_id,
+        restaurantId: order.restaurant_id,
+        totalAmount: Number(order.total_amount || 0),
+      },
+    });
     await cancelOrderTimeout(order.id);
 
     if (!order.delivery_partner_id) {

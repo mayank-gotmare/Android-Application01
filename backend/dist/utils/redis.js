@@ -36,6 +36,24 @@ class MemoryRedis {
         }
         this.store.delete(key);
     }
+    async incr(key) {
+        const existing = await this.get(key);
+        const next = (Number(existing) || 0) + 1;
+        const record = this.store.get(key);
+        if (record) {
+            record.value = String(next);
+        }
+        else {
+            await this.setex(key, 900, String(next));
+        }
+        return next;
+    }
+    async expire(key, seconds) {
+        const existing = await this.get(key);
+        if (existing !== null) {
+            await this.setex(key, seconds, existing);
+        }
+    }
     on(event, cb) {
         if (event === 'connect') {
             setImmediate(cb);
@@ -121,6 +139,28 @@ export const redisClient = {
             }
         }
         return memoryFallback.del(key);
+    },
+    async incr(key) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.incr(key);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.incr(key);
+    },
+    async expire(key, seconds) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.expire(key, Math.max(1, Math.floor(seconds)));
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.expire(key, seconds);
     },
     on(event, cb) {
         if (liveRedis) {

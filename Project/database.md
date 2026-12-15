@@ -35,6 +35,7 @@ ORM: Prisma | Database: Supabase PostgreSQL
 | `RecipientType` | `customer`, `restaurant_partner`, `delivery_partner`, `admin` |
 | `TicketCategory` | `missing_item`, `wrong_item`, `payment_issue`, `delivery_issue`, `restaurant_issue`, `account_issue` |
 | `TicketStatus` | `open`, `in_progress`, `resolved`, `closed` |
+| `OutboxStatus` | `pending`, `published`, `failed` |
 
 ---
 
@@ -371,3 +372,47 @@ Notification inbox synced to both Web (`NotificationBell`) and Mobile (`Notifica
 | Sensitive bank/Aadhaar/PAN fields encrypted with AES-256-GCM at rest (`PII_ENCRYPTION_KEY`) | HARDENED |
 | `REDIS_URL` recommended in production so OTP & JWT revocation TTLs survive Render restarts | OPERATIONAL |
 | No `preferences` column on User (dietary matching inferred from `menu_items.is_veg` & history) | LOW |
+
+---
+
+### `refresh_tokens` — Rotating Refresh Token Store (Phase 1)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `user_id` | UUID | FK → users.id CASCADE DELETE | |
+| `token_hash` | VARCHAR(128) | UNIQUE NOT NULL | SHA-256 hex digest of opaque refresh token |
+| `device_id` | VARCHAR(128) | NOT NULL | Client device identifier |
+| `user_agent` | VARCHAR(255) | NULLABLE | Request User-Agent snapshot |
+| `expires_at` | TIMESTAMPTZ | NOT NULL | 30-day expiry |
+| `revoked_at` | TIMESTAMPTZ | NULLABLE | Set on rotation, logout, or reuse compromise |
+| `replaced_by` | UUID | NULLABLE | Replacement `refresh_tokens.id` on rotation |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+Indexes: `(user_id, revoked_at)`, `(device_id)`.
+
+---
+
+### `outbox_events` — Transactional Outbox (Phase 1)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `aggregate_type` | VARCHAR(64) | NOT NULL | e.g., `Order`, `User`, `Payment` |
+| `aggregate_id` | UUID | NOT NULL | Entity ID |
+| `topic` | VARCHAR(128) | NOT NULL | e.g., `order.placed`, `order.status_changed`, `user.login` |
+| `payload` | JSON | NOT NULL | Event payload |
+| `status` | OutboxStatus | DEFAULT pending | `pending`, `published`, `failed` |
+| `attempts` | INT | DEFAULT 0 | Relay delivery attempts |
+| `next_retry_at` | TIMESTAMPTZ | NULLABLE | Backoff timestamp |
+| `published_at` | TIMESTAMPTZ | NULLABLE | Set when relayed |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+Indexes: `(status, created_at)`, `(aggregate_type, aggregate_id)`.
+
+---
+
+### `processed_events` — Idempotent Consumer Ledger (Phase 1)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `event_id` | UUID | Composite PK (`event_id`, `consumer_group`) | Matches `outbox_events.id` |
+| `consumer_group` | VARCHAR(100) | Composite PK (`event_id`, `consumer_group`) | Worker/consumer identifier |
+| `processed_at` | TIMESTAMPTZ | DEFAULT now() | |

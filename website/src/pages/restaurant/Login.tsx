@@ -26,12 +26,12 @@ export default function RestaurantLogin() {
       if (isRegister) {
         const res = await api.post('/auth/register', { email, password, name, phone, role: 'restaurant_partner' });
         const token = res.data.token || res.data.session?.access_token;
-        setAuth(res.data.user, token);
+        setAuth(res.data.user, token, res.data.session?.refresh_token);
         navigate('/onboarding/restaurant');
       } else {
         const res = await api.post('/auth/login', { email, password, role: 'restaurant_partner' });
         const token = res.data.token || res.data.session?.access_token;
-        setAuth(res.data.user, token);
+        setAuth(res.data.user, token, res.data.session?.refresh_token);
         navigate('/restaurant/dashboard');
       }
     } catch (err: any) {

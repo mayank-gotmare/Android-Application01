@@ -10,7 +10,9 @@ import { getRedisMode, isRedisConnected } from './utils/redis.js';
 import { getQueueHealth } from './utils/memoryQueue.js';
 import { requestLoggerMiddleware } from './utils/logger.js';
 import { startRecoverySweeper, isSweeperActive } from './jobs/sweeper.js';
+import { startOutboxRelay, isOutboxRelayActive } from './jobs/outboxRelay.js';
 import './jobs/workers.js';
+import metricsRoutes from './routes/metrics.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import restaurantRoutes from './routes/restaurant.routes.js';
 import menuRoutes from './routes/menu.routes.js';
@@ -53,7 +55,8 @@ app.use(requestLoggerMiddleware);
 app.use(helmet({
     crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" }
 }));
-// Health check (Root & Deep Check - unthrottled for monitoring)
+// Health check & Prometheus metrics (unthrottled for monitoring)
+app.use('/metrics', metricsRoutes);
 app.get('/', (_req, res) => {
     res.json({ message: 'Tastifyy API is running!', version: '2.0.0' });
 });
@@ -70,6 +73,7 @@ app.get('/health', async (_req, res) => {
             queueHealth: getQueueHealth(),
             socketActive: isSocketActive(),
             recoverySweeperActive: isSweeperActive(),
+            outboxRelayActive: isOutboxRelayActive(),
             uptimeSeconds: Math.round(process.uptime()),
             timestamp: new Date().toISOString()
         });
@@ -135,6 +139,7 @@ app.use('/api/coupons', couponRoutes);
 app.use('/api/notifications', notificationRoutes);
 if (process.env.NODE_ENV !== 'test') {
     startRecoverySweeper();
+    startOutboxRelay();
     const PORT = process.env.PORT ? parseInt(process.env.PORT) : 5000;
     httpServer.listen(PORT, '0.0.0.0', () => {
         console.log(`🚀 Server running on port ${PORT} (0.0.0.0)`);

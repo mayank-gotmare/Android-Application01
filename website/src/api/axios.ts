@@ -5,9 +5,25 @@ const apiBaseUrl =
 
 type UnauthorizedHandler = () => void;
 let onUnauthorized: UnauthorizedHandler | null = null;
+let refreshPromise: Promise<string | null> | null = null;
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
   onUnauthorized = handler;
+}
+
+export function getOrCreateWebDeviceId(): string {
+  try {
+    const existing = localStorage.getItem('tastifyy_device_id');
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem('tastifyy_device_id', generated);
+    return generated;
+  } catch {
+    return 'web-default';
+  }
 }
 
 const AUTH_EXEMPT_PATHS = [
@@ -16,12 +32,56 @@ const AUTH_EXEMPT_PATHS = [
   '/auth/google',
   '/auth/send-otp',
   '/auth/verify-otp',
+  '/auth/otp/send',
+  '/auth/otp/verify',
+  '/auth/refresh',
   '/auth/logout',
 ];
 
 function isAuthRequest(url?: string): boolean {
   if (!url) return false;
   return AUTH_EXEMPT_PATHS.some((path) => url.includes(path));
+}
+
+export const refreshClient = axios.create({
+  timeout: 15000,
+});
+
+async function performSingleFlightRefresh(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    const refreshToken = localStorage.getItem('refresh_token');
+    if (!refreshToken) return null;
+
+    const deviceId = getOrCreateWebDeviceId();
+    const res = await refreshClient.post(
+      `${apiBaseUrl}/auth/refresh`,
+      {
+        refresh_token: refreshToken,
+        device_id: deviceId,
+      },
+      {
+        headers: { 'X-Device-Id': deviceId },
+      }
+    );
+
+    const newToken = res.data?.session?.access_token;
+    const newRefreshToken = res.data?.session?.refresh_token;
+    if (!newToken) return null;
+
+    localStorage.setItem('token', newToken);
+    if (newRefreshToken) {
+      localStorage.setItem('refresh_token', newRefreshToken);
+    }
+    return newToken;
+  })()
+    .catch(() => null)
+    .finally(() => {
+      refreshPromise = null;
+    });
+
+  return refreshPromise;
 }
 
 const api = axios.create({
@@ -31,14 +91,18 @@ const api = axios.create({
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
-  if (token && config.headers) {
-    config.headers.Authorization = `Bearer ${token}`;
+  if (config.headers) {
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    config.headers['X-Device-Id'] = getOrCreateWebDeviceId();
   }
   return config;
 });
 
 // Auto-retry idempotent GET requests on cold start timeout or 502/503/504,
-// and clear expired session tokens on 401 responses for authenticated calls.
+// perform single-flight refresh rotation on 401 when refresh_token is available,
+// and clear expired session tokens if refresh is absent or fails.
 const MAX_RETRIES = 2;
 
 api.interceptors.response.use(
@@ -48,13 +112,29 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    const config = error.config as AxiosRequestConfig & { __retryCount?: number };
+    const config = error.config as AxiosRequestConfig & {
+      __retryCount?: number;
+      __isRetryAfterRefresh?: boolean;
+    };
     const status = error.response?.status;
 
     if (status === 401 && !isAuthRequest(config.url)) {
-      const hadToken = Boolean(localStorage.getItem('token'));
+      if (!config.__isRetryAfterRefresh && localStorage.getItem('refresh_token')) {
+        const refreshedToken = await performSingleFlightRefresh();
+        if (refreshedToken) {
+          config.__isRetryAfterRefresh = true;
+          config.headers = {
+            ...(config.headers || {}),
+            Authorization: `Bearer ${refreshedToken}`,
+          };
+          return api(config);
+        }
+      }
+
+      const hadToken = Boolean(localStorage.getItem('token') || localStorage.getItem('refresh_token'));
       if (hadToken) {
         localStorage.removeItem('token');
+        localStorage.removeItem('refresh_token');
         onUnauthorized?.();
       }
       return Promise.reject(error);
@@ -80,4 +160,3 @@ api.interceptors.response.use(
 );
 
 export default api;
-

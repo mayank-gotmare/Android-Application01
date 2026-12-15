@@ -8,6 +8,8 @@ const KNOWN_INSECURE_DEFAULTS = new Set([
     DEV_FALLBACK_SECRET,
 ]);
 const DEFAULT_EXPIRY_SECONDS = 7 * 24 * 60 * 60;
+export const ACCESS_TOKEN_EXPIRY_SECONDS = 15 * 60; // 15 minutes
+export const REFRESH_TOKEN_EXPIRY_SECONDS = 30 * 24 * 60 * 60; // 30 days
 /**
  * Validates JWT configuration at application startup.
  * Fails fast in production when JWT_SECRET is missing, weak, or a known placeholder.
@@ -35,7 +37,7 @@ export const getJwtSecret = () => {
     }
     return DEV_FALLBACK_SECRET;
 };
-export const signAuthToken = (user, expiresInSeconds = DEFAULT_EXPIRY_SECONDS) => {
+export const signAuthToken = (user, expiresInSeconds = ACCESS_TOKEN_EXPIRY_SECONDS) => {
     return jwt.sign({
         sub: user.id,
         jti: crypto.randomUUID(),
@@ -79,5 +81,22 @@ export const isTokenRevoked = async (jti, rawToken) => {
             return true;
     }
     return false;
+};
+/**
+ * Generates a high-entropy opaque refresh token and its SHA-256 DB hash.
+ */
+export const generateRefreshToken = () => crypto.randomBytes(48).toString('base64url');
+export const hashRefreshToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+/**
+ * Hashes OTP values with HMAC-SHA256 keyed by OTP_PEPPER / JWT_SECRET so plaintext OTPs are never stored in Redis.
+ */
+export const hashOtp = (otp, phone) => {
+    const pepper = process.env.OTP_PEPPER?.trim() || getJwtSecret();
+    return crypto.createHmac('sha256', pepper).update(`${phone}|${otp}`).digest('hex');
+};
+export const isConstantTimeEqual = (expected, actual) => {
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(actual, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 //# sourceMappingURL=jwt.js.map

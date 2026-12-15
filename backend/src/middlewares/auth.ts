@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import passport from 'passport';
 import '../config/passport.js'; // Ensure passport is initialized
+import { setLogContext } from '../utils/logger.js';
 
 export const authenticate = (req: Request, res: Response, next: NextFunction): void => {
   passport.authenticate('jwt', { session: false }, (err: any, user: any, info: any) => {
@@ -12,6 +13,7 @@ export const authenticate = (req: Request, res: Response, next: NextFunction): v
       return res.status(401).json({ error: 'Unauthorized: Invalid token or session expired', details: info?.message });
     }
     req.user = user;
+    setLogContext({ userId: user.id });
     next();
   })(req, res, next);
 };
@@ -20,6 +22,7 @@ export const optionalAuthenticate = (req: Request, res: Response, next: NextFunc
   passport.authenticate('jwt', { session: false }, (_err: any, user: any) => {
     if (user) {
       req.user = user;
+      setLogContext({ userId: user.id });
     }
     next();
   })(req, res, next);

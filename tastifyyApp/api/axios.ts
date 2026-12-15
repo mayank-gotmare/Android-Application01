@@ -3,6 +3,73 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_BASE_URL } from '../constants/config';
 import socketService from './socket';
 
+let refreshPromise: Promise<string | null> | null = null;
+let cachedDeviceId: string | null = null;
+
+const AUTH_EXEMPT_PATHS = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/google',
+  '/auth/otp/send',
+  '/auth/otp/verify',
+  '/auth/refresh',
+  '/auth/logout',
+];
+
+function isAuthRequest(url?: string): boolean {
+  if (!url) return false;
+  return AUTH_EXEMPT_PATHS.some((path) => url.includes(path));
+}
+
+export async function getOrCreateMobileDeviceId(): Promise<string> {
+  if (cachedDeviceId) return cachedDeviceId;
+  try {
+    const existing = await AsyncStorage.getItem('tastifyy_device_id');
+    if (existing) {
+      cachedDeviceId = existing;
+      return existing;
+    }
+    const generated = `mob-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    await AsyncStorage.setItem('tastifyy_device_id', generated);
+    cachedDeviceId = generated;
+    return generated;
+  } catch {
+    return 'mobile-default';
+  }
+}
+
+async function performSingleFlightRefresh(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    const refreshToken = await AsyncStorage.getItem('refresh_token');
+    if (!refreshToken) return null;
+
+    const deviceId = await getOrCreateMobileDeviceId();
+    const res = await axios.post(
+      `${API_BASE_URL}/auth/refresh`,
+      { refresh_token: refreshToken, device_id: deviceId },
+      { timeout: 15000, headers: { 'X-Device-Id': deviceId } }
+    );
+
+    const newToken = res.data?.session?.access_token;
+    const newRefreshToken = res.data?.session?.refresh_token;
+    if (!newToken) return null;
+
+    await AsyncStorage.setItem('token', newToken);
+    if (newRefreshToken) {
+      await AsyncStorage.setItem('refresh_token', newRefreshToken);
+    }
+    return newToken;
+  })()
+    .catch(() => null)
+    .finally(() => {
+      refreshPromise = null;
+    });
+
+  return refreshPromise;
+}
+
 const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 45000, // 45s allows Render free-tier cold starts to complete
@@ -10,9 +77,15 @@ const api = axios.create({
 
 api.interceptors.request.use(async (config) => {
   try {
-    const token = await AsyncStorage.getItem('token');
-    if (token && config.headers) {
-      config.headers.Authorization = `Bearer ${token}`;
+    const [token, deviceId] = await Promise.all([
+      AsyncStorage.getItem('token'),
+      getOrCreateMobileDeviceId(),
+    ]);
+    if (config.headers) {
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+      }
+      config.headers['X-Device-Id'] = deviceId;
     }
     if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
       // Remove hardcoded Content-Type so React Native XHR attaches exact multipart boundary
@@ -35,7 +108,10 @@ const MAX_RETRIES = 2;
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const config = error.config as (typeof error.config & { __retryCount?: number }) | undefined;
+    const config = error.config as (typeof error.config & {
+      __retryCount?: number;
+      __isRetryAfterRefresh?: boolean;
+    }) | undefined;
     if (!config) {
       return Promise.reject(error);
     }
@@ -68,9 +144,21 @@ api.interceptors.response.use(
       }
     }
 
-    if (error.response?.status === 401) {
-      // Clear invalid/expired token and disconnect rejected socket session
-      AsyncStorage.removeItem('token').catch(() => {});
+    if (error.response?.status === 401 && !isAuthRequest(config.url)) {
+      if (!config.__isRetryAfterRefresh) {
+        const refreshedToken = await performSingleFlightRefresh();
+        if (refreshedToken) {
+          config.__isRetryAfterRefresh = true;
+          config.headers = {
+            ...(config.headers || {}),
+            Authorization: `Bearer ${refreshedToken}`,
+          };
+          return api(config);
+        }
+      }
+
+      // Clear invalid/expired tokens and disconnect rejected socket session
+      AsyncStorage.multiRemove(['token', 'refresh_token']).catch(() => {});
       socketService.disconnect();
     }
 

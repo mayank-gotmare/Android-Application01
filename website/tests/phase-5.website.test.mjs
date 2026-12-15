@@ -27,6 +27,7 @@ globalThis.window = { localStorage: memoryStorage };
 
 let viteServer;
 let api;
+let refreshClient;
 let setUnauthorizedHandler;
 let useCartStore;
 let useActiveOrderStore;
@@ -50,6 +51,7 @@ describe('Website Phase 5 Production & UX Parity Suite', () => {
 
     const axiosMod = await viteServer.ssrLoadModule('/src/api/axios.ts');
     api = axiosMod.default;
+    refreshClient = axiosMod.refreshClient;
     setUnauthorizedHandler = axiosMod.setUnauthorizedHandler;
 
     ({ useCartStore } = await viteServer.ssrLoadModule('/src/store/cartStore.ts'));
@@ -325,5 +327,65 @@ describe('Website Phase 5 Production & UX Parity Suite', () => {
       )?.id,
       'a-1'
     );
+  });
+
+  it('performs single-flight refresh rotation across concurrent 401 responses', async () => {
+    storageMap.set('token', 'expired.access.token');
+    storageMap.set('refresh_token', 'valid.refresh.token');
+
+    let refreshCalls = 0;
+    const originalRefreshAdapter = refreshClient.defaults.adapter;
+    refreshClient.defaults.adapter = async (config) => {
+      refreshCalls += 1;
+      const parsed = typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
+      assert.equal(parsed.refresh_token, 'valid.refresh.token');
+      await new Promise((r) => setTimeout(r, 20));
+      return {
+        data: {
+          success: true,
+          session: {
+            access_token: 'fresh.access.token',
+            refresh_token: 'fresh.refresh.token',
+          },
+        },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      };
+    };
+
+    const originalAdapter = api.defaults.adapter;
+    api.defaults.adapter = async (config) => ({
+      data: { ok: true, authHeader: config.headers?.Authorization },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    });
+
+    try {
+      const rejectedHandler = api.interceptors.response.handlers[0].rejected;
+      const results = await Promise.all(
+        Array.from({ length: 5 }, (_, idx) =>
+          rejectedHandler({
+            isAxiosError: true,
+            config: { url: `/customer/orders/${idx}`, method: 'get', headers: {} },
+            response: { status: 401 },
+          })
+        )
+      );
+
+      assert.equal(refreshCalls, 1);
+      assert.equal(storageMap.get('token'), 'fresh.access.token');
+      assert.equal(storageMap.get('refresh_token'), 'fresh.refresh.token');
+      for (const res of results) {
+        assert.equal(res.data.authHeader, 'Bearer fresh.access.token');
+      }
+    } finally {
+      refreshClient.defaults.adapter = originalRefreshAdapter;
+      api.defaults.adapter = originalAdapter;
+      storageMap.clear();
+    }
   });
 });
