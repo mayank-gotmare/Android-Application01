@@ -38,6 +38,9 @@ import paymentRoutes from './routes/payment.routes.js';
 import couponRoutes from './routes/coupon.routes.js';
 import notificationRoutes from './routes/notification.routes.js';
 import cartRoutes from './routes/cart.routes.js';
+import callsRoutes from './routes/calls.routes.js';
+import eventsRoutes from './routes/events.routes.js';
+import { loadSheddingMiddleware } from './middlewares/loadShedding.js';
 
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -155,12 +158,14 @@ app.use('/api/delivery', deliveryRoutes);
 app.use('/api/reviews', reviewRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/analytics', analyticsRoutes);
-app.use('/api/ai', aiRoutes);
+app.use('/api/ai', loadSheddingMiddleware('recommendations'), aiRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/coupons', couponRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/cart', cartRoutes);
+app.use('/api/calls', callsRoutes);
+app.use('/api/events', eventsRoutes);
 
 if (process.env.NODE_ENV !== 'test') {
   startRecoverySweeper();

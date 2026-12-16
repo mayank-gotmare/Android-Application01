@@ -23,6 +23,7 @@ import { scheduleOrderAckAndTimeout, dispatchPosWebhook } from '../jobs/delayQue
 import { getOrderLiveLocation } from '../services/trackingConsumer.js';
 import { predictOrderEta } from '../services/eta.service.js';
 import { getAccountStatement, recordOrderDeliverySettlementLedger } from '../services/ledger.service.js';
+import { scoreCheckoutRisk } from '../services/fraud.service.js';
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
 const razorpay = new Razorpay({
@@ -373,6 +374,28 @@ router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (re
         const restaurant_commission = Number((item_subtotal * (commissionRate / 100)).toFixed(2));
         let restaurant_transfer = item_subtotal - restaurant_commission - restaurant_discount_share;
         restaurant_transfer = Number(Math.max(0, restaurant_transfer).toFixed(2));
+        const fraudCheck = await scoreCheckoutRisk({
+            userId: user.id,
+            deviceId: req.headers['x-device-id'] || null,
+            ip: req.ip,
+            paymentMethod: resolvedPaymentMethod,
+            couponCode: req.body?.coupon_code ? String(req.body.coupon_code) : null,
+            orderTotal: total_amount,
+        }).catch(() => ({ riskScore: 0, disableCod: false, blockCoupon: false, reasons: [], latencyMs: 0 }));
+        if (fraudCheck.blockCoupon) {
+            res.status(403).json({
+                success: false,
+                error: { code: 'COUPON_ABUSE', message: 'Coupon cannot be reused across multiple accounts on this device.' },
+            });
+            return;
+        }
+        if (resolvedPaymentMethod === 'cod' && fraudCheck.disableCod) {
+            res.status(403).json({
+                success: false,
+                error: { code: 'COD_BLOCKED_HIGH_RISK', message: 'Cash on Delivery is unavailable for this order. Please pay online.' },
+            });
+            return;
+        }
         if (resolvedPaymentMethod !== 'cod') {
             if (!launchSettings.onlinePaymentEnabled) {
                 res.status(400).json({ success: false, error: { code: 'ONLINE_PAYMENT_DISABLED', message: 'Online Payment: OFF - Launch Day. Please select Cash on Delivery.' } });
