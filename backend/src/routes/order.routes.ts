@@ -15,6 +15,15 @@ import { verifyRazorpayPaymentSignature, confirmPaidOrder } from '../services/pa
 import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
 import { enqueueOutboxEvent } from '../utils/outbox.js';
 import { setLogContext } from '../utils/logger.js';
+import { idempotencyMiddleware } from '../middlewares/idempotency.js';
+import {
+  verifySignedQuote,
+  QuoteValidationError,
+  reserveCouponBudget,
+  releaseCouponBudget,
+} from '../services/pricing.service.js';
+import { paymentRouter } from '../services/paymentRouter.service.js';
+import { adjustStockHash } from '../services/menuCache.service.js';
 
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
@@ -81,9 +90,9 @@ router.post('/validate-coupon', authorizeRole(['customer']), async (req: Request
 });
 
 // POST /api/orders
-router.post('/', authorizeRole(['customer']), async (req: Request, res: Response) => {
+router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (req: Request, res: Response) => {
   const user = req.user as any;
-  const { restaurant_id, items, payment_method, special_instructions, idempotency_key } = req.body;
+  const { restaurant_id, items, payment_method, special_instructions, idempotency_key, quote_id, quote_signature, expected_total } = req.body;
 
   try {
     if (!restaurant_id || !Array.isArray(items) || items.length === 0) {
@@ -98,6 +107,17 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         error: { code: 'VALIDATION_ERROR', message: 'Invalid payment_method. Supported methods: cod, upi, card, net_banking, wallet.' },
       });
       return;
+    }
+
+    let verifiedQuote: Awaited<ReturnType<typeof verifySignedQuote>> | null = null;
+    if (quote_id) {
+      verifiedQuote = await verifySignedQuote({
+        quoteId: String(quote_id),
+        quoteSignature: quote_signature ? String(quote_signature) : undefined,
+        userId: user.id,
+        restaurantId: String(restaurant_id),
+        expectedTotal: expected_total !== undefined ? Number(expected_total) : undefined,
+      });
     }
 
     if (idempotency_key) {
@@ -330,7 +350,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     });
     const configMap = configs.reduce((acc: any, c: any) => ({ ...acc, [c.key]: Number(c.value) }), {});
 
-    const platform_fee = Number.isFinite(configMap['PLATFORM_FEE'])
+    let platform_fee = Number.isFinite(configMap['PLATFORM_FEE'])
       ? Math.max(0, Math.min(configMap['PLATFORM_FEE'], 5.0))
       : 5.0;
 
@@ -344,8 +364,8 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     } else if (distanceKm > 5) {
       calculated_delivery_fee = Math.max(baseDeliveryFee, 25);
     }
-    const delivery_fee = launchSettings.freeDeliveryEnabled ? 0 : Math.min(calculated_delivery_fee, 25);
-    const tax_amount = Number((item_subtotal * 0.02).toFixed(2));
+    let delivery_fee = launchSettings.freeDeliveryEnabled ? 0 : Math.min(calculated_delivery_fee, 25);
+    let tax_amount = Number((item_subtotal * 0.02).toFixed(2));
     let total_amount = item_subtotal + delivery_fee + platform_fee + tax_amount;
     let discount_amount = 0;
     let valid_coupon_id: string | null = null;
@@ -379,7 +399,22 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
       total_amount = Number(Math.max(0, total_amount).toFixed(2));
     }
 
+    if (verifiedQuote) {
+      item_subtotal = verifiedQuote.breakdown.item_subtotal;
+      delivery_fee = verifiedQuote.breakdown.delivery_fee;
+      platform_fee = verifiedQuote.breakdown.platform_fee;
+      tax_amount = verifiedQuote.breakdown.tax_amount;
+      discount_amount = verifiedQuote.breakdown.discount_amount;
+      platform_discount_share = verifiedQuote.breakdown.platform_discount_share;
+      restaurant_discount_share = verifiedQuote.breakdown.restaurant_discount_share;
+      total_amount = verifiedQuote.breakdown.grand_total;
+      if (verifiedQuote.coupon_id && !valid_coupon_id) {
+        valid_coupon_id = verifiedQuote.coupon_id;
+      }
+    }
+
     let razorpay_order_id = null;
+    let payment_gateway: string | null = null;
 
     const commissionRate = Number(restaurant.commission_rate || 0);
     const restaurant_commission = Number((item_subtotal * (commissionRate / 100)).toFixed(2));
@@ -425,7 +460,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         }
       }
 
-      if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+      if (!paymentRouter.isAnyGatewayConfigured()) {
         res.status(503).json({
           success: false,
           error: {
@@ -436,17 +471,26 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         return;
       }
 
-      const rzpOrder: any = await razorpay.orders.create({
-        amount: Math.round(total_amount * 100),
+      const gatewayOrder = await paymentRouter.createOrder({
+        amountInPaise: Math.round(total_amount * 100),
         currency: 'INR',
         receipt: `rcpt_${randomUUID().substring(0, 8)}`,
-        partial_payment: false,
-        transfers: transfers.length > 0 ? transfers : undefined
+        transfers: transfers.length > 0 ? transfers : undefined,
       });
-      razorpay_order_id = rzpOrder.id;
+      razorpay_order_id = gatewayOrder.gatewayOrderId;
+      payment_gateway = gatewayOrder.gateway;
     }
 
-    const order = await prisma.$transaction(async (tx) => {
+    let reservedCouponId: string | null = null;
+    if (valid_coupon_id) {
+      const couponRow = await prisma.coupon.findUnique({ where: { id: valid_coupon_id }, select: { max_uses_total: true } });
+      await reserveCouponBudget(valid_coupon_id, couponRow?.max_uses_total);
+      reservedCouponId = valid_coupon_id;
+    }
+
+    let order;
+    try {
+      order = await prisma.$transaction(async (tx) => {
       // 1. Auto-decrement stock for ordered items
       for (const orderItem of orderItemsData) {
         const dbItem = await tx.menuItem.findUnique({ where: { id: orderItem.menu_item_id } });
@@ -501,6 +545,8 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
           payment_method: resolvedPaymentMethod as any,
           payment_status: resolvedPaymentMethod === 'cod' ? 'pending' : 'processing',
           razorpay_order_id,
+          payment_gateway,
+          quote_id: verifiedQuote?.quote_id || null,
           idempotency_key: idempotency_key || randomUUID(),
           special_instructions,
           coupon_id: valid_coupon_id,
@@ -539,7 +585,18 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
       });
 
       return createdOrder;
-    });
+      });
+    } catch (txErr) {
+      if (reservedCouponId) {
+        await releaseCouponBudget(reservedCouponId);
+      }
+      throw txErr;
+    }
+
+    await adjustStockHash(
+      restaurant_id,
+      orderItemsData.map((oi) => ({ menu_item_id: oi.menu_item_id, delta: -oi.quantity }))
+    );
 
     const io = getIO();
     const orderCreatedPayload = {
@@ -602,8 +659,16 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     });
   } catch (error: any) {
     console.error('Order Creation Error:', error);
+    if (error instanceof QuoteValidationError) {
+      res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
     if (error instanceof CouponValidationError) {
       res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
+    if (typeof error?.message === 'string' && error.message.toLowerCase().includes('insufficient stock')) {
+      res.status(409).json({ success: false, error: { code: 'OUT_OF_STOCK', message: error.message } });
       return;
     }
     if (error.code === 'P2002') {
@@ -794,6 +859,11 @@ router.post('/:id/payment-failed', authorizeRole(['customer']), async (req: Requ
 
     if (cancelled) {
       await cancelOrderTimeout(order.id);
+      await adjustStockHash(
+        order.restaurant_id,
+        (order.order_items || []).map((oi: any) => ({ menu_item_id: oi.menu_item_id, delta: oi.quantity }))
+      );
+      await releaseCouponBudget(order.coupon_id);
       const io = getIO();
       const payload = { orderId: order.id, status: 'cancelled', cancellation_reason: reason };
       io.to(`customer_${user.id}`).emit('order:cancelled', payload);
@@ -1238,6 +1308,11 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
           }
         });
       }
+      await adjustStockHash(
+        order.restaurant_id,
+        (order.order_items || []).map((oi: any) => ({ menu_item_id: oi.menu_item_id, delta: oi.quantity }))
+      );
+      await releaseCouponBudget(order.coupon_id);
     }
 
     // Safe refund — queued to worker so it doesn't block API

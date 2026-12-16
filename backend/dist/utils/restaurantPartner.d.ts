@@ -19,6 +19,8 @@ export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
         pincode: string;
         latitude: import("@prisma/client-runtime-utils").Decimal;
         longitude: import("@prisma/client-runtime-utils").Decimal;
+        geohash: string | null;
+        zone_id: string | null;
         service_radius_km: import("@prisma/client-runtime-utils").Decimal;
         logo_url: string | null;
         cover_image_url: string | null;
@@ -45,6 +47,9 @@ export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
         commission_rate: import("@prisma/client-runtime-utils").Decimal;
         subscription_plan: import("@prisma/client").$Enums.SubscriptionPlan;
         avg_preparation_time_mins: number | null;
+        avg_rating: import("@prisma/client-runtime-utils").Decimal;
+        rating_count: number;
+        menu_version: number;
         razorpay_account_id: string | null;
         razorpay_stakeholder_id: string | null;
         route_account_status: import("@prisma/client").$Enums.RouteAccountStatus;
@@ -82,6 +87,8 @@ export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promis
             pincode: string;
             latitude: import("@prisma/client-runtime-utils").Decimal;
             longitude: import("@prisma/client-runtime-utils").Decimal;
+            geohash: string | null;
+            zone_id: string | null;
             service_radius_km: import("@prisma/client-runtime-utils").Decimal;
             logo_url: string | null;
             cover_image_url: string | null;
@@ -108,6 +115,9 @@ export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promis
             commission_rate: import("@prisma/client-runtime-utils").Decimal;
             subscription_plan: import("@prisma/client").$Enums.SubscriptionPlan;
             avg_preparation_time_mins: number | null;
+            avg_rating: import("@prisma/client-runtime-utils").Decimal;
+            rating_count: number;
+            menu_version: number;
             razorpay_account_id: string | null;
             razorpay_stakeholder_id: string | null;
             route_account_status: import("@prisma/client").$Enums.RouteAccountStatus;

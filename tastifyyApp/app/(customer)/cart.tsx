@@ -351,21 +351,48 @@ export default function CartScreen() {
         return normalized.length > 0 ? normalized : undefined;
       };
 
-      const res = await api.post('/orders', {
-        restaurant_id: restaurantId,
-        items: cartItems.map((i) => ({
-          menu_item_id: i.menu_item_id,
-          quantity: i.quantity,
-          name: i.name,
-          price: i.price,
-          customizations: flattenCustomizations(i.customizations),
-        })),
-        payment_method: paymentMethod,
-        idempotency_key: idempotencyKey,
-        delivery_address_id: activeAddressId,
-        confirm_address: true,
-        coupon_code: appliedCouponCode
-      });
+      const normalizedItems = cartItems.map((i) => ({
+        menu_item_id: i.menu_item_id,
+        quantity: i.quantity,
+        name: i.name,
+        price: i.price,
+        customizations: flattenCustomizations(i.customizations),
+      }));
+
+      let quoteId: string | undefined;
+      let quoteSignature: string | undefined;
+      try {
+        const quoteRes = await api.post('/cart/price', {
+          restaurant_id: restaurantId,
+          items: normalizedItems,
+          address_id: activeAddressId,
+          coupon_code: appliedCouponCode || undefined,
+        });
+        if (quoteRes.data?.success && quoteRes.data.data?.quote_id) {
+          quoteId = quoteRes.data.data.quote_id;
+          quoteSignature = quoteRes.data.data.quote_signature;
+        }
+      } catch {
+        // Fallback to server-side order pricing if quote endpoint is unreachable
+      }
+
+      const res = await api.post(
+        '/orders',
+        {
+          restaurant_id: restaurantId,
+          items: normalizedItems,
+          payment_method: paymentMethod,
+          idempotency_key: idempotencyKey,
+          quote_id: quoteId,
+          quote_signature: quoteSignature,
+          delivery_address_id: activeAddressId,
+          confirm_address: true,
+          coupon_code: appliedCouponCode,
+        },
+        {
+          headers: { 'Idempotency-Key': idempotencyKey },
+        }
+      );
 
       if (res.data.success) {
         const orderData = res.data.data;

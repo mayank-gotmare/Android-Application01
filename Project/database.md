@@ -416,3 +416,42 @@ Indexes: `(status, created_at)`, `(aggregate_type, aggregate_id)`.
 | `event_id` | UUID | Composite PK (`event_id`, `consumer_group`) | Matches `outbox_events.id` |
 | `consumer_group` | VARCHAR(100) | Composite PK (`event_id`, `consumer_group`) | Worker/consumer identifier |
 | `processed_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+---
+
+### `delivery_zones` — Geo Serviceability Zones (Phase 2)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `city` | VARCHAR(100) | NOT NULL | e.g., `Sakoli` |
+| `state` | VARCHAR(100) | NOT NULL | e.g., `Maharashtra` |
+| `name` | VARCHAR(120) | NOT NULL | Zone display name |
+| `polygon_geojson` | JSON | NOT NULL | GeoJSON Polygon (`coordinates`) for point-in-polygon serviceability |
+| `center_lat` | DECIMAL(10,8) | NOT NULL | Zone centroid latitude |
+| `center_lng` | DECIMAL(11,8) | NOT NULL | Zone centroid longitude |
+| `geohash` | VARCHAR(12) | NOT NULL | Base-32 geohash prefix (precision 6) |
+| `is_active` | BOOLEAN | DEFAULT true | Controls serviceability |
+| `base_delivery_fee` | DECIMAL(10,2) | DEFAULT 20.00 | Zone base delivery fee |
+| `max_radius_km` | DECIMAL(5,2) | DEFAULT 8.00 | Zone fallback radius |
+| `surge_multiplier` | DECIMAL(4,2) | DEFAULT 1.00 | Surge multiplier |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+| `updated_at` | TIMESTAMPTZ | DEFAULT now(), auto-update | |
+
+- `addresses`: added nullable `zone_id` (UUID FK → `delivery_zones.id`) and `geohash` (`VARCHAR(12)`).
+- `restaurants`: added nullable `zone_id` (UUID FK → `delivery_zones.id`), `geohash` (`VARCHAR(12)`), `avg_rating` (`DECIMAL(3,2) DEFAULT 0`), `rating_count` (`INT DEFAULT 0`), and `menu_version` (`INT DEFAULT 1`, Phase 3).
+- `orders`: added nullable `quote_id` (`VARCHAR(64)`) and `payment_gateway` (`VARCHAR(32)`) (Phase 3).
+
+---
+
+### `bulk_import_jobs` — Async CSV Menu Import Jobs (Phase 3)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `restaurant_id` | UUID | FK → restaurants.id | |
+| `status` | BulkImportStatus | DEFAULT pending | `pending`, `processing`, `completed`, `failed` |
+| `total_rows` | INT | DEFAULT 0 | Total CSV data rows |
+| `created_count` | INT | DEFAULT 0 | Successfully imported items |
+| `failed_count` | INT | DEFAULT 0 | Rows with validation/DB errors |
+| `errors` | JSONB | NULLABLE | Array of `{ row, reason }` |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+| `completed_at` | TIMESTAMPTZ | NULLABLE | |

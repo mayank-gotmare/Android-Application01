@@ -3,6 +3,9 @@ import { authenticate, authorizeRole, optionalAuthenticate } from '../middleware
 import { prisma } from '../utils/prisma.js';
 import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
 import { calculateDistanceKm, parseOptionalCoordinates } from '../utils/coordinates.js';
+import { computeGeohash, listActiveZones, resolveZoneForCoordinates, reverseGeocodeCached, } from '../services/geo.service.js';
+import { getHomeFeed } from '../controllers/search.controller.js';
+import { getVersionedMenu } from '../services/menuCache.service.js';
 import multer from 'multer';
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -243,6 +246,22 @@ router.post('/addresses', async (req, res) => {
         // If it's the first active address, make it default automatically
         const count = await prisma.address.count({ where: { user_id, is_deleted: false } });
         const shouldBeDefault = is_default || count === 0;
+        const latVal = parsedCoords.latitude ?? 0;
+        const lngVal = parsedCoords.longitude ?? 0;
+        let computedGeohash = null;
+        let resolvedZoneId = null;
+        if (latVal !== 0 || lngVal !== 0) {
+            computedGeohash = computeGeohash(latVal, lngVal, 6) || null;
+            try {
+                const zoneCheck = await resolveZoneForCoordinates(latVal, lngVal);
+                if (zoneCheck.zone?.id && /^[0-9a-f-]{36}$/i.test(zoneCheck.zone.id)) {
+                    resolvedZoneId = zoneCheck.zone.id;
+                }
+            }
+            catch {
+                // non-fatal zone enrichment
+            }
+        }
         const address = await prisma.address.create({
             data: {
                 user_id,
@@ -251,8 +270,10 @@ router.post('/addresses', async (req, res) => {
                 city,
                 state,
                 pincode,
-                latitude: parsedCoords.latitude ?? 0,
-                longitude: parsedCoords.longitude ?? 0,
+                latitude: latVal,
+                longitude: lngVal,
+                ...(computedGeohash ? { geohash: computedGeohash } : {}),
+                ...(resolvedZoneId ? { zone_id: resolvedZoneId } : {}),
                 is_default: shouldBeDefault
             }
         });
@@ -580,119 +601,12 @@ router.get('/restaurants/:id/menu', optionalAuthenticate, async (req, res) => {
                 targetLng = Number(defaultAddr.longitude);
             }
         }
-        const restaurant = await prisma.restaurant.findUnique({
-            where: {
-                id,
-                status: 'active',
-                approval_status: 'approved',
-                account_status: 'active',
-                visibility_status: 'visible'
-            },
-            select: {
-                id: true,
-                name: true,
-                type: true,
-                address_line: true,
-                city: true,
-                pincode: true,
-                latitude: true,
-                longitude: true,
-                is_pure_veg: true,
-                cuisine_tags: true,
-                avg_preparation_time_mins: true,
-                cover_image_url: true,
-                logo_url: true,
-                is_open: true,
-                ratings: { select: { restaurant_rating: true } }
-            }
-        });
-        if (!restaurant) {
+        const data = await getVersionedMenu(id, targetLat, targetLng);
+        if (!data) {
             res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Restaurant not found or inactive' } });
             return;
         }
-        const categories = await prisma.menuCategory.findMany({
-            where: { restaurant_id: id, is_active: true },
-            orderBy: { display_order: 'asc' },
-            include: {
-                menu_items: {
-                    where: { is_available: true, is_deleted: false },
-                    orderBy: { name: 'asc' },
-                    include: {
-                        customizations: {
-                            include: {
-                                options: {
-                                    where: { is_available: true },
-                                    orderBy: { additional_price: 'asc' }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        // Filter out empty categories for the customer view
-        const filteredCategories = categories
-            .filter((cat) => cat.menu_items && cat.menu_items.length > 0)
-            .map((cat) => ({
-            ...cat,
-            menu_items: cat.menu_items.map((item) => ({
-                ...item,
-                image_url: getPublicUrl(item.image_url),
-                // Separate variants from regular customizations and addons
-                variants: item.customizations
-                    .filter((c) => c.variant_group)
-                    .flatMap((c) => c.options.map((o) => ({
-                    id: o.id,
-                    group_id: c.id,
-                    group_name: c.group_name,
-                    label: o.label,
-                    additional_price: Number(o.additional_price),
-                    is_available: o.is_available
-                }))),
-                customizations: item.customizations.filter((c) => !c.variant_group && !c.is_addon),
-                has_variants: item.customizations.some((c) => c.variant_group),
-            }))
-        }));
-        // Fetch restaurant-level add-ons (is_addon=true items linked to any category's items)
-        const addonGroups = await prisma.menuItemCustomization.findMany({
-            where: {
-                is_addon: true,
-                menu_item: { restaurant_id: id, is_deleted: false }
-            },
-            include: {
-                options: { where: { is_available: true }, orderBy: { additional_price: 'asc' } },
-                menu_item: { select: { restaurant_id: true } }
-            },
-            distinct: ['group_name']
-        });
-        const addons = addonGroups.flatMap((g) => g.options.map((o) => ({
-            group_id: g.id,
-            group_name: g.group_name,
-            option_id: o.id,
-            label: o.label,
-            price: Number(o.additional_price),
-            is_available: o.is_available
-        })));
-        let rating = 0;
-        if (restaurant.ratings && restaurant.ratings.length > 0) {
-            const sum = restaurant.ratings.reduce((acc, curr) => acc + curr.restaurant_rating, 0);
-            rating = Number((sum / restaurant.ratings.length).toFixed(1));
-        }
-        const { ratings, ...restRestaurant } = restaurant;
-        const rLat = restRestaurant.latitude !== null && restRestaurant.latitude !== undefined ? Number(restRestaurant.latitude) : null;
-        const rLng = restRestaurant.longitude !== null && restRestaurant.longitude !== undefined ? Number(restRestaurant.longitude) : null;
-        const distance_km = calculateDistanceKm(targetLat, targetLng, rLat, rLng);
-        const formattedRestaurant = {
-            ...restRestaurant,
-            latitude: rLat,
-            longitude: rLng,
-            distance_km,
-            rating,
-            reviews_count: restaurant.ratings.length,
-            logo_url: getPublicUrl(restaurant.logo_url),
-            cover_image_url: getPublicUrl(restaurant.cover_image_url),
-        };
-        res.json({ success: true, data: { restaurant: formattedRestaurant, menu: filteredCategories, addons } });
+        res.json({ success: true, data });
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch menu' } });
@@ -759,5 +673,50 @@ router.get('/offers', optionalAuthenticate, async (_req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch active offers' } });
     }
 });
+// GET /api/customer/zones?city=
+router.get('/zones', optionalAuthenticate, async (req, res) => {
+    try {
+        const city = typeof req.query.city === 'string' ? req.query.city.trim() : undefined;
+        const zones = await listActiveZones(city);
+        res.json({ success: true, data: zones });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load delivery zones' } });
+    }
+});
+// GET /api/customer/serviceability?lat=&lng=
+router.get('/serviceability', optionalAuthenticate, async (req, res) => {
+    const lat = Number(req.query.lat ?? req.query.latitude);
+    const lng = Number(req.query.lng ?? req.query.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid lat and lng query params are required' } });
+        return;
+    }
+    try {
+        const result = await resolveZoneForCoordinates(lat, lng);
+        res.json({ success: true, data: result });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to check serviceability' } });
+    }
+});
+// GET /api/customer/reverse-geocode?lat=&lng=
+router.get('/reverse-geocode', optionalAuthenticate, async (req, res) => {
+    const lat = Number(req.query.lat ?? req.query.latitude);
+    const lng = Number(req.query.lng ?? req.query.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Valid non-zero lat and lng are required' } });
+        return;
+    }
+    try {
+        const result = await reverseGeocodeCached(lat, lng);
+        res.json({ success: true, data: result });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to reverse-geocode location' } });
+    }
+});
+// GET /api/customer/feed?lat=&lng=&pincode=&city=
+router.get('/feed', optionalAuthenticate, getHomeFeed);
 export default router;
 //# sourceMappingURL=customer.routes.js.map

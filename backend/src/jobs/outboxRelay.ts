@@ -2,6 +2,7 @@ import { prisma } from '../utils/prisma.js';
 import { logger } from '../utils/logger.js';
 import { incOutboxMetric } from '../utils/metrics.js';
 import { claimAndProcessEvent } from '../utils/outbox.js';
+import { indexRestaurantById } from './searchIndexer.js';
 
 let relayTimer: NodeJS.Timeout | null = null;
 let relayInFlight = false;
@@ -51,6 +52,14 @@ export async function runOutboxRelayOnce(): Promise<OutboxRelaySummary> {
     for (const ev of pendingEvents) {
       try {
         await claimAndProcessEvent(ev.id, 'outbox-relay', async () => {
+          if (
+            ev.topic === 'restaurant.updated' ||
+            ev.topic === 'restaurant.activated' ||
+            ev.topic === 'menu.updated' ||
+            ev.topic === 'review.published'
+          ) {
+            await indexRestaurantById(ev.aggregate_id);
+          }
           logger.info('outbox_event_relayed', {
             eventId: ev.id,
             topic: ev.topic,

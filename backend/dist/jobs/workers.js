@@ -7,6 +7,7 @@ import { sendOTP, sendDeliveryOTP } from '../services/sms.service.js';
 import { sendPushNotification, createNotification } from '../services/notification.service.js';
 import { assignDeliveryPartner } from '../services/assignment.service.js';
 import { processWhatsAppAlert } from '../services/whatsapp.service.js';
+import { processBulkImportCsv } from '../services/menuCache.service.js';
 /**
  * Atomically cancels a timed-out order, refunds online captures, restores stock,
  * cancels open rider assignments, and records a nullable-admin system audit entry.
@@ -154,5 +155,11 @@ export const refundWorker = new Worker('refund', async (job) => {
         console.error(`[Refund Worker] Refund failed for ${orderId}: ${refundResult.error}`);
         throw new Error(`Refund failed: ${refundResult.error}`);
     }
+});
+// Menu Bulk Import Worker
+export const menuImportWorker = new Worker('menu-bulk-import', async (job) => {
+    const { restaurantId, csvContent, jobId } = job.data;
+    console.log(`[MenuImport Worker] Processing bulk import job ${jobId} for restaurant ${restaurantId}`);
+    await processBulkImportCsv({ restaurantId, csvContent, jobId });
 });
 //# sourceMappingURL=workers.js.map

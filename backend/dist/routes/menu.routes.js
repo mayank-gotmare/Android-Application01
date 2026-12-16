@@ -3,6 +3,8 @@ import { authenticate, authorizeRole } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
 import { uploadFile, deleteFile, validateFile, generateFilename, getPublicUrl } from '../services/storage.service.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
+import { bumpMenuVersionAndRefresh } from '../services/menuCache.service.js';
+import { menuImportQueue } from '../jobs/queues.js';
 import multer from 'multer';
 const router = Router();
 // Menu routes are for restaurant_partners only
@@ -234,6 +236,7 @@ router.post('/items', handleDishImageUpload, async (req, res) => {
                 return;
             }
         }
+        await bumpMenuVersionAndRefresh(restaurant_id, `item_created:${item.id}`);
         res.status(201).json({ success: true, data: formatItemWithUrl(item) });
     }
     catch (error) {
@@ -295,6 +298,7 @@ router.put('/items/:id', handleDishImageUpload, async (req, res) => {
             where: { id: id },
             data: updateData
         });
+        await bumpMenuVersionAndRefresh(restaurant_id, `item_updated:${item.id}`);
         res.json({ success: true, data: formatItemWithUrl(item) });
     }
     catch (error) {
@@ -337,6 +341,7 @@ const handleUpdateItemStatus = async (req, res) => {
             where: { id: id },
             data: { is_available }
         });
+        await bumpMenuVersionAndRefresh(restaurant_id, `item_status:${item.id}`);
         res.json({ success: true, data: formatItemWithUrl(item) });
     }
     catch (error) {
@@ -363,6 +368,7 @@ router.delete('/items/:id', async (req, res) => {
             where: { id: id },
             data: { is_deleted: true }
         });
+        await bumpMenuVersionAndRefresh(restaurant_id, `item_deleted:${id}`);
         res.json({ success: true, message: 'Item deleted' });
     }
     catch (error) {
@@ -720,83 +726,49 @@ router.post('/bulk-import', upload.single('file'), async (req, res) => {
             return;
         }
         // Skip header line
-        const dataLines = lines.slice(1);
-        const created = [];
-        const failed = [];
-        // Cache category name → id to avoid repeated lookups
-        const categoryCache = {};
-        for (let i = 0; i < dataLines.length; i++) {
-            const line = dataLines[i].trim();
-            if (!line)
-                continue;
-            // Parse CSV line (basic — handles quoted fields)
-            const fields = line.match(/(".*?"|[^,]+)(?=,|$)/g) || line.split(',');
-            const [nameRaw, descRaw, priceRaw, categoryRaw, isVegRaw, prepTimeRaw] = fields.map(f => f.replace(/^"|"$/g, '').trim());
-            const name = nameRaw || '';
-            const description = descRaw || '';
-            const price = parseFloat(priceRaw || '0');
-            const categoryName = categoryRaw || 'General';
-            const isVeg = ['true', '1', 'yes', 'veg', 'vegetarian'].includes((isVegRaw || '').toLowerCase());
-            const prepTime = parseInt(prepTimeRaw || '0') || null;
-            if (!name) {
-                failed.push({ row: i + 2, reason: 'Name is required' });
-                continue;
-            }
-            if (isNaN(price) || price < 0) {
-                failed.push({ row: i + 2, reason: `Invalid price: "${priceRaw}"` });
-                continue;
-            }
-            try {
-                // Get or create category
-                let category_id = categoryCache[categoryName.toLowerCase()];
-                if (!category_id) {
-                    const existingCat = await prisma.menuCategory.findFirst({
-                        where: { restaurant_id: restaurant_id, name: { equals: categoryName, mode: 'insensitive' } }
-                    });
-                    if (existingCat) {
-                        category_id = existingCat.id;
-                    }
-                    else {
-                        const count = await prisma.menuCategory.count({ where: { restaurant_id: restaurant_id } });
-                        const newCat = await prisma.menuCategory.create({
-                            data: { restaurant_id: restaurant_id, name: categoryName, display_order: count }
-                        });
-                        category_id = newCat.id;
-                    }
-                    categoryCache[categoryName.toLowerCase()] = category_id;
-                }
-                const item = await prisma.menuItem.create({
-                    data: {
-                        restaurant_id: restaurant_id,
-                        category_id,
-                        name,
-                        description: description || undefined,
-                        price,
-                        is_veg: isVeg,
-                        is_available: true,
-                        preparation_time_mins: prepTime
-                    }
-                });
-                created.push({ row: i + 2, id: item.id, name: item.name });
-            }
-            catch (itemError) {
-                failed.push({ row: i + 2, reason: itemError.message || 'Unknown error' });
-            }
-        }
-        res.json({
+        const dataLines = lines.slice(1).filter(l => l.trim());
+        const job = await prisma.bulkImportJob.create({
+            data: {
+                restaurant_id: restaurant_id,
+                status: 'pending',
+                total_rows: dataLines.length,
+            },
+        });
+        await menuImportQueue.add('bulk-import', {
+            restaurantId: restaurant_id,
+            csvContent: csv,
+            jobId: job.id,
+        });
+        res.status(202).json({
             success: true,
             data: {
-                total: dataLines.filter(l => l.trim()).length,
-                created: created.length,
-                failed: failed.length,
-                created_items: created,
-                errors: failed
-            }
+                job_id: job.id,
+                status: job.status,
+                total_rows: job.total_rows,
+            },
         });
     }
     catch (error) {
         console.error('Bulk import error:', error);
-        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to process CSV file' } });
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to enqueue CSV import' } });
+    }
+});
+// GET /api/menu/bulk-import/:jobId — poll async CSV bulk import job progress & row errors
+router.get('/bulk-import/:jobId', async (req, res) => {
+    const restaurant_id = req.restaurant_id;
+    const jobId = String(req.params.jobId || '');
+    try {
+        const job = await prisma.bulkImportJob.findFirst({
+            where: { id: jobId, restaurant_id },
+        });
+        if (!job) {
+            res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Bulk import job not found' } });
+            return;
+        }
+        res.json({ success: true, data: job });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load bulk import job' } });
     }
 });
 export default router;

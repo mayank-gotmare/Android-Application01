@@ -35,3 +35,6 @@ export const assignmentQueue = new Queue('assignment');
 
 // Refund Queue: Handles Razorpay refunds asynchronously
 export const refundQueue = new Queue('refund');
+
+// Menu Bulk Import Queue: Handles async CSV menu imports
+export const menuImportQueue = new Queue('menu-bulk-import');

@@ -8,4 +8,5 @@ export declare const notificationQueue: Queue;
 export declare const whatsappQueue: Queue;
 export declare const assignmentQueue: Queue;
 export declare const refundQueue: Queue;
+export declare const menuImportQueue: Queue;
 //# sourceMappingURL=queues.d.ts.map

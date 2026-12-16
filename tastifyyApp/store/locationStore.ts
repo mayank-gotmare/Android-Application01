@@ -143,6 +143,9 @@ interface LocationState {
   city: City;
   stateName: string | null;
   pincode: string | null;
+  zones: LocationZone[];
+  serviceable: boolean | null;
+  serviceabilityReason: string | null;
   selectedZone: LocationZone | null;
   fullAddress: string | null;
   shortName: string | null;
@@ -154,6 +157,8 @@ interface LocationState {
   setZone: (zone: LocationZone) => void;
   setCoords: (coords: Coordinates | null) => void;
   setDetectedAddress: (addr: DetectedAddress) => void;
+  fetchZones: (city?: string) => Promise<void>;
+  checkServiceability: (lat: number, lng: number) => Promise<boolean>;
   setManualPincode: (pincode: string) => Promise<boolean>;
   detectLiveLocation: (force?: boolean) => Promise<boolean>;
 }
@@ -441,6 +446,9 @@ export const useLocationStore = create<LocationState>()(
       city: 'Sakoli',
       stateName: 'Maharashtra',
       pincode: null,
+      zones: DELIVERY_ZONES,
+      serviceable: null,
+      serviceabilityReason: null,
       selectedZone: null,
       fullAddress: null,
       shortName: null,
@@ -450,6 +458,51 @@ export const useLocationStore = create<LocationState>()(
       locationError: null,
 
       setCity: (city: City) => set({ city }),
+      fetchZones: async (cityName?: string) => {
+        try {
+          if (typeof fetch !== 'function') return;
+          const { API_BASE_URL } = await import('../constants/config');
+          const qs = cityName ? `?city=${encodeURIComponent(cityName)}` : '';
+          const res = await fetch(`${API_BASE_URL}/customer/zones${qs}`);
+          if (!res.ok) return;
+          const json: any = await res.json();
+          if (Array.isArray(json?.data) && json.data.length > 0) {
+            set({
+              zones: json.data.map((z: any) => ({
+                id: String(z.id),
+                name: String(z.name),
+                deliveryTime: '20-30 mins',
+                baseFee: Number(z.base_delivery_fee ?? 20),
+                fullAddress: `${z.name}, ${z.city}, ${z.state}`,
+              })),
+            });
+          }
+        } catch {
+          // Keep default DELIVERY_ZONES fallback
+        }
+      },
+      checkServiceability: async (lat: number, lng: number) => {
+        try {
+          if (typeof fetch !== 'function') return true;
+          const { API_BASE_URL } = await import('../constants/config');
+          const res = await fetch(
+            `${API_BASE_URL}/customer/serviceability?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
+          );
+          if (!res.ok) return true;
+          const json: any = await res.json();
+          const data = json?.data;
+          if (data && typeof data.serviceable === 'boolean') {
+            set({
+              serviceable: data.serviceable,
+              serviceabilityReason: data.reason || null,
+            });
+            return data.serviceable;
+          }
+        } catch {
+          // Non-blocking fallback
+        }
+        return true;
+      },
       setZone: (zone: LocationZone) => {
         hasManualOverrideInSession = true;
         set({
@@ -460,6 +513,8 @@ export const useLocationStore = create<LocationState>()(
           coords: SAKOLI_COORDS,
           shortName: zone.name,
           fullAddress: zone.fullAddress || `${zone.name}, Sakoli, Maharashtra 441802`,
+          serviceable: true,
+          serviceabilityReason: null,
           locationError: null,
         });
       },

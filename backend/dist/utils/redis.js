@@ -4,6 +4,7 @@ import { Redis } from 'ioredis';
  */
 class MemoryRedis {
     store = new Map();
+    hashStore = new Map();
     async setex(key, seconds, value) {
         if (this.store.has(key)) {
             const existing = this.store.get(key);
@@ -35,6 +36,7 @@ class MemoryRedis {
             clearTimeout(record.expiry);
         }
         this.store.delete(key);
+        this.hashStore.delete(key);
     }
     async incr(key) {
         const existing = await this.get(key);
@@ -46,6 +48,53 @@ class MemoryRedis {
         else {
             await this.setex(key, 900, String(next));
         }
+        return next;
+    }
+    async decr(key) {
+        const existing = await this.get(key);
+        const next = (Number(existing) || 0) - 1;
+        const record = this.store.get(key);
+        if (record) {
+            record.value = String(next);
+        }
+        else {
+            await this.setex(key, 900, String(next));
+        }
+        return next;
+    }
+    async hset(key, data) {
+        let hash = this.hashStore.get(key);
+        if (!hash) {
+            hash = new Map();
+            this.hashStore.set(key, hash);
+        }
+        let added = 0;
+        for (const [k, v] of Object.entries(data)) {
+            if (!hash.has(k))
+                added += 1;
+            hash.set(k, String(v));
+        }
+        return added;
+    }
+    async hgetall(key) {
+        const hash = this.hashStore.get(key);
+        if (!hash)
+            return {};
+        const out = {};
+        for (const [k, v] of hash.entries()) {
+            out[k] = v;
+        }
+        return out;
+    }
+    async hincrby(key, field, increment) {
+        let hash = this.hashStore.get(key);
+        if (!hash) {
+            hash = new Map();
+            this.hashStore.set(key, hash);
+        }
+        const current = Number(hash.get(field) || 0);
+        const next = current + increment;
+        hash.set(field, String(next));
         return next;
     }
     async expire(key, seconds) {
@@ -150,6 +199,53 @@ export const redisClient = {
             }
         }
         return memoryFallback.incr(key);
+    },
+    async decr(key) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.decr(key);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.decr(key);
+    },
+    async hset(key, data) {
+        const entries = Object.entries(data);
+        if (entries.length === 0)
+            return 0;
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.hset(key, data);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.hset(key, data);
+    },
+    async hgetall(key) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.hgetall(key);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.hgetall(key);
+    },
+    async hincrby(key, field, increment) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.hincrby(key, field, increment);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.hincrby(key, field, increment);
     },
     async expire(key, seconds) {
         if (liveRedis && redisReady) {

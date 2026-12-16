@@ -5,7 +5,11 @@ interface RedisLike {
   get(key: string): Promise<string | null>;
   del(key: string): Promise<unknown>;
   incr?(key: string): Promise<number>;
+  decr?(key: string): Promise<number>;
   expire?(key: string, seconds: number): Promise<unknown>;
+  hset?(key: string, data: Record<string, string>): Promise<unknown>;
+  hgetall?(key: string): Promise<Record<string, string>>;
+  hincrby?(key: string, field: string, increment: number): Promise<number>;
   on(event: string, cb: (...args: any[]) => void): unknown;
 }
 
@@ -14,6 +18,8 @@ interface RedisLike {
  */
 class MemoryRedis implements RedisLike {
   private store = new Map<string, { value: string; expiresAt: number; expiry: NodeJS.Timeout | null }>();
+
+  private hashStore = new Map<string, Map<string, string>>();
 
   async setex(key: string, seconds: number, value: string) {
     if (this.store.has(key)) {
@@ -49,6 +55,7 @@ class MemoryRedis implements RedisLike {
       clearTimeout(record.expiry);
     }
     this.store.delete(key);
+    this.hashStore.delete(key);
   }
 
   async incr(key: string): Promise<number> {
@@ -60,6 +67,54 @@ class MemoryRedis implements RedisLike {
     } else {
       await this.setex(key, 900, String(next));
     }
+    return next;
+  }
+
+  async decr(key: string): Promise<number> {
+    const existing = await this.get(key);
+    const next = (Number(existing) || 0) - 1;
+    const record = this.store.get(key);
+    if (record) {
+      record.value = String(next);
+    } else {
+      await this.setex(key, 900, String(next));
+    }
+    return next;
+  }
+
+  async hset(key: string, data: Record<string, string>): Promise<number> {
+    let hash = this.hashStore.get(key);
+    if (!hash) {
+      hash = new Map<string, string>();
+      this.hashStore.set(key, hash);
+    }
+    let added = 0;
+    for (const [k, v] of Object.entries(data)) {
+      if (!hash.has(k)) added += 1;
+      hash.set(k, String(v));
+    }
+    return added;
+  }
+
+  async hgetall(key: string): Promise<Record<string, string>> {
+    const hash = this.hashStore.get(key);
+    if (!hash) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of hash.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  async hincrby(key: string, field: string, increment: number): Promise<number> {
+    let hash = this.hashStore.get(key);
+    if (!hash) {
+      hash = new Map<string, string>();
+      this.hashStore.set(key, hash);
+    }
+    const current = Number(hash.get(field) || 0);
+    const next = current + increment;
+    hash.set(field, String(next));
     return next;
   }
 
@@ -168,6 +223,52 @@ export const redisClient: RedisLike = {
       }
     }
     return memoryFallback.incr(key);
+  },
+
+  async decr(key: string): Promise<number> {
+    if (liveRedis && redisReady) {
+      try {
+        return await liveRedis.decr(key);
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.decr(key);
+  },
+
+  async hset(key: string, data: Record<string, string>): Promise<unknown> {
+    const entries = Object.entries(data);
+    if (entries.length === 0) return 0;
+    if (liveRedis && redisReady) {
+      try {
+        return await liveRedis.hset(key, data);
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.hset(key, data);
+  },
+
+  async hgetall(key: string): Promise<Record<string, string>> {
+    if (liveRedis && redisReady) {
+      try {
+        return await liveRedis.hgetall(key);
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.hgetall(key);
+  },
+
+  async hincrby(key: string, field: string, increment: number): Promise<number> {
+    if (liveRedis && redisReady) {
+      try {
+        return await liveRedis.hincrby(key, field, increment);
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.hincrby(key, field, increment);
   },
 
   async expire(key: string, seconds: number) {

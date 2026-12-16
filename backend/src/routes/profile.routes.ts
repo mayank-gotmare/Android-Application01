@@ -5,6 +5,9 @@ import { uploadFile, deleteFile, validateFile, generateFilename, getPublicUrl } 
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
 import { parseOptionalCoordinates } from '../utils/coordinates.js';
+import { computeGeohash } from '../services/geo.service.js';
+import { enqueueOutboxEvent } from '../utils/outbox.js';
+import { updateLiveRestaurantFlags } from '../jobs/searchIndexer.js';
 import multer from 'multer';
 import type { Request, Response, NextFunction } from 'express';
 
@@ -68,6 +71,13 @@ router.get('/', async (req: Request, res: Response) => {
       },
     };
 
+    await enqueueOutboxEvent(prisma, {
+      aggregateType: 'Restaurant',
+      aggregateId: restaurant_id,
+      topic: 'restaurant.updated',
+      payload: { source: 'profile.update' },
+    });
+
     res.json({ success: true, data: result });
   } catch (error) {
     console.error(error);
@@ -110,6 +120,9 @@ router.put('/', async (req: Request, res: Response) => {
         ...(normalizedPincode !== undefined && { pincode: normalizedPincode }),
         ...(coordCheck.latitude !== undefined && { latitude: coordCheck.latitude }),
         ...(coordCheck.longitude !== undefined && { longitude: coordCheck.longitude }),
+        ...(coordCheck.latitude !== undefined && coordCheck.longitude !== undefined && {
+          geohash: computeGeohash(coordCheck.latitude, coordCheck.longitude, 6),
+        }),
         ...(cuisine_tags !== undefined && { cuisine_tags }),
         ...(type !== undefined && { type }),
         ...(is_pure_veg !== undefined && { is_pure_veg }),
@@ -134,6 +147,13 @@ router.put('/', async (req: Request, res: Response) => {
       logo_url: getPublicUrl(updated.logo_url),
       cover_image_url: getPublicUrl(updated.cover_image_url),
     };
+
+    await enqueueOutboxEvent(prisma, {
+      aggregateType: 'Restaurant',
+      aggregateId: restaurant_id,
+      topic: 'restaurant.updated',
+      payload: { source: 'profile.update' },
+    });
 
     res.json({ success: true, data: result });
   } catch (error) {
@@ -160,6 +180,13 @@ router.patch('/accepting-orders', async (req: Request, res: Response) => {
         is_open,
         operating_status: is_open ? 'open' : 'closed',
       },
+    });
+    await updateLiveRestaurantFlags(restaurant_id, { is_open: updated.is_open });
+    await enqueueOutboxEvent(prisma, {
+      aggregateType: 'Restaurant',
+      aggregateId: restaurant_id,
+      topic: 'restaurant.updated',
+      payload: { is_open: updated.is_open },
     });
     res.json({ success: true, data: { is_open: updated.is_open, operating_status: updated.operating_status } });
   } catch (error) {

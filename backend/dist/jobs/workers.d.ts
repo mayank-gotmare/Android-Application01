@@ -11,4 +11,5 @@ export declare const notificationWorker: Worker;
 export declare const whatsappWorker: Worker;
 export declare const assignmentWorker: Worker;
 export declare const refundWorker: Worker;
+export declare const menuImportWorker: Worker;
 //# sourceMappingURL=workers.d.ts.map

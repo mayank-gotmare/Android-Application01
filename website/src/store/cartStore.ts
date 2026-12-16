@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import api from '../api/axios';
 
 export interface CartItem {
   menu_item_id: string;
@@ -25,6 +26,8 @@ interface CartState {
   removeItem: (menuItemId: string) => void;
   updateQuantity: (menuItemId: string, quantity: number) => void;
   clearCart: () => void;
+  syncFromServer: () => Promise<void>;
+  syncToServer: () => Promise<void>;
   getTotals: () => CartTotals;
 }
 
@@ -92,6 +95,38 @@ export const useCartStore = create<CartState>()(
 
       clearCart: () => {
         set({ restaurantId: null, items: [] });
+        if (typeof window !== 'undefined' && window.localStorage?.getItem('token')) {
+          void api.delete('/cart').catch(() => undefined);
+        }
+      },
+
+      syncToServer: async () => {
+        if (typeof window === 'undefined' || !window.localStorage?.getItem('token')) return;
+        const { restaurantId, items } = get();
+        try {
+          if (!restaurantId || items.length === 0) {
+            await api.delete('/cart');
+          } else {
+            await api.put('/cart', { restaurant_id: restaurantId, items });
+          }
+        } catch {
+          // Non-fatal: local cart remains source of truth offline
+        }
+      },
+
+      syncFromServer: async () => {
+        if (typeof window === 'undefined' || !window.localStorage?.getItem('token')) return;
+        try {
+          const { data } = await api.get('/cart');
+          if (data?.success && data.data?.restaurant_id && Array.isArray(data.data.items) && data.data.items.length > 0) {
+            set({
+              restaurantId: data.data.restaurant_id,
+              items: data.data.items,
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
       },
 
       getTotals: () => {

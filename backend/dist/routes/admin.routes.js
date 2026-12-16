@@ -14,6 +14,8 @@ import { stripOrderSensitiveFields } from '../utils/orderSanitizer.js';
 import { getIndiaDayStart } from '../utils/timezone.js';
 import { maskAccountNumber, maskPan, maskUpi } from '../utils/piiCrypto.js';
 import { extractStorageObjectPath, getSignedDocumentUrl } from '../utils/storage.js';
+import { computeGeohash, invalidateZoneCache } from '../services/geo.service.js';
+import { enqueueOutboxEvent } from '../utils/outbox.js';
 const razorpay = new Razorpay({
     key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_mock',
     key_secret: process.env.RAZORPAY_KEY_SECRET || 'rzp_secret_mock',
@@ -853,6 +855,89 @@ router.post('/refunds/:id/retry', async (req, res) => {
     catch (error) {
         console.error('Refund retry error:', error);
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to retry refund' } });
+    }
+});
+// ─── DELIVERY ZONES (Phase 2) ────────────────────────────────────────────────
+router.get('/zones', async (_req, res) => {
+    try {
+        const zones = await prisma.deliveryZone.findMany({
+            orderBy: [{ city: 'asc' }, { name: 'asc' }],
+        });
+        res.json({ success: true, data: zones });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch delivery zones' } });
+    }
+});
+router.post('/zones', async (req, res) => {
+    const { city, state, name, polygon_geojson, center_lat, center_lng, is_active, base_delivery_fee, max_radius_km, surge_multiplier } = req.body;
+    const lat = Number(center_lat);
+    const lng = Number(center_lng);
+    if (!city || !state || !name || !polygon_geojson || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'city, state, name, polygon_geojson, center_lat, and center_lng are required' } });
+        return;
+    }
+    try {
+        const zone = await prisma.deliveryZone.create({
+            data: {
+                city: String(city).trim(),
+                state: String(state).trim(),
+                name: String(name).trim(),
+                polygon_geojson,
+                center_lat: lat,
+                center_lng: lng,
+                geohash: computeGeohash(lat, lng, 6),
+                is_active: is_active !== undefined ? Boolean(is_active) : true,
+                base_delivery_fee: Number.isFinite(Number(base_delivery_fee)) ? Number(base_delivery_fee) : 20,
+                max_radius_km: Number.isFinite(Number(max_radius_km)) ? Number(max_radius_km) : 8,
+                surge_multiplier: Number.isFinite(Number(surge_multiplier)) ? Number(surge_multiplier) : 1,
+            },
+        });
+        await invalidateZoneCache();
+        res.status(201).json({ success: true, data: zone });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create delivery zone' } });
+    }
+});
+router.put('/zones/:id', async (req, res) => {
+    const { city, state, name, polygon_geojson, center_lat, center_lng, is_active, base_delivery_fee, max_radius_km, surge_multiplier } = req.body;
+    try {
+        const data = {};
+        if (city !== undefined)
+            data.city = String(city).trim();
+        if (state !== undefined)
+            data.state = String(state).trim();
+        if (name !== undefined)
+            data.name = String(name).trim();
+        if (polygon_geojson !== undefined)
+            data.polygon_geojson = polygon_geojson;
+        if (center_lat !== undefined && center_lng !== undefined) {
+            const lat = Number(center_lat);
+            const lng = Number(center_lng);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                data.center_lat = lat;
+                data.center_lng = lng;
+                data.geohash = computeGeohash(lat, lng, 6);
+            }
+        }
+        if (is_active !== undefined)
+            data.is_active = Boolean(is_active);
+        if (base_delivery_fee !== undefined && Number.isFinite(Number(base_delivery_fee)))
+            data.base_delivery_fee = Number(base_delivery_fee);
+        if (max_radius_km !== undefined && Number.isFinite(Number(max_radius_km)))
+            data.max_radius_km = Number(max_radius_km);
+        if (surge_multiplier !== undefined && Number.isFinite(Number(surge_multiplier)))
+            data.surge_multiplier = Number(surge_multiplier);
+        const updated = await prisma.deliveryZone.update({
+            where: { id: req.params.id },
+            data,
+        });
+        await invalidateZoneCache();
+        res.json({ success: true, data: updated });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update delivery zone' } });
     }
 });
 export default router;

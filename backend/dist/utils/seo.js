@@ -1,4 +1,5 @@
 const SITE_URL = 'https://tastifyy.in';
+export const SITEMAP_SHARD_SIZE = 10000;
 export function restaurantSeoPath(name, id) {
     const slug = name
         .normalize('NFKD')
@@ -8,7 +9,7 @@ export function restaurantSeoPath(name, id) {
         .replace(/^-|-$/g, '') || 'restaurant';
     return `/restaurant/${slug}--${id}`;
 }
-function escapeXml(value) {
+export function escapeXml(value) {
     return value
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -16,12 +17,35 @@ function escapeXml(value) {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&apos;');
 }
+export function escapeHtml(value) {
+    return value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+export function getStaticSitemapPaths(includeSakoli) {
+    const paths = ['/', '/landing', '/customer/about', '/contact'];
+    if (includeSakoli) {
+        paths.push('/food-delivery-in-sakoli');
+    }
+    return paths;
+}
+function renderUrlset(urls) {
+    const entries = urls.map(({ loc, lastmod }) => `  <url><loc>${escapeXml(loc)}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}</url>`);
+    return [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ...entries,
+        '</urlset>',
+        '',
+    ].join('\n');
+}
 export function buildSitemapXml(restaurants) {
     const eligibleRestaurants = restaurants.filter((restaurant) => restaurant.name.trim() && restaurant.city.trim());
-    const staticPaths = ['/', '/landing', '/customer/about', '/contact'];
-    if (eligibleRestaurants.some((restaurant) => /^sakoli(?:\s*,|$)/i.test(restaurant.city.trim()))) {
-        staticPaths.push('/food-delivery-in-sakoli');
-    }
+    const includeSakoli = eligibleRestaurants.some((restaurant) => /^sakoli(?:\s*,|$)/i.test(restaurant.city.trim()));
+    const staticPaths = getStaticSitemapPaths(includeSakoli);
     const urls = [
         ...staticPaths.map((path) => ({ loc: `${SITE_URL}${path}` })),
         ...eligibleRestaurants.map((restaurant) => ({
@@ -29,12 +53,34 @@ export function buildSitemapXml(restaurants) {
             lastmod: restaurant.updated_at.toISOString().slice(0, 10),
         })),
     ];
-    const entries = urls.map(({ loc, lastmod }) => `  <url><loc>${escapeXml(loc)}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}</url>`);
+    return renderUrlset(urls);
+}
+export function buildStaticSitemapXml(includeSakoli) {
+    const urls = getStaticSitemapPaths(includeSakoli).map((path) => ({
+        loc: `${SITE_URL}${path}`,
+    }));
+    return renderUrlset(urls);
+}
+export function buildRestaurantsSitemapXml(restaurants) {
+    const eligible = restaurants.filter((r) => r.name.trim() && r.city.trim());
+    const urls = eligible.map((restaurant) => ({
+        loc: `${SITE_URL}${restaurantSeoPath(restaurant.name, restaurant.id)}`,
+        lastmod: restaurant.updated_at.toISOString().slice(0, 10),
+    }));
+    return renderUrlset(urls);
+}
+export function buildSitemapIndexXml(restaurantShardCount) {
+    const shards = Math.max(1, restaurantShardCount);
+    const locs = [
+        `${SITE_URL}/sitemaps/static.xml`,
+        ...Array.from({ length: shards }, (_, idx) => `${SITE_URL}/sitemaps/restaurants-${idx + 1}.xml`),
+    ];
+    const entries = locs.map((loc) => `  <sitemap><loc>${escapeXml(loc)}</loc></sitemap>`);
     return [
         '<?xml version="1.0" encoding="UTF-8"?>',
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
         ...entries,
-        '</urlset>',
+        '</sitemapindex>',
         '',
     ].join('\n');
 }

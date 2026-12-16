@@ -4,7 +4,11 @@ interface RedisLike {
     get(key: string): Promise<string | null>;
     del(key: string): Promise<unknown>;
     incr?(key: string): Promise<number>;
+    decr?(key: string): Promise<number>;
     expire?(key: string, seconds: number): Promise<unknown>;
+    hset?(key: string, data: Record<string, string>): Promise<unknown>;
+    hgetall?(key: string): Promise<Record<string, string>>;
+    hincrby?(key: string, field: string, increment: number): Promise<number>;
     on(event: string, cb: (...args: any[]) => void): unknown;
 }
 /**
