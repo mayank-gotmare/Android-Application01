@@ -20,6 +20,8 @@ import { paymentRouter } from '../services/paymentRouter.service.js';
 import { adjustStockHash } from '../services/menuCache.service.js';
 import { transitionOrderStatus, OrderTransitionError } from '../services/orderStateMachine.service.js';
 import { scheduleOrderAckAndTimeout, dispatchPosWebhook } from '../jobs/delayQueue.js';
+import { getOrderLiveLocation } from '../services/trackingConsumer.js';
+import { predictOrderEta } from '../services/eta.service.js';
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
 const razorpay = new Razorpay({
@@ -1226,6 +1228,40 @@ router.post('/:id/items/:itemId/out-of-stock', authorizeRole(['restaurant_partne
     catch (err) {
         console.error('[Order OOS] Error:', err);
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to flag item out of stock' } });
+    }
+});
+// GET /api/orders/:id/location — WebSocket-drop polling fallback reading live rider coordinates from Redis
+router.get('/:id/location', authorizeRole(['customer', 'restaurant_partner', 'delivery_partner', 'admin']), async (req, res) => {
+    const id = String(req.params.id || '');
+    const user = req.user;
+    try {
+        const order = await prisma.order.findUnique({
+            where: { id },
+            select: { id: true, customer_id: true, restaurant_id: true, delivery_partner_id: true, status: true },
+        });
+        if (!order) {
+            res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+            return;
+        }
+        if (user.role === 'customer' && order.customer_id !== user.id) {
+            res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Access denied' } });
+            return;
+        }
+        const liveLoc = await getOrderLiveLocation(id);
+        const eta = await predictOrderEta(id).catch(() => null);
+        res.json({
+            success: true,
+            data: {
+                order_id: id,
+                status: order.status,
+                location: liveLoc,
+                live_eta_mins: eta?.live_eta_mins ?? liveLoc?.live_eta_mins ?? null,
+                eta_components: eta?.components ?? null,
+            },
+        });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load order location' } });
     }
 });
 export default router;

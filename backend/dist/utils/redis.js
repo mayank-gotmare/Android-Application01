@@ -1,10 +1,13 @@
 import { Redis } from 'ioredis';
+import { calculateDistanceKm } from './coordinates.js';
 /**
  * In-memory Redis substitute for tests and Redis-free development environments.
  */
 class MemoryRedis {
     store = new Map();
     hashStore = new Map();
+    geoStore = new Map();
+    zsetStore = new Map();
     async setex(key, seconds, value) {
         if (this.store.has(key)) {
             const existing = this.store.get(key);
@@ -102,6 +105,61 @@ class MemoryRedis {
         if (existing !== null) {
             await this.setex(key, seconds, existing);
         }
+    }
+    async setNxEx(key, seconds, value) {
+        const existing = await this.get(key);
+        if (existing !== null)
+            return false;
+        await this.setex(key, seconds, value);
+        return true;
+    }
+    async geoadd(key, lng, lat, member) {
+        let geo = this.geoStore.get(key);
+        if (!geo) {
+            geo = new Map();
+            this.geoStore.set(key, geo);
+        }
+        const existed = geo.has(member);
+        geo.set(member, { lat, lng });
+        return existed ? 0 : 1;
+    }
+    async geosearch(key, lng, lat, radiusKm) {
+        const geo = this.geoStore.get(key);
+        if (!geo)
+            return [];
+        const results = [];
+        for (const [member, coords] of geo.entries()) {
+            const dist = calculateDistanceKm(lat, lng, coords.lat, coords.lng);
+            if (dist !== null && dist <= radiusKm) {
+                results.push({ member, distanceKm: dist, lat: coords.lat, lng: coords.lng });
+            }
+        }
+        return results.sort((a, b) => a.distanceKm - b.distanceKm);
+    }
+    async zadd(key, score, member) {
+        let zset = this.zsetStore.get(key);
+        if (!zset) {
+            zset = new Map();
+            this.zsetStore.set(key, zset);
+        }
+        const existed = zset.has(member);
+        zset.set(member, score);
+        return existed ? 0 : 1;
+    }
+    async zrangebyscore(key, min, max) {
+        const zset = this.zsetStore.get(key);
+        if (!zset)
+            return [];
+        return Array.from(zset.entries())
+            .filter(([, score]) => score >= min && score <= max)
+            .sort((a, b) => a[1] - b[1])
+            .map(([member]) => member);
+    }
+    async zrem(key, member) {
+        const zset = this.zsetStore.get(key);
+        if (!zset)
+            return 0;
+        return zset.delete(member) ? 1 : 0;
     }
     on(event, cb) {
         if (event === 'connect') {
@@ -257,6 +315,81 @@ export const redisClient = {
             }
         }
         return memoryFallback.expire(key, seconds);
+    },
+    async setNxEx(key, seconds, value) {
+        if (liveRedis && redisReady) {
+            try {
+                const res = await liveRedis.set(key, value, 'EX', Math.max(1, Math.floor(seconds)), 'NX');
+                return res === 'OK';
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.setNxEx(key, seconds, value);
+    },
+    async geoadd(key, lng, lat, member) {
+        if (liveRedis && redisReady) {
+            try {
+                return Number(await liveRedis.geoadd(key, lng, lat, member));
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.geoadd(key, lng, lat, member);
+    },
+    async geosearch(key, lng, lat, radiusKm) {
+        if (liveRedis && redisReady) {
+            try {
+                const raw = await liveRedis.georadius(key, lng, lat, radiusKm, 'km', 'WITHDIST', 'WITHCOORD', 'ASC');
+                if (Array.isArray(raw)) {
+                    return raw.map((row) => ({
+                        member: String(row[0]),
+                        distanceKm: Number(row[1]),
+                        lng: Number(row[2]?.[0]),
+                        lat: Number(row[2]?.[1]),
+                    }));
+                }
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.geosearch(key, lng, lat, radiusKm);
+    },
+    async zadd(key, score, member) {
+        if (liveRedis && redisReady) {
+            try {
+                return Number(await liveRedis.zadd(key, score, member));
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.zadd(key, score, member);
+    },
+    async zrangebyscore(key, min, max) {
+        if (liveRedis && redisReady) {
+            try {
+                return await liveRedis.zrangebyscore(key, min, max);
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.zrangebyscore(key, min, max);
+    },
+    async zrem(key, member) {
+        if (liveRedis && redisReady) {
+            try {
+                return Number(await liveRedis.zrem(key, member));
+            }
+            catch {
+                // fallback below
+            }
+        }
+        return memoryFallback.zrem(key, member);
     },
     on(event, cb) {
         if (liveRedis) {

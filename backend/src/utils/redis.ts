@@ -1,4 +1,12 @@
 import { Redis } from 'ioredis';
+import { calculateDistanceKm } from './coordinates.js';
+
+export interface GeoMemberResult {
+  member: string;
+  distanceKm: number;
+  lat: number;
+  lng: number;
+}
 
 interface RedisLike {
   setex(key: string, seconds: number, value: string): Promise<unknown>;
@@ -10,6 +18,12 @@ interface RedisLike {
   hset?(key: string, data: Record<string, string>): Promise<unknown>;
   hgetall?(key: string): Promise<Record<string, string>>;
   hincrby?(key: string, field: string, increment: number): Promise<number>;
+  setNxEx?(key: string, seconds: number, value: string): Promise<boolean>;
+  geoadd?(key: string, lng: number, lat: number, member: string): Promise<number>;
+  geosearch?(key: string, lng: number, lat: number, radiusKm: number): Promise<GeoMemberResult[]>;
+  zadd?(key: string, score: number, member: string): Promise<number>;
+  zrangebyscore?(key: string, min: number, max: number): Promise<string[]>;
+  zrem?(key: string, member: string): Promise<number>;
   on(event: string, cb: (...args: any[]) => void): unknown;
 }
 
@@ -20,6 +34,8 @@ class MemoryRedis implements RedisLike {
   private store = new Map<string, { value: string; expiresAt: number; expiry: NodeJS.Timeout | null }>();
 
   private hashStore = new Map<string, Map<string, string>>();
+  private geoStore = new Map<string, Map<string, { lat: number; lng: number }>>();
+  private zsetStore = new Map<string, Map<string, number>>();
 
   async setex(key: string, seconds: number, value: string) {
     if (this.store.has(key)) {
@@ -123,6 +139,63 @@ class MemoryRedis implements RedisLike {
     if (existing !== null) {
       await this.setex(key, seconds, existing);
     }
+  }
+
+  async setNxEx(key: string, seconds: number, value: string): Promise<boolean> {
+    const existing = await this.get(key);
+    if (existing !== null) return false;
+    await this.setex(key, seconds, value);
+    return true;
+  }
+
+  async geoadd(key: string, lng: number, lat: number, member: string): Promise<number> {
+    let geo = this.geoStore.get(key);
+    if (!geo) {
+      geo = new Map();
+      this.geoStore.set(key, geo);
+    }
+    const existed = geo.has(member);
+    geo.set(member, { lat, lng });
+    return existed ? 0 : 1;
+  }
+
+  async geosearch(key: string, lng: number, lat: number, radiusKm: number): Promise<GeoMemberResult[]> {
+    const geo = this.geoStore.get(key);
+    if (!geo) return [];
+    const results: GeoMemberResult[] = [];
+    for (const [member, coords] of geo.entries()) {
+      const dist = calculateDistanceKm(lat, lng, coords.lat, coords.lng);
+      if (dist !== null && dist <= radiusKm) {
+        results.push({ member, distanceKm: dist, lat: coords.lat, lng: coords.lng });
+      }
+    }
+    return results.sort((a, b) => a.distanceKm - b.distanceKm);
+  }
+
+  async zadd(key: string, score: number, member: string): Promise<number> {
+    let zset = this.zsetStore.get(key);
+    if (!zset) {
+      zset = new Map();
+      this.zsetStore.set(key, zset);
+    }
+    const existed = zset.has(member);
+    zset.set(member, score);
+    return existed ? 0 : 1;
+  }
+
+  async zrangebyscore(key: string, min: number, max: number): Promise<string[]> {
+    const zset = this.zsetStore.get(key);
+    if (!zset) return [];
+    return Array.from(zset.entries())
+      .filter(([, score]) => score >= min && score <= max)
+      .sort((a, b) => a[1] - b[1])
+      .map(([member]) => member);
+  }
+
+  async zrem(key: string, member: string): Promise<number> {
+    const zset = this.zsetStore.get(key);
+    if (!zset) return 0;
+    return zset.delete(member) ? 1 : 0;
   }
 
   on(event: string, cb: (...args: any[]) => void) {
@@ -280,6 +353,90 @@ export const redisClient: RedisLike = {
       }
     }
     return memoryFallback.expire(key, seconds);
+  },
+
+  async setNxEx(key: string, seconds: number, value: string): Promise<boolean> {
+    if (liveRedis && redisReady) {
+      try {
+        const res = await liveRedis.set(key, value, 'EX', Math.max(1, Math.floor(seconds)), 'NX');
+        return res === 'OK';
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.setNxEx(key, seconds, value);
+  },
+
+  async geoadd(key: string, lng: number, lat: number, member: string): Promise<number> {
+    if (liveRedis && redisReady) {
+      try {
+        return Number(await liveRedis.geoadd(key, lng, lat, member));
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.geoadd(key, lng, lat, member);
+  },
+
+  async geosearch(key: string, lng: number, lat: number, radiusKm: number): Promise<GeoMemberResult[]> {
+    if (liveRedis && redisReady) {
+      try {
+        const raw: any = await (liveRedis as any).georadius(
+          key,
+          lng,
+          lat,
+          radiusKm,
+          'km',
+          'WITHDIST',
+          'WITHCOORD',
+          'ASC'
+        );
+        if (Array.isArray(raw)) {
+          return raw.map((row: any) => ({
+            member: String(row[0]),
+            distanceKm: Number(row[1]),
+            lng: Number(row[2]?.[0]),
+            lat: Number(row[2]?.[1]),
+          }));
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.geosearch(key, lng, lat, radiusKm);
+  },
+
+  async zadd(key: string, score: number, member: string): Promise<number> {
+    if (liveRedis && redisReady) {
+      try {
+        return Number(await liveRedis.zadd(key, score, member));
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.zadd(key, score, member);
+  },
+
+  async zrangebyscore(key: string, min: number, max: number): Promise<string[]> {
+    if (liveRedis && redisReady) {
+      try {
+        return await liveRedis.zrangebyscore(key, min, max);
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.zrangebyscore(key, min, max);
+  },
+
+  async zrem(key: string, member: string): Promise<number> {
+    if (liveRedis && redisReady) {
+      try {
+        return Number(await liveRedis.zrem(key, member));
+      } catch {
+        // fallback below
+      }
+    }
+    return memoryFallback.zrem(key, member);
   },
 
   on(event: string, cb: (...args: any[]) => void) {
