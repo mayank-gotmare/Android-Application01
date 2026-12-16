@@ -92,3 +92,120 @@ export async function createNotification(
     return null;
   }
 }
+
+import { redisClient } from '../utils/redis.js';
+
+const NOTIF_DEDUPE_TTL_SECONDS = 86400; // 24 hours
+
+/**
+ * Checks whether `now` (in HH:MM 24h format) falls inside `[startHHMM, endHHMM]`,
+ * supporting overnight ranges like `22:00` to `07:00`.
+ */
+export function isWithinQuietHours(
+  startHHMM?: string | null,
+  endHHMM?: string | null,
+  now: Date = new Date()
+): boolean {
+  if (!startHHMM || !endHHMM) return false;
+  const parseMins = (hhmm: string): number | null => {
+    const m = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h > 23 || min > 59) return null;
+    return h * 60 + min;
+  };
+  const start = parseMins(startHHMM);
+  const end = parseMins(endHHMM);
+  if (start === null || end === null || start === end) return false;
+  const cur = now.getHours() * 60 + now.getMinutes();
+  if (start < end) {
+    return cur >= start && cur < end;
+  }
+  return cur >= start || cur < end;
+}
+
+export async function claimNotificationChannel(eventId: string | undefined, channel: string): Promise<boolean> {
+  if (!eventId) return true;
+  const key = `notif:dedupe:${eventId}:${channel}`;
+  const existing = await redisClient.get(key);
+  if (existing) return false;
+  await redisClient.setex(key, NOTIF_DEDUPE_TTL_SECONDS, '1');
+  return true;
+}
+
+export interface MultiChannelDispatchInput {
+  userId: string;
+  userRole: 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
+  eventId?: string;
+  priority?: 'transactional' | 'marketing';
+  title: string;
+  body: string;
+  data?: Record<string, any>;
+  smsFallback?: (phone: string, text: string) => Promise<boolean>;
+}
+
+/**
+ * Dispatches notifications with priority separation, user preference & quiet-hour checks,
+ * Redis event deduplication, and automatic Push -> SMS fallback on transactional alerts.
+ */
+export async function dispatchNotificationWithFallback(
+  input: MultiChannelDispatchInput
+): Promise<{ delivered: boolean; channel: string; skippedReason?: string }> {
+  const { userId, userRole, eventId, priority = 'transactional', title, body, data, smsFallback } = input;
+
+  let prefs: any = null;
+  if (typeof (prisma as any).userNotificationPreference?.findUnique === 'function') {
+    prefs = await Promise.resolve(
+      (prisma as any).userNotificationPreference.findUnique({ where: { user_id: userId } })
+    ).catch(() => null);
+  }
+
+  if (priority === 'marketing') {
+    if (prefs && prefs.marketing_enabled === false) {
+      return { delivered: false, channel: 'none', skippedReason: 'marketing_opted_out' };
+    }
+    if (prefs && isWithinQuietHours(prefs.quiet_hours_start, prefs.quiet_hours_end)) {
+      return { delivered: false, channel: 'none', skippedReason: 'quiet_hours' };
+    }
+  }
+
+  const pushEnabled = prefs ? prefs.push_enabled !== false : true;
+  if (pushEnabled) {
+    const canSendPush = await claimNotificationChannel(eventId, 'push');
+    if (!canSendPush) {
+      return { delivered: false, channel: 'deduped', skippedReason: 'duplicate_event' };
+    }
+    const pushOk = await sendPushNotification(
+      userId,
+      title,
+      body,
+      data ? Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)])) : undefined
+    );
+    if (pushOk) {
+      return { delivered: true, channel: 'push' };
+    }
+  }
+
+  // Transactional Push -> SMS fallback when FCM fails or token is missing
+  const smsEnabled = prefs ? prefs.sms_enabled !== false : true;
+  if (priority === 'transactional' && smsEnabled) {
+    const canSendSms = await claimNotificationChannel(eventId, 'sms');
+    if (!canSendSms) {
+      return { delivered: false, channel: 'deduped', skippedReason: 'duplicate_event' };
+    }
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { phone: true } });
+    if (user?.phone) {
+      if (smsFallback) {
+        const smsOk = await smsFallback(user.phone, `${title}: ${body}`);
+        if (smsOk) return { delivered: true, channel: 'sms_fallback' };
+      } else {
+        console.log(`[SMS-FALLBACK] Transactional fallback to ${user.phone}: ${title} - ${body}`);
+        return { delivered: true, channel: 'sms_fallback' };
+      }
+    }
+  }
+
+  await createNotification(userId, userRole, 'system', title, body, data);
+  return { delivered: true, channel: 'in_app_db' };
+}

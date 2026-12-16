@@ -112,3 +112,38 @@ export function attachNotificationListeners(options: {
     responseSub.remove();
   };
 }
+
+/**
+ * Displays a sticky ongoing Android notification for active order tracking progress.
+ */
+export async function showActiveOrderOngoingNotification(params: {
+  orderId: string;
+  title: string;
+  body: string;
+}): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    ensureNotificationHandlerConfigured();
+    await Notifications.scheduleNotificationAsync({
+      identifier: `order-ongoing-${params.orderId}`,
+      content: {
+        title: params.title,
+        body: params.body,
+        sticky: true,
+        data: { orderId: params.orderId, screen: 'order_tracking' },
+      },
+      trigger: null,
+    });
+  } catch {
+    // Non-fatal in Expo Go / headless environments
+  }
+}
+
+export async function dismissActiveOrderOngoingNotification(orderId: string): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    await Notifications.dismissNotificationAsync(`order-ongoing-${orderId}`);
+  } catch {
+    // Non-fatal
+  }
+}

@@ -44,6 +44,8 @@ export declare function findRestaurantPartner(user: PartnerIdentity): Promise<{
         location_set_at: Date | null;
         location_set_by: string | null;
         is_open: boolean;
+        busy_mode: boolean;
+        pos_webhook_url: string | null;
         commission_rate: import("@prisma/client-runtime-utils").Decimal;
         subscription_plan: import("@prisma/client").$Enums.SubscriptionPlan;
         avg_preparation_time_mins: number | null;
@@ -112,6 +114,8 @@ export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promis
             location_set_at: Date | null;
             location_set_by: string | null;
             is_open: boolean;
+            busy_mode: boolean;
+            pos_webhook_url: string | null;
             commission_rate: import("@prisma/client-runtime-utils").Decimal;
             subscription_plan: import("@prisma/client").$Enums.SubscriptionPlan;
             avg_preparation_time_mins: number | null;

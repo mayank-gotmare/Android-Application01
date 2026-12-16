@@ -438,8 +438,35 @@ Indexes: `(status, created_at)`, `(aggregate_type, aggregate_id)`.
 | `updated_at` | TIMESTAMPTZ | DEFAULT now(), auto-update | |
 
 - `addresses`: added nullable `zone_id` (UUID FK → `delivery_zones.id`) and `geohash` (`VARCHAR(12)`).
-- `restaurants`: added nullable `zone_id` (UUID FK → `delivery_zones.id`), `geohash` (`VARCHAR(12)`), `avg_rating` (`DECIMAL(3,2) DEFAULT 0`), `rating_count` (`INT DEFAULT 0`), and `menu_version` (`INT DEFAULT 1`, Phase 3).
-- `orders`: added nullable `quote_id` (`VARCHAR(64)`) and `payment_gateway` (`VARCHAR(32)`) (Phase 3).
+- `restaurants`: added nullable `zone_id` (UUID FK → `delivery_zones.id`), `geohash` (`VARCHAR(12)`), `avg_rating` (`DECIMAL(3,2) DEFAULT 0`), `rating_count` (`INT DEFAULT 0`), `menu_version` (`INT DEFAULT 1`, Phase 3), `busy_mode` (`BOOLEAN DEFAULT false`, Phase 4), and `pos_webhook_url` (`TEXT`, Phase 4).
+- `orders`: added nullable `quote_id` (`VARCHAR(64)`), `payment_gateway` (`VARCHAR(32)`) (Phase 3), and `version` (`INT DEFAULT 1`, Phase 4).
+
+---
+
+### `order_status_history` — Append-Only Order Transition Ledger (Phase 4)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `order_id` | UUID | FK → orders.id | Indexed `(order_id, created_at)` |
+| `from_status` | OrderStatus | NULLABLE | |
+| `to_status` | OrderStatus | NOT NULL | |
+| `actor_id` | UUID | NULLABLE | |
+| `actor_role` | VARCHAR(32) | NOT NULL | `customer`, `restaurant_partner`, `delivery_partner`, `admin`, `system` |
+| `reason` | TEXT | NULLABLE | |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+---
+
+### `user_notification_preferences` — Multi-Channel Notification Preferences (Phase 4)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `user_id` | UUID | PK, FK → users.id | |
+| `push_enabled` | BOOLEAN | DEFAULT true | |
+| `sms_enabled` | BOOLEAN | DEFAULT true | |
+| `marketing_enabled` | BOOLEAN | DEFAULT true | |
+| `quiet_hours_start` | VARCHAR(5) | NULLABLE | `HH:MM` 24h |
+| `quiet_hours_end` | VARCHAR(5) | NULLABLE | `HH:MM` 24h |
+| `updated_at` | TIMESTAMPTZ | DEFAULT now(), auto-update | |
 
 ---
 

@@ -24,8 +24,10 @@ export const payoutQueue = new Queue('delivery-payout');
 // SMS Queue: Handles asynchronous Auth and Delivery SMS sending
 export const smsQueue = new Queue('sms');
 
-// Notification Queue: Handles Push Notifications (FCM) and DB Notifications
+// Notification Queues: Priority separation (Transactional vs Marketing)
 export const notificationQueue = new Queue('notification');
+export const transactionalNotificationQueue = new Queue('notif-transactional');
+export const marketingNotificationQueue = new Queue('notif-marketing');
 
 // WhatsApp order alerts: provider calls run in a worker.
 export const whatsappQueue = new Queue('whatsapp-alert');

@@ -230,8 +230,9 @@ model User {
   admin_audit_logs     AdminAuditLog[]
   favorites            UserFavorite[]
   delivery_partner     DeliveryPartner?
-  approved_restaurants Restaurant[]       @relation("RestaurantApprover")
-  refresh_tokens       RefreshToken[]
+  approved_restaurants    Restaurant[]                @relation("RestaurantApprover")
+  refresh_tokens          RefreshToken[]
+  notification_preference UserNotificationPreference?
 
   @@map("users")
 }
@@ -301,6 +302,8 @@ model Restaurant {
   location_set_at           DateTime?          @db.Timestamptz
   location_set_by           String?            @db.Uuid
   is_open                   Boolean            @default(false)
+  busy_mode                 Boolean            @default(false)
+  pos_webhook_url           String?
   commission_rate           Decimal            @db.Decimal(5, 2)
   subscription_plan         SubscriptionPlan   @default(starter)
   avg_preparation_time_mins Int?
@@ -573,6 +576,7 @@ model Order {
   cancelled_by              CancelledBy?
   cancellation_reason       String?
   delivery_otp              String?         @db.VarChar(4)
+  version                   Int             @default(1)
   created_at                DateTime        @default(now()) @db.Timestamptz
   updated_at                DateTime        @default(now()) @updatedAt @db.Timestamptz
 
@@ -588,6 +592,7 @@ model Order {
   support_tickets     SupportTicket[]
   delivery_assignment DeliveryAssignment?
   whatsapp_alerts     WhatsAppNotificationLog[]
+  status_history      OrderStatusHistory[]
 
   @@index([customer_id, created_at])
   @@index([restaurant_id, status])
@@ -888,4 +893,34 @@ model BulkImportJob {
 
   @@index([restaurant_id, created_at])
   @@map("bulk_import_jobs")
+}
+
+model OrderStatusHistory {
+  id          String       @id @default(uuid()) @db.Uuid
+  order_id    String       @db.Uuid
+  from_status OrderStatus?
+  to_status   OrderStatus
+  actor_id    String?      @db.Uuid
+  actor_role  String       @db.VarChar(32)
+  reason      String?
+  created_at  DateTime     @default(now()) @db.Timestamptz
+
+  order Order @relation(fields: [order_id], references: [id], onDelete: Cascade)
+
+  @@index([order_id, created_at])
+  @@map("order_status_history")
+}
+
+model UserNotificationPreference {
+  user_id           String   @id @db.Uuid
+  push_enabled      Boolean  @default(true)
+  sms_enabled       Boolean  @default(true)
+  marketing_enabled Boolean  @default(true)
+  quiet_hours_start String?  @db.VarChar(5)
+  quiet_hours_end   String?  @db.VarChar(5)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("user_notification_preferences")
 }

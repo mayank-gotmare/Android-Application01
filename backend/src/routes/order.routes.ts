@@ -24,6 +24,8 @@ import {
 } from '../services/pricing.service.js';
 import { paymentRouter } from '../services/paymentRouter.service.js';
 import { adjustStockHash } from '../services/menuCache.service.js';
+import { transitionOrderStatus, OrderTransitionError } from '../services/orderStateMachine.service.js';
+import { scheduleOrderAckAndTimeout, dispatchPosWebhook } from '../jobs/delayQueue.js';
 
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
@@ -648,7 +650,13 @@ router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (re
     }
 
     const timeoutMins = parseInt(configMap['ORDER_ACCEPT_TIMEOUT_MINS'] || '5');
-    await scheduleOrderTimeout(order.id, timeoutMins * 60 * 1000);
+    await scheduleOrderAckAndTimeout(order.id, timeoutMins);
+    void dispatchPosWebhook(restaurant_id, 'order.placed', {
+      orderId: order.id,
+      totalAmount: total_amount,
+      paymentMethod: resolvedPaymentMethod,
+      items: orderItemsData,
+    });
 
     res.status(201).json({
       success: true,
@@ -1135,67 +1143,7 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
 
     setLogContext({ orderId: order.id });
 
-    // BUG-002 Fix: Strict State Machine & Authorization
-    const allowedTransitions: Record<string, string[]> = {
-      pending: ['restaurant_confirmed', 'cancelled', 'rejected'],
-      restaurant_confirmed: ['preparing', 'ready', 'cancelled'],
-      preparing: ['ready', 'cancelled'],
-      ready: ['rider_assigned', 'picked_up'], // system/rider claims ready order
-      rider_assigned: ['preparing', 'ready', 'picked_up', 'cancelled'], // supports early rider claim while preparing
-      picked_up: ['out_for_delivery', 'delivered'],
-      out_for_delivery: ['delivered'],
-      delivered: [],
-      cancelled: [],
-      rejected: []
-    };
-
-    if (!allowedTransitions[order.status]?.includes(status)) {
-      res.status(400).json({ success: false, error: { code: 'INVALID_TRANSITION', message: `Cannot transition order from ${order.status} to ${status}` } });
-      return;
-    }
-
-    const transition = `${order.status}->${status}`;
-    let allowedActors: string[] = [];
-    if (status === 'cancelled') {
-      allowedActors = ['restaurant_partner', 'admin', 'customer'];
-    } else if (status === 'rejected') {
-      allowedActors = ['restaurant_partner', 'admin'];
-    } else if (['restaurant_confirmed', 'preparing', 'ready'].includes(status)) {
-      allowedActors = ['restaurant_partner', 'admin'];
-    } else if (['rider_assigned'].includes(status)) {
-      allowedActors = ['admin']; // Usually system, but admin can manually assign
-    } else if (['picked_up', 'out_for_delivery', 'delivered'].includes(status)) {
-      allowedActors = ['delivery_partner', 'admin'];
-    }
-
-    if (!allowedActors.includes(user.role)) {
-      res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: `Role ${user.role} cannot change status to ${status}` } });
-      return;
-    }
-
-    if (
-      order.payment_method !== 'cod' &&
-      order.payment_status !== 'success' &&
-      !['cancelled', 'rejected'].includes(status) &&
-      user.role !== 'admin'
-    ) {
-      res.status(400).json({
-        success: false,
-        error: { code: 'PAYMENT_PENDING', message: 'Cannot confirm or process an unpaid online order before payment succeeds.' },
-      });
-      return;
-    }
-
-    // Customers may cancel only before preparation begins (pending / pre-preparation restaurant_confirmed)
-    if (user.role === 'customer' && (status !== 'cancelled' || !['pending', 'restaurant_confirmed'].includes(order.status))) {
-      res.status(403).json({
-        success: false,
-        error: { code: 'FORBIDDEN', message: 'Orders can only be cancelled before the restaurant begins preparation.' },
-      });
-      return;
-    }
-
-    // Delivery OTP Enforcement with brute-force lockout
+    // Delivery OTP Enforcement with brute-force lockout before committing transition
     if (status === 'delivered') {
       const otpCheck = await verifyDeliveryOtpWithLockout(order.id, order.delivery_otp, req.body?.otp);
       if (!otpCheck.ok) {
@@ -1207,25 +1155,17 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       }
     }
 
-    const updated = await prisma.order.update({
-      where: { id: id as string },
-      data: {
-        status,
+    const updated = await transitionOrderStatus({
+      order,
+      toStatus: status,
+      actorId: user.id,
+      actorRole: user.role,
+      reason: cancellation_reason || null,
+      expectedVersion: req.body?.version !== undefined ? Number(req.body.version) : undefined,
+      extraData: {
         ...(status === 'delivered' && order.payment_method === 'cod' ? { payment_status: 'success' } : {}),
         cancellation_reason: cancellation_reason || null,
-        cancelled_by: status === 'cancelled' ? (user.role === 'restaurant_partner' ? 'restaurant' : user.role === 'admin' ? 'admin' : 'customer') : null
-      }
-    });
-
-    await enqueueOutboxEvent(prisma, {
-      aggregateType: 'Order',
-      aggregateId: updated.id,
-      topic: 'order.status_changed',
-      payload: {
-        fromStatus: order.status,
-        toStatus: updated.status,
-        actorId: user.id,
-        actorRole: user.role,
+        cancelled_by: status === 'cancelled' ? (user.role === 'restaurant_partner' ? 'restaurant' : user.role === 'admin' ? 'admin' : 'customer') : null,
       },
     });
 
@@ -1358,10 +1298,84 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       if (deliveryPartner) io.to(`delivery_partner_${deliveryPartner.user_id}`).emit(`order:${updated.status}`, payload);
     }
     io.to('admin').emit(`order:${updated.status}`, payload);
+    void dispatchPosWebhook(order.restaurant_id, 'order.status_changed', {
+      orderId: updated.id,
+      status: updated.status,
+      version: updated.version,
+    });
 
     res.json({ success: true, data: stripOrderSensitiveFields(updated, user.role) });
   } catch (error) {
+    if (error instanceof OrderTransitionError) {
+      res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update status' } });
+  }
+});
+
+// POST /api/orders/:id/items/:itemId/out-of-stock — notify customer for substitution/partial refund
+router.post('/:id/items/:itemId/out-of-stock', authorizeRole(['restaurant_partner', 'admin']), async (req: Request, res: Response) => {
+  const id = String(req.params.id || '');
+  const itemId = String(req.params.itemId || '');
+  const user = req.user as any;
+
+  try {
+    let whereClause: any = { id };
+    if (user.role === 'restaurant_partner') {
+      const partner = await findRestaurantPartner(user);
+      if (!partner) {
+        res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a valid restaurant partner' } });
+        return;
+      }
+      whereClause.restaurant_id = partner.restaurant_id;
+    }
+
+    const order = await prisma.order.findFirst({
+      where: whereClause,
+      include: { order_items: true },
+    });
+    if (!order) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+      return;
+    }
+
+    const affectedItem = (order.order_items || []).find((oi: any) => oi.menu_item_id === itemId || oi.id === itemId);
+    if (!affectedItem) {
+      res.status(404).json({ success: false, error: { code: 'ITEM_NOT_FOUND', message: 'Order item not found' } });
+      return;
+    }
+
+    await prisma.menuItem.updateMany({
+      where: { id: affectedItem.menu_item_id, restaurant_id: order.restaurant_id },
+      data: { is_available: false },
+    });
+
+    const io = getIO();
+    const oosPayload = {
+      orderId: order.id,
+      menuItemId: affectedItem.menu_item_id,
+      itemName: affectedItem.name_snapshot,
+      action: req.body?.action || 'substitution_or_partial_refund',
+      note: req.body?.note || `${affectedItem.name_snapshot} is out of stock.`,
+    };
+    io.to(`customer_${order.customer_id}`).emit('order:item_out_of_stock', oosPayload);
+    io.to('admin').emit('order:item_out_of_stock', oosPayload);
+
+    await notificationQueue.add('notify-oos', {
+      userId: order.customer_id,
+      userRole: 'customer',
+      type: 'both',
+      title: 'Item Out of Stock',
+      body: `${affectedItem.name_snapshot} is currently unavailable. Please confirm a substitution or partial refund.`,
+      data: { orderId: order.id, menuItemId: affectedItem.menu_item_id },
+      priority: 'transactional',
+    });
+
+    res.json({ success: true, data: oosPayload });
+  } catch (err) {
+    console.error('[Order OOS] Error:', err);
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to flag item out of stock' } });
   }
 });
 

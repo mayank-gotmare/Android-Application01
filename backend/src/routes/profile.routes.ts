@@ -336,4 +336,49 @@ router.put('/hours', async (req: Request, res: Response) => {
   }
 });
 
+// ─── PATCH /api/profile/busy-mode ─────────────────────────────────────────────
+
+router.patch('/busy-mode', async (req: Request, res: Response) => {
+  const restaurant_id = (req as any).restaurant_id;
+  const busyMode = Boolean(req.body?.busy_mode);
+  const prepOverride =
+    req.body?.prep_time_override_mins !== undefined
+      ? Math.max(5, Math.min(180, Number(req.body.prep_time_override_mins)))
+      : undefined;
+
+  try {
+    const updated = await prisma.restaurant.update({
+      where: { id: restaurant_id },
+      data: {
+        busy_mode: busyMode,
+        ...(prepOverride !== undefined && Number.isFinite(prepOverride)
+          ? { avg_preparation_time_mins: prepOverride }
+          : {}),
+      },
+      select: { id: true, is_open: true, busy_mode: true, avg_preparation_time_mins: true },
+    });
+
+    await updateLiveRestaurantFlags(restaurant_id, {
+      is_open: updated.is_open,
+      busy_mode: updated.busy_mode,
+      prep_time_override: updated.avg_preparation_time_mins ?? undefined,
+    });
+
+    await enqueueOutboxEvent(prisma, {
+      aggregateType: 'Restaurant',
+      aggregateId: restaurant_id,
+      topic: 'restaurant.updated',
+      payload: {
+        busy_mode: updated.busy_mode,
+        prep_time_override_mins: updated.avg_preparation_time_mins,
+      },
+    }).catch(() => undefined);
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    console.error('[Profile Busy Mode] Error:', error);
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update busy mode' } });
+  }
+});
+
 export default router;

@@ -10,4 +10,29 @@ export declare function createNotification(recipientId: string, recipientType: '
     body: string;
     is_read: boolean;
 }>;
+/**
+ * Checks whether `now` (in HH:MM 24h format) falls inside `[startHHMM, endHHMM]`,
+ * supporting overnight ranges like `22:00` to `07:00`.
+ */
+export declare function isWithinQuietHours(startHHMM?: string | null, endHHMM?: string | null, now?: Date): boolean;
+export declare function claimNotificationChannel(eventId: string | undefined, channel: string): Promise<boolean>;
+export interface MultiChannelDispatchInput {
+    userId: string;
+    userRole: 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
+    eventId?: string;
+    priority?: 'transactional' | 'marketing';
+    title: string;
+    body: string;
+    data?: Record<string, any>;
+    smsFallback?: (phone: string, text: string) => Promise<boolean>;
+}
+/**
+ * Dispatches notifications with priority separation, user preference & quiet-hour checks,
+ * Redis event deduplication, and automatic Push -> SMS fallback on transactional alerts.
+ */
+export declare function dispatchNotificationWithFallback(input: MultiChannelDispatchInput): Promise<{
+    delivered: boolean;
+    channel: string;
+    skippedReason?: string;
+}>;
 //# sourceMappingURL=notification.service.d.ts.map
