@@ -22,6 +22,7 @@ import { transitionOrderStatus, OrderTransitionError } from '../services/orderSt
 import { scheduleOrderAckAndTimeout, dispatchPosWebhook } from '../jobs/delayQueue.js';
 import { getOrderLiveLocation } from '../services/trackingConsumer.js';
 import { predictOrderEta } from '../services/eta.service.js';
+import { getAccountStatement, recordOrderDeliverySettlementLedger } from '../services/ledger.service.js';
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
 const razorpay = new Razorpay({
@@ -964,13 +965,15 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
                 is_paid_to_restaurant
             };
         });
+        const ledger_statement = await getAccountStatement(`rest_payable:${partner.restaurant_id}`).catch(() => null);
         res.json({
             success: true,
             data: {
                 total_earnings: Number(total_earnings.toFixed(2)),
                 pending_payout: Number(pending_payout.toFixed(2)),
                 total_completed_orders: orders.length,
-                transactions
+                transactions,
+                ledger_statement,
             }
         });
     }
@@ -1115,6 +1118,9 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
             }
             await adjustStockHash(order.restaurant_id, (order.order_items || []).map((oi) => ({ menu_item_id: oi.menu_item_id, delta: oi.quantity })));
             await releaseCouponBudget(order.coupon_id);
+        }
+        if (status === 'delivered') {
+            await recordOrderDeliverySettlementLedger(order, Number(order.delivery_fee || 0)).catch(() => undefined);
         }
         // Safe refund — queued to worker so it doesn't block API
         if ((status === 'cancelled' || status === 'rejected') && updated.payment_status === 'success' && updated.razorpay_payment_id) {

@@ -437,6 +437,7 @@ Indexes: `(status, created_at)`, `(aggregate_type, aggregate_id)`.
 | `created_at` | TIMESTAMPTZ | DEFAULT now() | |
 | `updated_at` | TIMESTAMPTZ | DEFAULT now(), auto-update | |
 
+- `users`: added `admin_permissions` (`TEXT[] DEFAULT []`, Phase 6) for granular ops RBAC (`support_agent`, `finance_ops`, `catalog_ops`, `super_admin`).
 - `addresses`: added nullable `zone_id` (UUID FK → `delivery_zones.id`) and `geohash` (`VARCHAR(12)`).
 - `restaurants`: added nullable `zone_id` (UUID FK → `delivery_zones.id`), `geohash` (`VARCHAR(12)`), `avg_rating` (`DECIMAL(3,2) DEFAULT 0`), `rating_count` (`INT DEFAULT 0`), `menu_version` (`INT DEFAULT 1`, Phase 3), `busy_mode` (`BOOLEAN DEFAULT false`, Phase 4), and `pos_webhook_url` (`TEXT`, Phase 4).
 - `orders`: added nullable `quote_id` (`VARCHAR(64)`), `payment_gateway` (`VARCHAR(32)`) (Phase 3), and `version` (`INT DEFAULT 1`, Phase 4).
@@ -467,6 +468,12 @@ Indexes: `(status, created_at)`, `(aggregate_type, aggregate_id)`.
 | `quiet_hours_start` | VARCHAR(5) | NULLABLE | `HH:MM` 24h |
 | `quiet_hours_end` | VARCHAR(5) | NULLABLE | `HH:MM` 24h |
 | `updated_at` | TIMESTAMPTZ | DEFAULT now(), auto-update | |
+
+---
+
+### `ledger_accounts` & `ledger_entries` — Double-Entry Financial Ledger (Phase 6)
+- `ledger_accounts`: `id` (UUID PK), `account_code` (VARCHAR(100) UNIQUE, e.g. `customer_escrow`, `rest_payable:<uuid>`, `rider_payable:<uuid>`, `platform_rev`, `tax_payable`), `owner_type`, `owner_id`, `currency` (`INR`), `created_at`.
+- `ledger_entries`: `id` (UUID PK), `txn_id` (UUID indexed), `account_id` (FK → `ledger_accounts.id`), `order_id` (UUID indexed), `debit` (`DECIMAL(12,2)`), `credit` (`DECIMAL(12,2)`), `entry_type`, `description`, `created_at`. Invariant: `SUM(debit) == SUM(credit)` per `txn_id`.
 
 ---
 

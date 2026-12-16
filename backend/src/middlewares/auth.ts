@@ -38,3 +38,26 @@ export const authorizeRole = (allowedRoles: string[]) => {
     next();
   };
 };
+
+/**
+ * Granular admin RBAC middleware (`support_agent`, `finance_ops`, `catalog_ops`, `super_admin`).
+ * Legacy admin accounts with empty `admin_permissions` default to `super_admin`.
+ */
+export const authorizePermission = (requiredPermission: string) => {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const user = req.user as any;
+    if (!user || user.role !== 'admin') {
+      res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Admin access required' } });
+      return;
+    }
+    const perms: string[] = Array.isArray(user.admin_permissions) ? user.admin_permissions : [];
+    if (perms.length === 0 || perms.includes('super_admin') || perms.includes(requiredPermission)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: `Missing required admin permission: ${requiredPermission}` },
+    });
+  };
+};

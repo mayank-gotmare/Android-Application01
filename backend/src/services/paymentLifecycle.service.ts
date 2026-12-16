@@ -5,6 +5,7 @@ import { cancelOrderTimeout, assignmentQueue, notificationQueue, refundQueue } f
 import { enqueueWhatsAppAlerts } from './whatsapp.service.js';
 import { findRestaurantUserByRestaurantId } from '../utils/restaurantPartner.js';
 import { enqueueOutboxEvent } from '../utils/outbox.js';
+import { recordOrderCaptureLedger } from './ledger.service.js';
 
 export function isRazorpayConfigured(): boolean {
   return Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
@@ -103,6 +104,7 @@ export async function confirmPaidOrder(params: {
       },
     });
     await cancelOrderTimeout(order.id);
+    await recordOrderCaptureLedger(order).catch(() => undefined);
 
     if (!order.delivery_partner_id) {
       await assignmentQueue.add('assign-partner', { orderId: order.id });

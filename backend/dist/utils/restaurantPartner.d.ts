@@ -153,6 +153,7 @@ export declare function findRestaurantPartnerUser(user: PartnerIdentity): Promis
         profile_photo_url: string | null;
         dob: Date | null;
         fcm_token: string | null;
+        admin_permissions: string[];
         updated_at: Date;
     };
 }>;
@@ -167,6 +168,7 @@ export declare function findRestaurantUserByRestaurantId(restaurantId: string): 
     profile_photo_url: string | null;
     dob: Date | null;
     fcm_token: string | null;
+    admin_permissions: string[];
     updated_at: Date;
 }>;
 export {};

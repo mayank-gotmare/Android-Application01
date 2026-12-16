@@ -1,5 +1,7 @@
 import { Router } from 'express';
-import { authenticate, authorizeRole } from '../middlewares/auth.js';
+import { authenticate, authorizeRole, authorizePermission } from '../middlewares/auth.js';
+import { invalidateConfigCache } from '../utils/configCache.js';
+import { runFinanceReconciliationOnce } from '../jobs/financeReconciler.js';
 import { prisma } from '../utils/prisma.js';
 import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
 import multer from 'multer';
@@ -36,6 +38,10 @@ const ALLOWED_CONFIG_KEYS = new Set([
     'FREE_DELIVERY_ENABLED',
     'LAUNCH_DAY_END_DATE',
     'WHATSAPP_ALERT_RECIPIENTS',
+    'SHED_RECOMMENDATIONS',
+    'DISABLE_COD',
+    'DISABLE_ONLINE_PAYMENTS',
+    'SURGE_OVERRIDE',
 ]);
 function validateAdminConfigValue(key, value) {
     if (!ALLOWED_CONFIG_KEYS.has(key)) {
@@ -49,7 +55,7 @@ function validateAdminConfigValue(key, value) {
         }
         return { valid: true, normalized: String(n) };
     }
-    if (['ONLINE_PAYMENT_ENABLED', 'FREE_DELIVERY_ENABLED'].includes(key)) {
+    if (['ONLINE_PAYMENT_ENABLED', 'FREE_DELIVERY_ENABLED', 'SHED_RECOMMENDATIONS', 'DISABLE_COD', 'DISABLE_ONLINE_PAYMENTS'].includes(key)) {
         const lower = raw.toLowerCase();
         if (!['true', 'false', '1', '0', 'on', 'off'].includes(lower)) {
             return { valid: false, error: `${key} must be a boolean string ("true" or "false").` };
@@ -338,7 +344,7 @@ router.get('/launch-status', async (_req, res) => {
     }
 });
 // PUT /admin/config (whitelisted keys & typed values only)
-router.put('/config', async (req, res) => {
+router.put('/config', authorizePermission('super_admin'), async (req, res) => {
     const adminId = req.user.id;
     const { configs } = req.body;
     if (!Array.isArray(configs) || configs.length === 0) {
@@ -372,6 +378,7 @@ router.put('/config', async (req, res) => {
                 details: { keys_updated: normalizedConfigs.map(c => c.key) }
             }
         });
+        await invalidateConfigCache(Object.fromEntries(normalizedConfigs.map(c => [c.key, c.value])));
         res.json({ success: true, data: updated });
     }
     catch (error) {
@@ -798,7 +805,7 @@ router.post('/payouts/:id/retry', async (req, res) => {
 });
 // ─── FAILED REFUNDS MANAGEMENT ────────────────────────────────────────────────
 // GET /admin/refunds/failed — surface orders whose Razorpay refund failed
-router.get('/refunds/failed', async (_req, res) => {
+router.get('/refunds/failed', authorizePermission('finance_ops'), async (_req, res) => {
     try {
         const orders = await prisma.order.findMany({
             where: { refund_status: 'refund_failed' },
@@ -819,8 +826,18 @@ router.get('/refunds/failed', async (_req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch failed refunds' } });
     }
 });
+// GET /admin/ledger/reconcile — 3-way finance reconciliation report
+router.get('/ledger/reconcile', authorizePermission('finance_ops'), async (_req, res) => {
+    try {
+        const report = await runFinanceReconciliationOnce();
+        res.json({ success: true, data: report });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to run finance reconciliation' } });
+    }
+});
 // POST /admin/refunds/:id/retry — re-queue a failed refund
-router.post('/refunds/:id/retry', async (req, res) => {
+router.post('/refunds/:id/retry', authorizePermission('finance_ops'), async (req, res) => {
     const orderId = req.params.id;
     try {
         const order = await prisma.order.findUnique({ where: { id: orderId } });

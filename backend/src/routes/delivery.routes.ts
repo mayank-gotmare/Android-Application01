@@ -14,6 +14,7 @@ import { parseOptionalCoordinates } from '../utils/coordinates.js';
 import { redisClient } from '../utils/redis.js';
 import { ingestRiderLocationBatch, setRiderActiveOrder, clearRiderActiveOrder } from '../services/trackingConsumer.js';
 import { resolveZoneForCoordinates } from '../services/geo.service.js';
+import { getAccountStatement } from '../services/ledger.service.js';
 import multer from 'multer';
 
 const upload = multer({
@@ -816,6 +817,8 @@ router.get('/earnings', async (req: Request, res: Response) => {
       }
     });
 
+    const ledger_statement = await getAccountStatement(`rider_payable:${partner.id}`).catch(() => null);
+
     res.json({
       success: true,
       data: {
@@ -823,7 +826,8 @@ router.get('/earnings', async (req: Request, res: Response) => {
         week: { earnings: Number(weekAgg._sum.earning_amount || 0), deliveries: weekAgg._count },
         month: { earnings: Number(monthAgg._sum.earning_amount || 0), deliveries: monthAgg._count },
         allTime: { earnings: Number(totalAgg._sum.earning_amount || 0), deliveries: totalAgg._count },
-        chartData: Object.keys(dailyData).sort().map(date => ({ date, ...dailyData[date] }))
+        chartData: Object.keys(dailyData).sort().map(date => ({ date, ...dailyData[date] })),
+        ledger_statement,
       }
     });
   } catch (error) {
