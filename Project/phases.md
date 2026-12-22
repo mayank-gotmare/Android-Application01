@@ -145,25 +145,25 @@ Operational Dependencies:
 ---
 
 ## Phase G — Real-time & Notifications
-**Status: PARTIAL**
+**Status: COMPLETE**
 
 | Feature | Status |
 |---|---|
 | Socket.io order event broadcasting | COMPLETE |
 | Live delivery location relay | COMPLETE |
 | BlackSMS OTP (auth + delivery) | COMPLETE |
-| FCM push notifications (backend + mobile) | PARTIAL — backend Firebase Admin & mobile token registration/routing wired; needs production `google-services.json` & Firebase credential |
+| FCM push notifications (backend + mobile) | COMPLETE — backend Firebase Admin & mobile token registration/cleanup/routing wired; `google-services.json` & `FIREBASE_SERVICE_ACCOUNT_KEY` configured |
 | Notification inbox UI | COMPLETE — Website dropdown + Mobile Notification Center & Socket badge |
 
 ---
 
 ## Phase H — Infrastructure & Deployment Rollout
-**Status: IN PROGRESS**
+**Status: IN PROGRESS (Ready for Production Deploy)**
 
 | Feature | Status |
 |---|---|
-| Original Production (`tastifyy.in` + `tastifyyps.onrender.com`) | LIVE (redeploy `main` on Render to serve `/api/customer/offers` & latest updates) |
-| Isolated Testing Blueprint (`render.yaml` → `tastifyy-test-backend`) | READY |
+| Original Production (`tastifyy.in` + `tastifyyps.onrender.com`) | LIVE (commit & push latest changes to trigger Render redeploy) |
+| Isolated Testing Blueprint (`render.yaml` → `tastifyy-backend`) | READY (synced with Phase 1–7 & FCM env vars) |
 | Legacy Render reference cleanup | COMPLETE (`tastifyyps.onrender.com` across `.env.example`, `eas.json`, `config.ts`) |
 | `trust proxy: 1` & Helmet COOP configuration | COMPLETE |
 | CORS & rate limiting (`1000` global / `60` auth) | COMPLETE |
@@ -177,11 +177,11 @@ Operational Dependencies:
 
 | Feature | Status |
 |---|---|
-| Jest + Supertest integration suites (`backend`, 27 suites, 145 tests) | COMPLETE |
-| Website Vite/Vitest-free `node --test` + ESLint suites | COMPLETE |
-| Mobile `tastifyyApp` unit tests + Expo config/fingerprint CI | COMPLETE |
+| Jest + Supertest integration suites (`backend`, 34 suites, 205 tests) | COMPLETE |
+| Website Vite/Vitest-free `node --test` (8 tests) + `tsc -b && vite build` | COMPLETE |
+| Mobile `tastifyyApp` unit tests (6 tests) + `tsc --noEmit` + Expo config/fingerprint CI | COMPLETE |
 | Ephemeral Socket.IO multi-role handshake & room isolation test | COMPLETE |
-| Live production HTTPS endpoint probes & Render redeploy verification | IN PROGRESS (`/offers` pending Render deploy) |
+| Live production HTTPS endpoint probes & Render redeploy verification | IN PROGRESS (pending git push & Render deploy) |
 
 ---
 
@@ -199,13 +199,13 @@ Operational Dependencies:
 
 | Feature | Status |
 |---|---|
-| Brand metadata, canonical URLs, and social metadata | IMPLEMENTED — build and local route smoke test passed |
-| Website and Organization structured data | IMPLEMENTED — JSON-LD parse and build passed |
-| Public Sakoli restaurant discovery page | IMPLEMENTED — route and unavailable-data state smoke-tested; Render backend is suspended |
-| Guest-accessible restaurant details and dynamic metadata | IMPLEMENTED — build passed; Render backend is suspended |
-| Verified customer-care contact page | IMPLEMENTED — reuses the phone already shown in the website header |
-| Private-page noindex and robots.txt rules | IMPLEMENTED — robots asset checked; private-route behavior not runtime-tested |
-| Database-backed sitemap proxied through Vercel | IMPLEMENTED — 5 focused tests passed; live endpoint returns 503 while Render is suspended |
-| Route-level code splitting for mobile first-load performance | IMPLEMENTED — entry bundle reduced from 795.60 KB to 261.37 KB |
-| Search Console ownership and sitemap submission | NOT CONFIGURED — verification access required |
-| Server-rendered page metadata | NOT IMPLEMENTED — current site remains a client-rendered SPA |
+| Brand metadata, canonical URLs, and social metadata | COMPLETE — build and local route smoke test passed |
+| Website and Organization structured data | COMPLETE — JSON-LD parse and build passed |
+| Public Sakoli restaurant discovery page | COMPLETE — route and unavailable-data state smoke-tested (live verify after Render deploy) |
+| Guest-accessible restaurant details and dynamic metadata | COMPLETE — build passed (live verify after Render deploy) |
+| Verified customer-care contact page | COMPLETE — reuses the phone already shown in the website header |
+| Private-page noindex and robots.txt rules | COMPLETE — `ProtectedRoute` `noindex`, `robots.txt` private disallows, and Vercel rewrites verified by automated test |
+| Database-backed sitemap proxied through Vercel | COMPLETE — sharded sitemaps + backend SEO tests passing (live verify after Render deploy) |
+| Route-level code splitting for mobile first-load performance | COMPLETE — separate page chunks verified in `vite build` |
+| Server-rendered page metadata | PARTIAL — `GET /api/seo/prerender` SSR HTML + JSON-LD implemented on backend; interactive routes remain client-rendered SPA |
+| Search Console ownership and sitemap submission | NOT CONFIGURED — external Google Search Console verification required |

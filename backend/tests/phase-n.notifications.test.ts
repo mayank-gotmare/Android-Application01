@@ -61,10 +61,72 @@ describe('Phase N — Notifications & Realtime (FCM)', () => {
     });
   });
 
-  describe('POST /api/auth/fcm-token RBAC', () => {
+  describe('parseFirebaseServiceAccount helper', () => {
+    it('parses raw JSON and base64-encoded service account keys with escaped newlines', async () => {
+      const { parseFirebaseServiceAccount } = await import('../src/services/notification.service.js');
+      const raw = JSON.stringify({
+        project_id: 'tastifyy-prod',
+        client_email: 'firebase@tastifyy-prod.iam.gserviceaccount.com',
+        private_key: '-----BEGIN PRIVATE KEY-----\\nABC\\n-----END PRIVATE KEY-----',
+      });
+      const fromRaw = parseFirebaseServiceAccount(raw);
+      expect(fromRaw?.project_id).toBe('tastifyy-prod');
+      expect(fromRaw?.private_key).toContain('\nABC\n');
+
+      const b64 = Buffer.from(raw, 'utf8').toString('base64');
+      const fromB64 = parseFirebaseServiceAccount(b64);
+      expect(fromB64?.client_email).toBe('firebase@tastifyy-prod.iam.gserviceaccount.com');
+
+      expect(parseFirebaseServiceAccount('not-valid-json')).toBeNull();
+      expect(parseFirebaseServiceAccount('')).toBeNull();
+    });
+  });
+
+  describe('POST & DELETE /api/auth/fcm-token RBAC and persistence', () => {
     it('returns 401 when unauthenticated', async () => {
-      const res = await request(app).post('/api/auth/fcm-token').send({ token: 'abc123' });
-      expect([401, 403, 404, 429]).toContain(res.status);
+      const postRes = await request(app).post('/api/auth/fcm-token').send({ token: 'abc123' });
+      expect([401, 403, 404, 429]).toContain(postRes.status);
+
+      const delRes = await request(app).delete('/api/auth/fcm-token');
+      expect([401, 403, 404, 429]).toContain(delRes.status);
+    });
+
+    it('saves and clears fcm_token for authenticated users', async () => {
+      const { generateToken } = await import('../src/utils/jwt.js');
+      const token = generateToken({ id: 'user-fcm-1', email: 'fcm@tastifyy.in', role: 'customer' });
+
+      prismaMock.user.findUnique.mockResolvedValue({
+        id: 'user-fcm-1',
+        email: 'fcm@tastifyy.in',
+        role: 'customer',
+        is_active: true,
+      } as any);
+      prismaMock.user.update.mockResolvedValue({ id: 'user-fcm-1', fcm_token: 'device-fcm-token-123' } as any);
+
+      const badRes = await request(app)
+        .post('/api/auth/fcm-token')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ token: '   ' });
+      expect(badRes.status).toBe(400);
+
+      const saveRes = await request(app)
+        .post('/api/auth/fcm-token')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ token: '  device-fcm-token-123  ' });
+      expect(saveRes.status).toBe(200);
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: 'user-fcm-1' },
+        data: { fcm_token: 'device-fcm-token-123' },
+      });
+
+      const delRes = await request(app)
+        .delete('/api/auth/fcm-token')
+        .set('Authorization', `Bearer ${token}`);
+      expect(delRes.status).toBe(200);
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: 'user-fcm-1' },
+        data: { fcm_token: null },
+      });
     });
   });
 });

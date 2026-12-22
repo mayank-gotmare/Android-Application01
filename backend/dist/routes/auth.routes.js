@@ -17,10 +17,11 @@ router.get('/me', authenticate, me);
 router.post('/logout', logout);
 // FCM Token Registration
 router.post('/fcm-token', authenticate, async (req, res) => {
-    const { token } = req.body;
+    const rawToken = req.body?.token;
+    const token = typeof rawToken === 'string' ? rawToken.trim() : '';
     const user = req.user;
-    if (!token) {
-        res.status(400).json({ success: false, error: { code: 'INVALID_INPUT', message: 'Token is required' } });
+    if (!token || token.length > 4096) {
+        res.status(400).json({ success: false, error: { code: 'INVALID_INPUT', message: 'Valid FCM token is required' } });
         return;
     }
     try {
@@ -33,6 +34,21 @@ router.post('/fcm-token', authenticate, async (req, res) => {
     }
     catch (error) {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to save FCM token' } });
+    }
+});
+// Clear FCM Token on logout so shared devices stop receiving prior user notifications
+router.delete('/fcm-token', authenticate, async (req, res) => {
+    const user = req.user;
+    try {
+        const { prisma } = await import('../utils/prisma.js');
+        await prisma.user.update({
+            where: { id: user.id },
+            data: { fcm_token: null }
+        });
+        res.json({ success: true, message: 'FCM Token cleared successfully' });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to clear FCM token' } });
     }
 });
 export default router;

@@ -388,4 +388,33 @@ describe('Website Phase 5 Production & UX Parity Suite', () => {
       storageMap.clear();
     }
   });
+
+  it('enforces private-route noindex metadata, robots.txt disallow rules, and Vercel sitemap rewrites', () => {
+    const protectedRouteSrc = readFileSync(resolve(process.cwd(), 'src/components/ProtectedRoute.tsx'), 'utf8');
+    assert.equal(protectedRouteSrc.includes('<SeoMetadata'), true);
+    assert.equal(/\bnoindex\b/.test(protectedRouteSrc), true);
+
+    const seoMetadataSrc = readFileSync(resolve(process.cwd(), 'src/components/SeoMetadata.tsx'), 'utf8');
+    assert.equal(seoMetadataSrc.includes("noindex ? 'noindex,follow' : 'index,follow'"), true);
+
+    const robotsTxt = readFileSync(resolve(process.cwd(), 'public/robots.txt'), 'utf8');
+    for (const disallowed of [
+      'Disallow: /admin',
+      'Disallow: /delivery',
+      'Disallow: /onboarding',
+      'Disallow: /customer/checkout',
+      'Disallow: /customer/favorites',
+      'Disallow: /customer/home',
+      'Disallow: /restaurant/dashboard',
+    ]) {
+      assert.equal(robotsTxt.includes(disallowed), true, `Missing ${disallowed} in robots.txt`);
+    }
+    assert.equal(robotsTxt.includes('Sitemap: https://tastifyy.in/sitemap.xml'), true);
+
+    const vercelConfig = JSON.parse(readFileSync(resolve(process.cwd(), 'vercel.json'), 'utf8'));
+    const sitemapRewrite = vercelConfig.rewrites.find((r) => r.source === '/sitemap.xml');
+    const shardRewrite = vercelConfig.rewrites.find((r) => r.source === '/sitemaps/:file');
+    assert.equal(Boolean(sitemapRewrite?.destination?.endsWith('/api/seo/sitemap.xml')), true);
+    assert.equal(Boolean(shardRewrite?.destination?.endsWith('/api/seo/sitemaps/:file')), true);
+  });
 });

@@ -6,7 +6,7 @@ import { useActiveOrderStore } from './activeOrderStore';
 import { useNotificationStore } from './notificationStore';
 import { useFavoriteStore } from './favoriteStore';
 import { useCartStore } from './cartStore';
-import { registerAndSyncPushToken } from '../utils/pushNotifications';
+import { registerAndSyncPushToken, unregisterPushToken } from '../utils/pushNotifications';
 import { signOutGoogleSafely } from '../utils/googleAuth';
 
 export type UserRole = 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin';
@@ -114,6 +114,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   logout: async () => {
     try {
+      await unregisterPushToken();
       const refresh_token = await AsyncStorage.getItem('refresh_token');
       await api.post('/auth/logout', refresh_token ? { refresh_token } : undefined);
     } catch {

@@ -2,6 +2,10 @@ import { prismaMock } from './__mocks__/prisma.js';
 import { supabaseMock } from './__mocks__/supabase.js';
 import { jest } from '@jest/globals';
 
+if (!process.env.JWT_SECRET) {
+  process.env.JWT_SECRET = 'tastifyy-dev-only-jwt-secret-not-for-prod';
+}
+
 jest.unstable_mockModule('../src/utils/prisma.js', () => ({
   prisma: prismaMock,
 }));

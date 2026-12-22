@@ -12,6 +12,7 @@ import { requestLoggerMiddleware } from './utils/logger.js';
 import { startRecoverySweeper, isSweeperActive } from './jobs/sweeper.js';
 import { startOutboxRelay, isOutboxRelayActive } from './jobs/outboxRelay.js';
 import { startPaymentReconciler, isPaymentReconcilerActive } from './jobs/paymentReconciler.js';
+import { isFirebaseAdminConfigured } from './services/notification.service.js';
 import './jobs/delayQueue.js';
 import './jobs/workers.js';
 import metricsRoutes from './routes/metrics.routes.js';
@@ -82,6 +83,7 @@ app.get('/health', async (_req, res) => {
             recoverySweeperActive: isSweeperActive(),
             outboxRelayActive: isOutboxRelayActive(),
             paymentReconcilerActive: isPaymentReconcilerActive(),
+            fcmConfigured: isFirebaseAdminConfigured(),
             uptimeSeconds: Math.round(process.uptime()),
             timestamp: new Date().toISOString()
         });

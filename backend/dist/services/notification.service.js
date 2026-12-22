@@ -1,17 +1,59 @@
 import { prisma } from '../utils/prisma.js';
 import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getMessaging } from 'firebase-admin/messaging';
+const ANDROID_ORDER_CHANNEL_ID = 'tastifyy_orders';
+const INVALID_FCM_TOKEN_CODES = new Set([
+    'messaging/registration-token-not-registered',
+    'messaging/invalid-registration-token',
+]);
+/**
+ * Parses `FIREBASE_SERVICE_ACCOUNT_KEY` from raw JSON or base64-encoded JSON
+ * and normalizes escaped newlines in `private_key`.
+ */
+export function parseFirebaseServiceAccount(raw) {
+    if (!raw || !raw.trim())
+        return null;
+    let jsonText = raw.trim();
+    if (!jsonText.startsWith('{')) {
+        try {
+            jsonText = Buffer.from(jsonText, 'base64').toString('utf8').trim();
+        }
+        catch {
+            return null;
+        }
+    }
+    if (!jsonText.startsWith('{'))
+        return null;
+    try {
+        const parsed = JSON.parse(jsonText);
+        if (parsed && typeof parsed.private_key === 'string') {
+            parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+        }
+        return parsed;
+    }
+    catch {
+        return null;
+    }
+}
+export function isFirebaseAdminConfigured() {
+    return getApps().length > 0;
+}
 // Initialize Firebase Admin once
 if (!getApps().length && process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
-    try {
-        const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
-        initializeApp({
-            credential: cert(serviceAccount)
-        });
-        console.log('[FCM] Firebase Admin initialized successfully');
+    const serviceAccount = parseFirebaseServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+    if (serviceAccount) {
+        try {
+            initializeApp({
+                credential: cert(serviceAccount)
+            });
+            console.log('[FCM] Firebase Admin initialized successfully');
+        }
+        catch (error) {
+            console.error('[FCM] Failed to initialize Firebase Admin', error);
+        }
     }
-    catch (error) {
-        console.error('[FCM] Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY or initialize admin', error);
+    else {
+        console.error('[FCM] Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY');
     }
 }
 export async function sendPushNotification(userId, title, body, data) {
@@ -28,7 +70,13 @@ export async function sendPushNotification(userId, title, body, data) {
             await getMessaging().send({
                 token: user.fcm_token,
                 notification: { title, body },
-                data: data || {}
+                data: data || {},
+                android: {
+                    priority: 'high',
+                    notification: {
+                        channelId: ANDROID_ORDER_CHANNEL_ID,
+                    },
+                },
             });
             console.log(`[FCM] Sent real push notification to user ${userId}`);
         }
@@ -45,7 +93,17 @@ export async function sendPushNotification(userId, title, body, data) {
         return true;
     }
     catch (error) {
-        console.error(`[FCM-ERROR] Failed to send push notification to user ${userId}:`, error);
+        const errorCode = error?.code || error?.errorInfo?.code;
+        if (typeof errorCode === 'string' && INVALID_FCM_TOKEN_CODES.has(errorCode)) {
+            await prisma.user.update({
+                where: { id: userId },
+                data: { fcm_token: null }
+            }).catch(() => { });
+            console.warn(`[FCM] Cleared stale fcm_token for user ${userId} (${errorCode})`);
+        }
+        else {
+            console.error(`[FCM-ERROR] Failed to send push notification to user ${userId}:`, error);
+        }
         return false;
     }
 }

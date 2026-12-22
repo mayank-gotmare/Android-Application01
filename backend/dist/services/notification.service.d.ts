@@ -1,3 +1,9 @@
+/**
+ * Parses `FIREBASE_SERVICE_ACCOUNT_KEY` from raw JSON or base64-encoded JSON
+ * and normalizes escaped newlines in `private_key`.
+ */
+export declare function parseFirebaseServiceAccount(raw?: string): Record<string, any> | null;
+export declare function isFirebaseAdminConfigured(): boolean;
 export declare function sendPushNotification(userId: string, title: string, body: string, data?: Record<string, string>): Promise<boolean>;
 export declare function createNotification(recipientId: string, recipientType: 'customer' | 'restaurant_partner' | 'delivery_partner' | 'admin', type: string, title: string, body: string, data?: any): Promise<{
     type: string;

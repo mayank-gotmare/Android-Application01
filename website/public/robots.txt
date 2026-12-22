@@ -6,6 +6,8 @@ Disallow: /customer/register
 Disallow: /customer/profile
 Disallow: /customer/checkout
 Disallow: /customer/orders
+Disallow: /customer/favorites
+Disallow: /customer/home
 Disallow: /customer/search
 Disallow: /customer/restaurants/
 Disallow: /onboarding

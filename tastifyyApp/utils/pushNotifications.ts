@@ -71,6 +71,15 @@ export async function registerAndSyncPushToken(): Promise<string | null> {
   }
 }
 
+export async function unregisterPushToken(): Promise<void> {
+  if (!isPushSupportedRuntime()) return;
+  try {
+    await api.delete('/auth/fcm-token');
+  } catch {
+    // Non-blocking: logout should always proceed even if offline
+  }
+}
+
 export interface NotificationRouteData {
   orderId?: string;
   order_id?: string;
