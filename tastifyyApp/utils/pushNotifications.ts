@@ -71,6 +71,15 @@ export async function registerAndSyncPushToken(): Promise<string | null> {
   }
 }
 
+export async function unregisterPushToken(): Promise<void> {
+  if (!isPushSupportedRuntime()) return;
+  try {
+    await api.delete('/auth/fcm-token');
+  } catch {
+    // Non-blocking: logout should always proceed even if offline
+  }
+}
+
 export interface NotificationRouteData {
   orderId?: string;
   order_id?: string;
@@ -111,4 +120,39 @@ export function attachNotificationListeners(options: {
     receivedSub.remove();
     responseSub.remove();
   };
+}
+
+/**
+ * Displays a sticky ongoing Android notification for active order tracking progress.
+ */
+export async function showActiveOrderOngoingNotification(params: {
+  orderId: string;
+  title: string;
+  body: string;
+}): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    ensureNotificationHandlerConfigured();
+    await Notifications.scheduleNotificationAsync({
+      identifier: `order-ongoing-${params.orderId}`,
+      content: {
+        title: params.title,
+        body: params.body,
+        sticky: true,
+        data: { orderId: params.orderId, screen: 'order_tracking' },
+      },
+      trigger: null,
+    });
+  } catch {
+    // Non-fatal in Expo Go / headless environments
+  }
+}
+
+export async function dismissActiveOrderOngoingNotification(orderId: string): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    await Notifications.dismissNotificationAsync(`order-ongoing-${orderId}`);
+  } catch {
+    // Non-fatal
+  }
 }

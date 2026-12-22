@@ -79,10 +79,14 @@ export default function DeliveryHomeScreen() {
     if (label) setRiderLocationLabel(label);
     if (pin !== undefined) setRiderPincode(pin);
 
-    await api.post('/delivery/location', {
-      latitude,
-      longitude,
-    });
+    await api.post('/delivery/location/batch', {
+      pings: [{ lat: latitude, lng: longitude, ts: Date.now() }],
+    }).catch(() =>
+      api.post('/delivery/location', {
+        latitude,
+        longitude,
+      })
+    );
   };
 
   const syncCurrentLocation = async () => {

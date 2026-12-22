@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, MapPin, Search, Target } from 'lucide-react';
 import { useLocationStore, DELIVERY_ZONES } from '../../store/locationStore';
 import type { City } from '../../store/locationStore';
@@ -10,11 +10,34 @@ interface LocationModalProps {
 }
 
 export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
-  const { city, pincode, selectedZone, fullAddress, setCity, setZone, setManualPincode, isLocating, locationError, detectLiveLocation } = useLocationStore();
+  const {
+    city,
+    pincode,
+    zones,
+    serviceable,
+    serviceabilityReason,
+    selectedZone,
+    fullAddress,
+    setCity,
+    setZone,
+    fetchZones,
+    setManualPincode,
+    isLocating,
+    locationError,
+    detectLiveLocation,
+  } = useLocationStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [pincodeInput, setPincodeInput] = useState(pincode || '');
 
+  useEffect(() => {
+    if (isOpen) {
+      void fetchZones(city);
+    }
+  }, [isOpen, city, fetchZones]);
+
   if (!isOpen) return null;
+
+  const activeZoneList = zones.length > 0 ? zones : DELIVERY_ZONES;
 
   const handleApplyPincode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,14 +52,14 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
   };
 
   const handleZoneSelect = (zoneId: string) => {
-    const zone = DELIVERY_ZONES.find(z => z.id === zoneId);
+    const zone = activeZoneList.find(z => z.id === zoneId);
     if (zone) {
       setZone(zone);
       onClose();
     }
   };
 
-  const filteredZones = DELIVERY_ZONES.filter(z => 
+  const filteredZones = activeZoneList.filter(z => 
     z.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
@@ -118,6 +141,12 @@ export default function LocationModal({ isOpen, onClose }: LocationModalProps) {
           {locationError && (
             <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-xl text-xs font-medium border border-red-100">
               {locationError}
+            </div>
+          )}
+
+          {serviceable === false && serviceabilityReason && (
+            <div className="mb-4 p-3 bg-amber-50 text-amber-800 rounded-xl text-xs font-semibold border border-amber-200">
+              {serviceabilityReason}
             </div>
           )}
 

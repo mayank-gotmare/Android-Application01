@@ -233,7 +233,7 @@ export default function PortalAuthScreen({ portalRole }: PortalAuthScreenProps) 
         effectiveMode === 'register' ? 'Account Created! 🎉' : 'Welcome Back! 👋',
         'Redirecting to your workspace...'
       );
-      await setAuth(res.data.user, token);
+      await setAuth(res.data.user, token, res.data.session?.refresh_token);
       redirectForRole(res.data.user.role, effectiveMode === 'register');
     } catch (err: any) {
       const msg =
@@ -297,7 +297,7 @@ export default function PortalAuthScreen({ portalRole }: PortalAuthScreenProps) 
       if (!token || !res.data.user) throw new Error('Invalid server response');
 
       toast.success('Welcome Back! 👋', 'Signed in with Google');
-      await setAuth(res.data.user, token);
+      await setAuth(res.data.user, token, res.data.session?.refresh_token);
       redirectForRole(res.data.user.role, false);
     } catch (err: any) {
       const errorCode = err.response?.data?.error?.code || err.response?.data?.code;
@@ -361,7 +361,7 @@ export default function PortalAuthScreen({ portalRole }: PortalAuthScreenProps) 
       toast.success('Account Created! 🎉', 'Signed in with Google');
       setGooglePending(null);
       setGooglePhone('');
-      await setAuth(res.data.user, token);
+      await setAuth(res.data.user, token, res.data.session?.refresh_token);
       redirectForRole(res.data.user.role, true);
     } catch (err: any) {
       const msg =

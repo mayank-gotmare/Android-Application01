@@ -201,6 +201,12 @@ enum LocationChangeRequestStatus {
   completed
 }
 
+enum OutboxStatus {
+  pending
+  published
+  failed
+}
+
 // Models
 model User {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -212,6 +218,7 @@ model User {
   dob               DateTime? @db.Date
   fcm_token         String?   @db.VarChar(500)
   is_active         Boolean   @default(true)
+  admin_permissions String[]  @default([])
   created_at        DateTime  @default(now()) @db.Timestamptz
   updated_at        DateTime  @default(now()) @updatedAt @db.Timestamptz
 
@@ -224,7 +231,9 @@ model User {
   admin_audit_logs     AdminAuditLog[]
   favorites            UserFavorite[]
   delivery_partner     DeliveryPartner?
-  approved_restaurants Restaurant[]       @relation("RestaurantApprover")
+  approved_restaurants    Restaurant[]                @relation("RestaurantApprover")
+  refresh_tokens          RefreshToken[]
+  notification_preference UserNotificationPreference?
 
   @@map("users")
 }
@@ -240,14 +249,19 @@ model Address {
   pincode      String       @db.VarChar(10)
   latitude     Decimal      @db.Decimal(10, 8)
   longitude    Decimal      @db.Decimal(11, 8)
+  geohash      String?      @db.VarChar(12)
+  zone_id      String?      @db.Uuid
   is_default   Boolean      @default(false)
   is_deleted   Boolean      @default(false)
   created_at   DateTime     @default(now()) @db.Timestamptz
 
-  user   User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  user   User          @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  zone   DeliveryZone? @relation(fields: [zone_id], references: [id], onDelete: SetNull)
   orders Order[]
 
   @@index([user_id, is_deleted])
+  @@index([geohash])
+  @@index([zone_id])
   @@map("addresses")
 }
 
@@ -264,6 +278,8 @@ model Restaurant {
   pincode                   String             @db.VarChar(10)
   latitude                  Decimal            @db.Decimal(10, 8)
   longitude                 Decimal            @db.Decimal(11, 8)
+  geohash                   String?            @db.VarChar(12)
+  zone_id                   String?            @db.Uuid
   service_radius_km         Decimal            @db.Decimal(5, 2)
   logo_url                  String?
   cover_image_url           String?
@@ -287,9 +303,14 @@ model Restaurant {
   location_set_at           DateTime?          @db.Timestamptz
   location_set_by           String?            @db.Uuid
   is_open                   Boolean            @default(false)
+  busy_mode                 Boolean            @default(false)
+  pos_webhook_url           String?
   commission_rate           Decimal            @db.Decimal(5, 2)
   subscription_plan         SubscriptionPlan   @default(starter)
   avg_preparation_time_mins Int?
+  avg_rating                Decimal            @default(0) @db.Decimal(3, 2)
+  rating_count              Int                @default(0)
+  menu_version              Int                @default(1)
   razorpay_account_id       String?
   razorpay_stakeholder_id   String?
   route_account_status      RouteAccountStatus @default(not_started)
@@ -302,6 +323,7 @@ model Restaurant {
   updated_at                DateTime           @default(now()) @updatedAt @db.Timestamptz
 
   approver                 User?                              @relation("RestaurantApprover", fields: [approved_by], references: [id], onDelete: SetNull)
+  zone                     DeliveryZone?                      @relation(fields: [zone_id], references: [id], onDelete: SetNull)
   operating_hours          RestaurantOperatingHour[]
   documents                RestaurantDocument[]
   partners                 RestaurantPartner[]
@@ -312,10 +334,13 @@ model Restaurant {
   ratings                  Rating[]
   favorited_by             UserFavorite[]
   location_change_requests RestaurantLocationChangeRequest[]
+  bulk_import_jobs         BulkImportJob[]
 
   @@index([status, approval_status, account_status, visibility_status, is_open])
   @@index([pincode])
   @@index([city])
+  @@index([geohash])
+  @@index([zone_id])
   @@map("restaurants")
 }
 
@@ -545,11 +570,14 @@ model Order {
   razorpay_reversal_id      String?
   reversal_status           ReversalStatus?
   idempotency_key           String          @unique
+  quote_id                  String?         @db.VarChar(64)
+  payment_gateway           String?         @db.VarChar(32)
   coupon_id                 String?         @db.Uuid
   special_instructions      String?
   cancelled_by              CancelledBy?
   cancellation_reason       String?
   delivery_otp              String?         @db.VarChar(4)
+  version                   Int             @default(1)
   created_at                DateTime        @default(now()) @db.Timestamptz
   updated_at                DateTime        @default(now()) @updatedAt @db.Timestamptz
 
@@ -565,6 +593,7 @@ model Order {
   support_tickets     SupportTicket[]
   delivery_assignment DeliveryAssignment?
   whatsapp_alerts     WhatsAppNotificationLog[]
+  status_history      OrderStatusHistory[]
 
   @@index([customer_id, created_at])
   @@index([restaurant_id, status])
@@ -773,4 +802,158 @@ model DeliveryAssignment {
   @@index([partner_id, status, updated_at])
   @@index([payout_status])
   @@map("delivery_assignments")
+}
+
+model RefreshToken {
+  id          String    @id @default(uuid()) @db.Uuid
+  user_id     String    @db.Uuid
+  token_hash  String    @unique @db.VarChar(128)
+  device_id   String    @db.VarChar(128)
+  user_agent  String?   @db.VarChar(255)
+  expires_at  DateTime  @db.Timestamptz
+  revoked_at  DateTime? @db.Timestamptz
+  replaced_by String?   @db.Uuid
+  created_at  DateTime  @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, revoked_at])
+  @@index([device_id])
+  @@map("refresh_tokens")
+}
+
+model OutboxEvent {
+  id             String       @id @default(uuid()) @db.Uuid
+  aggregate_type String       @db.VarChar(64)
+  aggregate_id   String       @db.Uuid
+  topic          String       @db.VarChar(128)
+  payload        Json
+  status         OutboxStatus @default(pending)
+  attempts       Int          @default(0)
+  next_retry_at  DateTime?    @db.Timestamptz
+  published_at   DateTime?    @db.Timestamptz
+  created_at     DateTime     @default(now()) @db.Timestamptz
+
+  @@index([status, created_at])
+  @@index([aggregate_type, aggregate_id])
+  @@map("outbox_events")
+}
+
+model ProcessedEvent {
+  event_id       String   @db.Uuid
+  consumer_group String   @db.VarChar(100)
+  processed_at   DateTime @default(now()) @db.Timestamptz
+
+  @@id([event_id, consumer_group])
+  @@map("processed_events")
+}
+
+model DeliveryZone {
+  id                String   @id @default(uuid()) @db.Uuid
+  city              String   @db.VarChar(100)
+  state             String   @db.VarChar(100)
+  name              String   @db.VarChar(120)
+  polygon_geojson   Json
+  center_lat        Decimal  @db.Decimal(10, 8)
+  center_lng        Decimal  @db.Decimal(11, 8)
+  geohash           String   @db.VarChar(12)
+  is_active         Boolean  @default(true)
+  base_delivery_fee Decimal  @default(20.00) @db.Decimal(10, 2)
+  max_radius_km     Decimal  @default(8.00) @db.Decimal(5, 2)
+  surge_multiplier  Decimal  @default(1.00) @db.Decimal(4, 2)
+  created_at        DateTime @default(now()) @db.Timestamptz
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamptz
+
+  addresses   Address[]
+  restaurants Restaurant[]
+
+  @@index([city, is_active])
+  @@index([geohash])
+  @@map("delivery_zones")
+}
+
+enum BulkImportStatus {
+  pending
+  processing
+  completed
+  failed
+}
+
+model BulkImportJob {
+  id            String           @id @default(uuid()) @db.Uuid
+  restaurant_id String           @db.Uuid
+  status        BulkImportStatus @default(pending)
+  total_rows    Int              @default(0)
+  created_count Int              @default(0)
+  failed_count  Int              @default(0)
+  errors        Json?
+  created_at    DateTime         @default(now()) @db.Timestamptz
+  completed_at  DateTime?        @db.Timestamptz
+
+  restaurant Restaurant @relation(fields: [restaurant_id], references: [id], onDelete: Cascade)
+
+  @@index([restaurant_id, created_at])
+  @@map("bulk_import_jobs")
+}
+
+model OrderStatusHistory {
+  id          String       @id @default(uuid()) @db.Uuid
+  order_id    String       @db.Uuid
+  from_status OrderStatus?
+  to_status   OrderStatus
+  actor_id    String?      @db.Uuid
+  actor_role  String       @db.VarChar(32)
+  reason      String?
+  created_at  DateTime     @default(now()) @db.Timestamptz
+
+  order Order @relation(fields: [order_id], references: [id], onDelete: Cascade)
+
+  @@index([order_id, created_at])
+  @@map("order_status_history")
+}
+
+model UserNotificationPreference {
+  user_id           String   @id @db.Uuid
+  push_enabled      Boolean  @default(true)
+  sms_enabled       Boolean  @default(true)
+  marketing_enabled Boolean  @default(true)
+  quiet_hours_start String?  @db.VarChar(5)
+  quiet_hours_end   String?  @db.VarChar(5)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamptz
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("user_notification_preferences")
+}
+
+model LedgerAccount {
+  id           String   @id @default(uuid()) @db.Uuid
+  account_code String   @unique @db.VarChar(100)
+  owner_type   String   @db.VarChar(32)
+  owner_id     String?  @db.Uuid
+  currency     String   @default("INR") @db.VarChar(8)
+  created_at   DateTime @default(now()) @db.Timestamptz
+
+  entries LedgerEntry[]
+
+  @@map("ledger_accounts")
+}
+
+model LedgerEntry {
+  id          String   @id @default(uuid()) @db.Uuid
+  txn_id      String   @db.Uuid
+  account_id  String   @db.Uuid
+  order_id    String?  @db.Uuid
+  debit       Decimal  @default(0) @db.Decimal(12, 2)
+  credit      Decimal  @default(0) @db.Decimal(12, 2)
+  entry_type  String   @db.VarChar(64)
+  description String?
+  created_at  DateTime @default(now()) @db.Timestamptz
+
+  account LedgerAccount @relation(fields: [account_id], references: [id])
+
+  @@index([txn_id])
+  @@index([account_id, created_at])
+  @@index([order_id])
+  @@map("ledger_entries")
 }

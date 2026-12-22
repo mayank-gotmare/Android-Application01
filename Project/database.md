@@ -35,6 +35,7 @@ ORM: Prisma | Database: Supabase PostgreSQL
 | `RecipientType` | `customer`, `restaurant_partner`, `delivery_partner`, `admin` |
 | `TicketCategory` | `missing_item`, `wrong_item`, `payment_issue`, `delivery_issue`, `restaurant_issue`, `account_issue` |
 | `TicketStatus` | `open`, `in_progress`, `resolved`, `closed` |
+| `OutboxStatus` | `pending`, `published`, `failed` |
 
 ---
 
@@ -371,3 +372,120 @@ Notification inbox synced to both Web (`NotificationBell`) and Mobile (`Notifica
 | Sensitive bank/Aadhaar/PAN fields encrypted with AES-256-GCM at rest (`PII_ENCRYPTION_KEY`) | HARDENED |
 | `REDIS_URL` recommended in production so OTP & JWT revocation TTLs survive Render restarts | OPERATIONAL |
 | No `preferences` column on User (dietary matching inferred from `menu_items.is_veg` & history) | LOW |
+
+---
+
+### `refresh_tokens` — Rotating Refresh Token Store (Phase 1)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `user_id` | UUID | FK → users.id CASCADE DELETE | |
+| `token_hash` | VARCHAR(128) | UNIQUE NOT NULL | SHA-256 hex digest of opaque refresh token |
+| `device_id` | VARCHAR(128) | NOT NULL | Client device identifier |
+| `user_agent` | VARCHAR(255) | NULLABLE | Request User-Agent snapshot |
+| `expires_at` | TIMESTAMPTZ | NOT NULL | 30-day expiry |
+| `revoked_at` | TIMESTAMPTZ | NULLABLE | Set on rotation, logout, or reuse compromise |
+| `replaced_by` | UUID | NULLABLE | Replacement `refresh_tokens.id` on rotation |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+Indexes: `(user_id, revoked_at)`, `(device_id)`.
+
+---
+
+### `outbox_events` — Transactional Outbox (Phase 1)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `aggregate_type` | VARCHAR(64) | NOT NULL | e.g., `Order`, `User`, `Payment` |
+| `aggregate_id` | UUID | NOT NULL | Entity ID |
+| `topic` | VARCHAR(128) | NOT NULL | e.g., `order.placed`, `order.status_changed`, `user.login` |
+| `payload` | JSON | NOT NULL | Event payload |
+| `status` | OutboxStatus | DEFAULT pending | `pending`, `published`, `failed` |
+| `attempts` | INT | DEFAULT 0 | Relay delivery attempts |
+| `next_retry_at` | TIMESTAMPTZ | NULLABLE | Backoff timestamp |
+| `published_at` | TIMESTAMPTZ | NULLABLE | Set when relayed |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+Indexes: `(status, created_at)`, `(aggregate_type, aggregate_id)`.
+
+---
+
+### `processed_events` — Idempotent Consumer Ledger (Phase 1)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `event_id` | UUID | Composite PK (`event_id`, `consumer_group`) | Matches `outbox_events.id` |
+| `consumer_group` | VARCHAR(100) | Composite PK (`event_id`, `consumer_group`) | Worker/consumer identifier |
+| `processed_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+---
+
+### `delivery_zones` — Geo Serviceability Zones (Phase 2)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `city` | VARCHAR(100) | NOT NULL | e.g., `Sakoli` |
+| `state` | VARCHAR(100) | NOT NULL | e.g., `Maharashtra` |
+| `name` | VARCHAR(120) | NOT NULL | Zone display name |
+| `polygon_geojson` | JSON | NOT NULL | GeoJSON Polygon (`coordinates`) for point-in-polygon serviceability |
+| `center_lat` | DECIMAL(10,8) | NOT NULL | Zone centroid latitude |
+| `center_lng` | DECIMAL(11,8) | NOT NULL | Zone centroid longitude |
+| `geohash` | VARCHAR(12) | NOT NULL | Base-32 geohash prefix (precision 6) |
+| `is_active` | BOOLEAN | DEFAULT true | Controls serviceability |
+| `base_delivery_fee` | DECIMAL(10,2) | DEFAULT 20.00 | Zone base delivery fee |
+| `max_radius_km` | DECIMAL(5,2) | DEFAULT 8.00 | Zone fallback radius |
+| `surge_multiplier` | DECIMAL(4,2) | DEFAULT 1.00 | Surge multiplier |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+| `updated_at` | TIMESTAMPTZ | DEFAULT now(), auto-update | |
+
+- `users`: added `admin_permissions` (`TEXT[] DEFAULT []`, Phase 6) for granular ops RBAC (`support_agent`, `finance_ops`, `catalog_ops`, `super_admin`).
+- `addresses`: added nullable `zone_id` (UUID FK → `delivery_zones.id`) and `geohash` (`VARCHAR(12)`).
+- `restaurants`: added nullable `zone_id` (UUID FK → `delivery_zones.id`), `geohash` (`VARCHAR(12)`), `avg_rating` (`DECIMAL(3,2) DEFAULT 0`), `rating_count` (`INT DEFAULT 0`), `menu_version` (`INT DEFAULT 1`, Phase 3), `busy_mode` (`BOOLEAN DEFAULT false`, Phase 4), and `pos_webhook_url` (`TEXT`, Phase 4).
+- `orders`: added nullable `quote_id` (`VARCHAR(64)`), `payment_gateway` (`VARCHAR(32)`) (Phase 3), and `version` (`INT DEFAULT 1`, Phase 4).
+
+---
+
+### `order_status_history` — Append-Only Order Transition Ledger (Phase 4)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `order_id` | UUID | FK → orders.id | Indexed `(order_id, created_at)` |
+| `from_status` | OrderStatus | NULLABLE | |
+| `to_status` | OrderStatus | NOT NULL | |
+| `actor_id` | UUID | NULLABLE | |
+| `actor_role` | VARCHAR(32) | NOT NULL | `customer`, `restaurant_partner`, `delivery_partner`, `admin`, `system` |
+| `reason` | TEXT | NULLABLE | |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+
+---
+
+### `user_notification_preferences` — Multi-Channel Notification Preferences (Phase 4)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `user_id` | UUID | PK, FK → users.id | |
+| `push_enabled` | BOOLEAN | DEFAULT true | |
+| `sms_enabled` | BOOLEAN | DEFAULT true | |
+| `marketing_enabled` | BOOLEAN | DEFAULT true | |
+| `quiet_hours_start` | VARCHAR(5) | NULLABLE | `HH:MM` 24h |
+| `quiet_hours_end` | VARCHAR(5) | NULLABLE | `HH:MM` 24h |
+| `updated_at` | TIMESTAMPTZ | DEFAULT now(), auto-update | |
+
+---
+
+### `ledger_accounts` & `ledger_entries` — Double-Entry Financial Ledger (Phase 6)
+- `ledger_accounts`: `id` (UUID PK), `account_code` (VARCHAR(100) UNIQUE, e.g. `customer_escrow`, `rest_payable:<uuid>`, `rider_payable:<uuid>`, `platform_rev`, `tax_payable`), `owner_type`, `owner_id`, `currency` (`INR`), `created_at`.
+- `ledger_entries`: `id` (UUID PK), `txn_id` (UUID indexed), `account_id` (FK → `ledger_accounts.id`), `order_id` (UUID indexed), `debit` (`DECIMAL(12,2)`), `credit` (`DECIMAL(12,2)`), `entry_type`, `description`, `created_at`. Invariant: `SUM(debit) == SUM(credit)` per `txn_id`.
+
+---
+
+### `bulk_import_jobs` — Async CSV Menu Import Jobs (Phase 3)
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | UUID | PK | |
+| `restaurant_id` | UUID | FK → restaurants.id | |
+| `status` | BulkImportStatus | DEFAULT pending | `pending`, `processing`, `completed`, `failed` |
+| `total_rows` | INT | DEFAULT 0 | Total CSV data rows |
+| `created_count` | INT | DEFAULT 0 | Successfully imported items |
+| `failed_count` | INT | DEFAULT 0 | Rows with validation/DB errors |
+| `errors` | JSONB | NULLABLE | Array of `{ row, reason }` |
+| `created_at` | TIMESTAMPTZ | DEFAULT now() | |
+| `completed_at` | TIMESTAMPTZ | NULLABLE | |

@@ -7,6 +7,8 @@ import { uploadFile as uploadPublicAsset, validateFile, generateFilename } from 
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
 import { parseOptionalCoordinates } from '../utils/coordinates.js';
+import { supabase } from '../utils/supabase.js';
+import { verifyPartnerKyc } from '../services/kyc.service.js';
 const router = Router();
 // Configure Multer for in-memory storage (5MB limit)
 const upload = multer({
@@ -463,6 +465,84 @@ router.post('/delivery/documents', upload.fields([
     catch (error) {
         console.error('Delivery document upload error:', error);
         res.status(500).json({ success: false, error: { code: 'UPLOAD_FAILED', message: 'Failed to upload documents', details: error.message } });
+    }
+});
+// POST /onboarding/upload-url — generate direct-to-storage pre-signed upload URL
+router.post('/upload-url', async (req, res) => {
+    const user = req.user;
+    const { bucket = 'documents', folder = 'kyc', filename = 'document.pdf' } = req.body || {};
+    const safeBucket = bucket === 'restaurant-assets' ? 'restaurant-assets' : 'documents';
+    const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const path = `${String(folder).replace(/[^a-zA-Z0-9_-]/g, '')}/${user.id}/${Date.now()}_${safeName}`;
+    try {
+        const storageApi = supabase?.storage?.from(safeBucket);
+        if (typeof storageApi?.createSignedUploadUrl === 'function') {
+            const { data, error } = await storageApi.createSignedUploadUrl(path);
+            if (error) {
+                res.status(500).json({ success: false, error: { code: 'UPLOAD_URL_FAILED', message: error.message } });
+                return;
+            }
+            res.json({
+                success: true,
+                data: {
+                    bucket: safeBucket,
+                    path,
+                    signed_url: data?.signedUrl,
+                    token: data?.token,
+                },
+            });
+            return;
+        }
+        res.json({
+            success: true,
+            data: {
+                bucket: safeBucket,
+                path,
+                signed_url: null,
+                token: null,
+            },
+        });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: error?.message || 'Failed to generate upload URL' } });
+    }
+});
+// POST /onboarding/verify-kyc — run automated KYC verification for restaurant or delivery partner
+router.post('/verify-kyc', async (req, res) => {
+    const user = req.user;
+    const { entity_type, entity_id, pan, fssai, ifsc, bank_account, driving_licence } = req.body || {};
+    if (!['restaurant', 'delivery_partner'].includes(entity_type) || !entity_id) {
+        res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'entity_type and entity_id are required' } });
+        return;
+    }
+    try {
+        if (entity_type === 'restaurant') {
+            const partner = await findRestaurantPartner(user);
+            if (!partner || partner.restaurant_id !== entity_id) {
+                res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this restaurant' } });
+                return;
+            }
+        }
+        else {
+            const dp = await prisma.deliveryPartner.findUnique({ where: { user_id: user.id }, select: { id: true } });
+            if (!dp || dp.id !== entity_id) {
+                res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not authorized for this delivery partner' } });
+                return;
+            }
+        }
+        const result = await verifyPartnerKyc({
+            entityType: entity_type,
+            entityId: String(entity_id),
+            pan,
+            fssai,
+            ifsc,
+            bankAccount: bank_account,
+            drivingLicence: driving_licence,
+        });
+        res.json({ success: true, data: result });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: error?.message || 'KYC verification failed' } });
     }
 });
 export default router;

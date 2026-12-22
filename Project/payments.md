@@ -1,4 +1,4 @@
-﻿# Payments — Tastifyy
+# Payments — Tastifyy
 
 ```
 Last Updated: 2026-12-03

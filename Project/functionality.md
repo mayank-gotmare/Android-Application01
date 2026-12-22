@@ -1,4 +1,4 @@
-﻿# Functionality — Tastifyy
+# Functionality — Tastifyy
 
 ```
 Last Updated: 2026-12-03

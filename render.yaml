@@ -56,3 +56,21 @@ services:
         sync: false
       - key: PII_ENCRYPTION_KEY
         sync: false
+      - key: METRICS_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ELASTICSEARCH_URL
+        sync: false
+      - key: ELASTICSEARCH_API_KEY
+        sync: false
+      - key: CASHFREE_APP_ID
+        sync: false
+      - key: CASHFREE_SECRET_KEY
+        sync: false
+      - key: IVR_WEBHOOK_URL
+        sync: false
+      - key: TELEPHONY_BRIDGE_URL
+        sync: false
+      - key: VIRTUAL_MASKED_NUMBER
+        sync: false

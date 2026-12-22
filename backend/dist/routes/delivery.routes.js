@@ -10,6 +10,10 @@ import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
 import { getIndiaDayStart, indiaDateKey, shiftIndiaDays } from '../utils/timezone.js';
 import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
 import { parseOptionalCoordinates } from '../utils/coordinates.js';
+import { redisClient } from '../utils/redis.js';
+import { ingestRiderLocationBatch, setRiderActiveOrder, clearRiderActiveOrder } from '../services/trackingConsumer.js';
+import { resolveZoneForCoordinates } from '../services/geo.service.js';
+import { getAccountStatement } from '../services/ledger.service.js';
 import multer from 'multer';
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -243,6 +247,45 @@ router.post('/location', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update location' } });
     }
 });
+// POST /delivery/location/batch — high-throughput GPS batch ingestion (zero PostgreSQL writes)
+router.post('/location/batch', async (req, res) => {
+    const user = req.user;
+    const pings = Array.isArray(req.body?.pings) ? req.body.pings : [];
+    if (pings.length === 0 || pings.length > 100) {
+        res.status(400).json({
+            success: false,
+            error: { code: 'VALIDATION_ERROR', message: 'pings array (1-100 items) is required' },
+        });
+        return;
+    }
+    try {
+        let riderId = await redisClient.get(`rider:user_map:${user.id}`);
+        if (!riderId) {
+            const partner = await prisma.deliveryPartner.findUnique({
+                where: { user_id: user.id },
+                select: { id: true, status: true },
+            });
+            if (!partner) {
+                res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Delivery partner not found' } });
+                return;
+            }
+            riderId = partner.id;
+            await redisClient.setex(`rider:user_map:${user.id}`, 3600, riderId);
+        }
+        let zoneId = req.body?.zone_id ? String(req.body.zone_id) : undefined;
+        if (!zoneId) {
+            const firstPing = pings[0];
+            const zone = await resolveZoneForCoordinates(Number(firstPing?.lat), Number(firstPing?.lng)).catch(() => null);
+            zoneId = zone?.id || 'default';
+        }
+        const result = await ingestRiderLocationBatch({ riderId, zoneId, pings });
+        res.json({ success: true, data: result });
+    }
+    catch (error) {
+        console.error('[Delivery Location Batch] Error:', error);
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to ingest location batch' } });
+    }
+});
 // ─── ORDER ROUTES ───────────────────────────────────────────────────────────
 const sanitizeOrderForRider = (order) => stripOrderSensitiveFields(order, 'delivery_partner');
 const ALLOWED_DELIVERY_TRANSITIONS = {
@@ -398,6 +441,12 @@ router.post('/orders/:id/accept', async (req, res) => {
         if (!updatedOrder) {
             return res.status(409).json({ success: false, error: { code: 'UNAVAILABLE', message: 'Order was already claimed by another delivery partner' } });
         }
+        await setRiderActiveOrder(partnerId, {
+            order_id: updatedOrder.id,
+            customer_id: updatedOrder.customer_id,
+            drop_lat: Number(updatedOrder.delivery_address?.latitude),
+            drop_lng: Number(updatedOrder.delivery_address?.longitude),
+        });
         await notificationQueue.add('notify', {
             type: 'both',
             userId: order.customer_id,
@@ -551,6 +600,7 @@ router.patch('/orders/:id/status', async (req, res) => {
         }
         // If delivered, update assignment status, release held Route transfer & trigger payout + notifications
         if (status === 'delivered') {
+            await clearRiderActiveOrder(partner.id, order.id);
             await prisma.deliveryAssignment.updateMany({
                 where: { order_id: id, status: { not: 'delivered' } },
                 data: { status: 'delivered' },
@@ -687,6 +737,7 @@ router.get('/earnings', async (req, res) => {
                 dailyData[dateStr].deliveries += 1;
             }
         });
+        const ledger_statement = await getAccountStatement(`rider_payable:${partner.id}`).catch(() => null);
         res.json({
             success: true,
             data: {
@@ -694,7 +745,8 @@ router.get('/earnings', async (req, res) => {
                 week: { earnings: Number(weekAgg._sum.earning_amount || 0), deliveries: weekAgg._count },
                 month: { earnings: Number(monthAgg._sum.earning_amount || 0), deliveries: monthAgg._count },
                 allTime: { earnings: Number(totalAgg._sum.earning_amount || 0), deliveries: totalAgg._count },
-                chartData: Object.keys(dailyData).sort().map(date => ({ date, ...dailyData[date] }))
+                chartData: Object.keys(dailyData).sort().map(date => ({ date, ...dailyData[date] })),
+                ledger_statement,
             }
         });
     }

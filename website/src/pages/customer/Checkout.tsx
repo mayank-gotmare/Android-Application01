@@ -369,22 +369,49 @@ export default function Checkout() {
     }
 
     try {
-      const { data } = await api.post('/orders', {
-        restaurant_id: cart.restaurantId,
-        delivery_address_id: selectedAddressId,
-        items: cart.items.map(i => ({
-          menu_item_id: i.menu_item_id,
-          name: i.name,
-          quantity: i.quantity,
-          price: i.price,
-          customizations: flattenCustomizations(i.customizations),
-        })),
-        payment_method: paymentMethod,
-        idempotency_key: idempotencyKey,
-        special_instructions: '',
-        coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
-        confirm_address: isAddressConfirmed
-      });
+      const normalizedItems = cart.items.map(i => ({
+        menu_item_id: i.menu_item_id,
+        name: i.name,
+        quantity: i.quantity,
+        price: i.price,
+        customizations: flattenCustomizations(i.customizations),
+      }));
+
+      let quoteId: string | undefined;
+      let quoteSignature: string | undefined;
+      try {
+        const quoteRes = await api.post('/cart/price', {
+          restaurant_id: cart.restaurantId,
+          items: normalizedItems,
+          address_id: selectedAddressId,
+          coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
+        });
+        if (quoteRes.data?.success && quoteRes.data.data?.quote_id) {
+          quoteId = quoteRes.data.data.quote_id;
+          quoteSignature = quoteRes.data.data.quote_signature;
+        }
+      } catch {
+        // Fallback to server-side order pricing if quote endpoint is unreachable
+      }
+
+      const { data } = await api.post(
+        '/orders',
+        {
+          restaurant_id: cart.restaurantId,
+          delivery_address_id: selectedAddressId,
+          items: normalizedItems,
+          payment_method: paymentMethod,
+          idempotency_key: idempotencyKey,
+          quote_id: quoteId,
+          quote_signature: quoteSignature,
+          special_instructions: '',
+          coupon_code: appliedCoupon ? appliedCoupon.code : undefined,
+          confirm_address: isAddressConfirmed,
+        },
+        {
+          headers: { 'Idempotency-Key': idempotencyKey },
+        }
+      );
 
       if (data.success) {
         if (data.data.razorpay_order_id) {

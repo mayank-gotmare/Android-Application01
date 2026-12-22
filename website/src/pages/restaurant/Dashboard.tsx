@@ -7,6 +7,7 @@ import { popup, toast } from '../../store/popupStore';
 
 interface DashboardOrderItem {
   id: string;
+  menu_item_id?: string;
   quantity: number;
   name_snapshot: string;
 }
@@ -50,6 +51,7 @@ export default function RestaurantDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [isOpen, setIsOpen] = useState(false);
+  const [busyMode, setBusyMode] = useState(false);
   const [analytics, setAnalytics] = useState<RestaurantAnalytics | null>(null);
 
   const fetchProfileStatus = useCallback(async () => {
@@ -57,6 +59,7 @@ export default function RestaurantDashboard() {
       const { data } = await api.get('/profile');
       if (data.success && data.data) {
         setIsOpen(Boolean(data.data.is_open));
+        setBusyMode(Boolean(data.data.busy_mode));
         if (data.data.id) {
           socketService.joinRestaurant(data.data.id);
         }
@@ -75,6 +78,32 @@ export default function RestaurantDashboard() {
     } catch {
       setIsOpen(!newVal);
       toast.error('Failed to update store availability');
+    }
+  };
+
+  const toggleBusyMode = async () => {
+    const nextBusy = !busyMode;
+    setBusyMode(nextBusy);
+    try {
+      await api.patch('/profile/busy-mode', {
+        busy_mode: nextBusy,
+        prep_time_override_mins: nextBusy ? 35 : 20,
+      });
+      toast.success(nextBusy ? 'Busy Mode ON (+15m prep time)' : 'Busy Mode OFF');
+    } catch {
+      setBusyMode(!nextBusy);
+      toast.error('Failed to update busy mode');
+    }
+  };
+
+  const handleMarkItemOutOfStock = async (orderId: string, itemId: string, itemName: string) => {
+    try {
+      await api.post(`/orders/${orderId}/items/${itemId}/out-of-stock`, {
+        action: 'substitution_or_partial_refund',
+      });
+      toast.info(`Customer notified: ${itemName} out of stock`);
+    } catch {
+      toast.error('Failed to notify customer about out-of-stock item');
     }
   };
 
@@ -239,8 +268,17 @@ export default function RestaurantDashboard() {
         <div className="font-bold text-gray-900 mb-2 truncate">{order.customer?.name}</div>
         <div className="bg-gray-50 rounded-xl p-3 text-sm space-y-2 border border-gray-100">
           {order.order_items?.map((item) => (
-            <div key={item.id} className="flex justify-between font-medium text-gray-700">
+            <div key={item.id} className="flex justify-between items-center gap-2 font-medium text-gray-700">
               <span className="truncate pr-2"><span className="font-bold text-gray-900">{item.quantity}x</span> {item.name_snapshot}</span>
+              {['pending', 'restaurant_confirmed', 'preparing'].includes(order.status) && item.menu_item_id && (
+                <button
+                  type="button"
+                  onClick={() => handleMarkItemOutOfStock(order.id, item.menu_item_id!, item.name_snapshot)}
+                  className="text-[11px] font-bold text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 px-2 py-0.5 rounded border border-amber-200 shrink-0"
+                >
+                  Out of stock
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -274,6 +312,18 @@ export default function RestaurantDashboard() {
                 {isOpen ? 'Open' : 'Closed'}
               </span>
             </div>
+
+            <button
+              type="button"
+              onClick={toggleBusyMode}
+              className={`px-3 py-2 rounded-lg border text-sm font-bold shadow-sm transition-colors ${
+                busyMode
+                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              {busyMode ? 'Busy Mode: ON (+15m)' : 'Busy Mode (+15m)'}
+            </button>
             
             <div className="hidden md:flex bg-white border border-gray-200 px-4 py-2 rounded-lg text-sm font-bold text-gray-700 items-center shadow-sm">
               <Calendar className="w-4 h-4 mr-2 text-gray-400" />

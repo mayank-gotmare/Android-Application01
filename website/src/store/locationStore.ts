@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import api from '../api/axios';
 import {
   detectBrowserAddressViaGps,
   lookupIndianPincodeAddress,
@@ -118,6 +119,9 @@ interface LocationState {
   city: City;
   stateName: string | null;
   pincode: string | null;
+  zones: LocationZone[];
+  serviceable: boolean | null;
+  serviceabilityReason: string | null;
   selectedZone: LocationZone | null;
   fullAddress: string | null;
   shortName: string | null;
@@ -129,6 +133,8 @@ interface LocationState {
   setZone: (zone: LocationZone) => void;
   setCoords: (coords: Coordinates | null) => void;
   setDetectedAddress: (addr: DetectedAddress) => void;
+  fetchZones: (city?: string) => Promise<void>;
+  checkServiceability: (lat: number, lng: number) => Promise<boolean>;
   setManualPincode: (rawPin: string) => Promise<boolean>;
   detectLiveLocation: (force?: boolean) => Promise<boolean>;
 }
@@ -139,6 +145,9 @@ export const useLocationStore = create<LocationState>()(
       city: 'Sakoli',
       stateName: 'Maharashtra',
       pincode: null,
+      zones: DELIVERY_ZONES,
+      serviceable: null,
+      serviceabilityReason: null,
       selectedZone: null,
       fullAddress: null,
       shortName: null,
@@ -148,6 +157,48 @@ export const useLocationStore = create<LocationState>()(
       locationError: null,
 
       setCity: (city: City) => set({ city }),
+      fetchZones: async (cityName?: string) => {
+        try {
+          const res = await api.get('/customer/zones', {
+            params: cityName ? { city: cityName } : undefined,
+          });
+          const rows = res.data?.data as Array<{
+            id: string;
+            name: string;
+            city: string;
+            state: string;
+            base_delivery_fee?: number | string;
+          }> | undefined;
+          if (Array.isArray(rows) && rows.length > 0) {
+            const mapped: LocationZone[] = rows.map((z) => ({
+              id: String(z.id),
+              name: String(z.name),
+              deliveryTime: '20-30 mins',
+              baseFee: Number(z.base_delivery_fee ?? 20),
+              fullAddress: `${z.name}, ${z.city}, ${z.state}`,
+            }));
+            set({ zones: mapped });
+          }
+        } catch {
+          // Keep default DELIVERY_ZONES fallback
+        }
+      },
+      checkServiceability: async (lat: number, lng: number) => {
+        try {
+          const res = await api.get('/customer/serviceability', { params: { lat, lng } });
+          const data = res.data?.data;
+          if (data && typeof data.serviceable === 'boolean') {
+            set({
+              serviceable: data.serviceable,
+              serviceabilityReason: data.reason || null,
+            });
+            return data.serviceable;
+          }
+        } catch {
+          // Non-blocking fallback
+        }
+        return true;
+      },
       setZone: (zone: LocationZone) =>
         set({
           selectedZone: zone,
@@ -157,6 +208,8 @@ export const useLocationStore = create<LocationState>()(
           coords: SAKOLI_COORDS,
           shortName: zone.name,
           fullAddress: zone.fullAddress || `${zone.name}, Sakoli, Maharashtra 441802`,
+          serviceable: true,
+          serviceabilityReason: null,
           locationError: null,
         }),
       setCoords: (coords: Coordinates | null) => set({ coords }),
@@ -179,6 +232,7 @@ export const useLocationStore = create<LocationState>()(
           coords: { latitude: addr.latitude, longitude: addr.longitude },
           locationError: null,
         });
+        void get().checkServiceability(addr.latitude, addr.longitude);
       },
 
       setManualPincode: async (rawPin: string) => {

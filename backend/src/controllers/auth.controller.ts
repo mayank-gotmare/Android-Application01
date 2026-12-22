@@ -5,12 +5,25 @@ import { prisma } from '../utils/prisma.js';
 import { supabase } from '../utils/supabase.js';
 import { smsQueue } from '../jobs/queues.js';
 import { redisClient } from '../utils/redis.js';
-import { revokeToken, signAuthToken } from '../utils/jwt.js';
+import {
+  ACCESS_TOKEN_EXPIRY_SECONDS,
+  REFRESH_TOKEN_EXPIRY_SECONDS,
+  generateRefreshToken,
+  hashOtp,
+  hashRefreshToken,
+  isConstantTimeEqual,
+  revokeToken,
+  signAuthToken,
+} from '../utils/jwt.js';
+import { logger, setLogContext } from '../utils/logger.js';
+import { incAuthMetric } from '../utils/metrics.js';
+import { enqueueOutboxEvent } from '../utils/outbox.js';
 import { getPublicUrl, uploadFile, validateFile, generateFilename } from '../services/storage.service.js';
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const SELF_REGISTER_ROLES = new Set(['customer', 'restaurant_partner', 'delivery_partner']);
-const SESSION_EXPIRES_IN_SECONDS = 7 * 24 * 60 * 60;
+const OTP_LOCKOUT_SECONDS = 15 * 60; // 15 minutes
+const OTP_MAX_ATTEMPTS = 5;
 const ROLE_LABELS: Record<string, string> = {
   customer: 'Customer',
   restaurant_partner: 'Restaurant Partner',
@@ -27,10 +40,10 @@ const normalizePhone = (value: unknown): string => String(value || '').trim();
 const generateSecureOtp = (): string => crypto.randomInt(100000, 1000000).toString();
 const generateRandomPassword = (): string => `${crypto.randomBytes(24).toString('hex')}A1!`;
 
-const isConstantTimeEqual = (expected: string, actual: string): boolean => {
-  const a = Buffer.from(expected, 'utf8');
-  const b = Buffer.from(actual, 'utf8');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+const extractDeviceId = (req?: Request): string => {
+  const headerId = typeof req?.headers?.['x-device-id'] === 'string' ? req.headers['x-device-id'].trim() : '';
+  const bodyId = typeof req?.body?.device_id === 'string' ? req.body.device_id.trim() : '';
+  return (headerId || bodyId || 'web-default').slice(0, 128);
 };
 
 const cleanupOrphanSupabaseUser = async (userId: string | null) => {
@@ -45,15 +58,43 @@ const cleanupOrphanSupabaseUser = async (userId: string | null) => {
   }
 };
 
-const buildSessionResponse = (user: any) => {
-  const token = signAuthToken(user, SESSION_EXPIRES_IN_SECONDS);
+const buildSessionResponse = async (user: any, req?: Request) => {
+  const token = signAuthToken(user, ACCESS_TOKEN_EXPIRY_SECONDS);
+  const refreshToken = generateRefreshToken();
+  const tokenHash = hashRefreshToken(refreshToken);
+  const deviceId = extractDeviceId(req);
+  const userAgent = typeof req?.headers?.['user-agent'] === 'string'
+    ? req.headers['user-agent'].slice(0, 255)
+    : null;
+
+  if (typeof prisma.refreshToken?.create === 'function') {
+    try {
+      await prisma.refreshToken.create({
+        data: {
+          user_id: user.id,
+          token_hash: tokenHash,
+          device_id: deviceId,
+          user_agent: userAgent,
+          expires_at: new Date(Date.now() + REFRESH_TOKEN_EXPIRY_SECONDS * 1000),
+        },
+      });
+    } catch (err: any) {
+      logger.warn('refresh_token_persist_failed', { userId: user.id, message: err?.message });
+    }
+  }
+
+  setLogContext({ userId: user.id });
+  incAuthMetric('session', 'issued');
+
   return {
     success: true,
     user: { ...user, profile_photo_url: getPublicUrl(user.profile_photo_url) },
     session: {
       access_token: token,
+      refresh_token: refreshToken,
       token_type: 'bearer',
-      expires_in: SESSION_EXPIRES_IN_SECONDS,
+      expires_in: ACCESS_TOKEN_EXPIRY_SECONDS,
+      refresh_expires_in: REFRESH_TOKEN_EXPIRY_SECONDS,
       user: { id: user.id, phone: user.phone, email: user.email },
     },
   };
@@ -68,11 +109,45 @@ export const sendOtp = async (req: Request, res: Response): Promise<void> => {
   }
 
   try {
-    // Rate limit: check if user recently requested an OTP (cooldown 30s)
+    // Rate limit: check lockout and per-phone cooldown first
+    const locked = await redisClient.get(`otp_lock:${phone}`);
+    if (locked) {
+      incAuthMetric('otp_send', 'locked');
+      res.status(429).json({
+        success: false,
+        error: { code: 'OTP_LOCKED', message: 'Too many failed OTP attempts. Please try again in 15 minutes.' },
+      });
+      return;
+    }
+
     const cooldown = await redisClient.get(`otp_cooldown:${phone}`);
     if (cooldown) {
+      incAuthMetric('otp_send', 'cooldown');
       res.status(429).json({ success: false, error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Please wait before requesting another OTP' } });
       return;
+    }
+
+    // Multi-dimensional anti-pumping throttle (per IP and per device)
+    const clientIp = req.ip || 'unknown';
+    const deviceId = extractDeviceId(req);
+    if (typeof redisClient.incr === 'function') {
+      const ipCount = await redisClient.incr(`otp_ip:${clientIp}`);
+      if (ipCount === 1) await redisClient.expire?.(`otp_ip:${clientIp}`, 900);
+      if (ipCount > 25) {
+        incAuthMetric('otp_send', 'ip_throttled');
+        res.status(429).json({ success: false, error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many OTP requests from this network. Please try later.' } });
+        return;
+      }
+
+      if (deviceId !== 'web-default') {
+        const devCount = await redisClient.incr(`otp_dev:${deviceId}`);
+        if (devCount === 1) await redisClient.expire?.(`otp_dev:${deviceId}`, 900);
+        if (devCount > 10) {
+          incAuthMetric('otp_send', 'device_throttled');
+          res.status(429).json({ success: false, error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many OTP requests from this device. Please try later.' } });
+          return;
+        }
+      }
     }
 
     // Role Isolation: Prevent non-customers from using this endpoint
@@ -89,10 +164,12 @@ export const sendOtp = async (req: Request, res: Response): Promise<void> => {
     }
 
     const otp = generateSecureOtp();
+    const otpHash = hashOtp(otp, phone);
 
-    // Store in Redis with 5 minute TTL (300 seconds) and set attempts to 0
-    await redisClient.setex(`otp:${phone}`, 300, JSON.stringify({ otp, role: 'customer', attempts: 0 }));
+    // Store hashed OTP in Redis with 5 minute TTL (300 seconds) and attempts = 0
+    await redisClient.setex(`otp:${phone}`, 300, JSON.stringify({ otp_hash: otpHash, role: 'customer', attempts: 0 }));
     await redisClient.setex(`otp_cooldown:${phone}`, 30, '1');
+    incAuthMetric('otp_send', 'sent');
 
     if (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test') {
       console.log(`[DEV ONLY] Generated OTP for ${phone}: ${otp}`);
@@ -139,7 +216,7 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    let record: { otp?: string; attempts?: number };
+    let record: { otp_hash?: string; attempts?: number };
     try {
       record = JSON.parse(raw);
     } catch {
@@ -149,24 +226,40 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
     }
 
     const attempts = Number(record.attempts || 0);
-    if (attempts >= 5) {
+    if (attempts >= OTP_MAX_ATTEMPTS) {
       await redisClient.del(`otp:${phone}`);
+      await redisClient.setex(`otp_lock:${phone}`, OTP_LOCKOUT_SECONDS, '1');
+      incAuthMetric('otp_verify', 'locked');
       res.status(403).json({
         success: false,
-        error: { code: 'TOO_MANY_ATTEMPTS', message: 'Too many invalid attempts. Please request a new OTP.' },
+        error: { code: 'TOO_MANY_ATTEMPTS', message: 'Too many invalid attempts. Please wait 15 minutes and request a new OTP.' },
       });
       return;
     }
 
-    if (!record.otp || !isConstantTimeEqual(String(record.otp), otp)) {
-      const nextRecord = { ...record, attempts: attempts + 1 };
+    const actualHash = hashOtp(otp, phone);
+    if (!record.otp_hash || !isConstantTimeEqual(String(record.otp_hash), actualHash)) {
+      const nextAttempts = attempts + 1;
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        await redisClient.del(`otp:${phone}`);
+        await redisClient.setex(`otp_lock:${phone}`, OTP_LOCKOUT_SECONDS, '1');
+        incAuthMetric('otp_verify', 'locked');
+        res.status(403).json({
+          success: false,
+          error: { code: 'TOO_MANY_ATTEMPTS', message: 'Too many invalid attempts. Please wait 15 minutes and request a new OTP.' },
+        });
+        return;
+      }
+      const nextRecord = { ...record, attempts: nextAttempts };
       await redisClient.setex(`otp:${phone}`, 300, JSON.stringify(nextRecord));
+      incAuthMetric('otp_verify', 'invalid');
       res.status(401).json({ success: false, error: { code: 'INVALID_OTP', message: 'Invalid OTP' } });
       return;
     }
 
     // OTP is valid; consume immediately
     await redisClient.del(`otp:${phone}`);
+    incAuthMetric('otp_verify', 'success');
 
     const role = 'customer';
     let dbUser = await prisma.user.findFirst({ where: { phone } });
@@ -222,7 +315,7 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    res.json(buildSessionResponse(dbUser));
+    res.json(await buildSessionResponse(dbUser, req));
   } catch (error) {
     console.error('Verify OTP Error:', error);
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Internal server error during verification' } });
@@ -352,7 +445,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
       });
     }
 
-    res.status(201).json(buildSessionResponse(user));
+    res.status(201).json(await buildSessionResponse(user, req));
   } catch (error: any) {
     await cleanupOrphanSupabaseUser(createdSupabaseUserId);
     console.error('Registration Error:', error);
@@ -421,7 +514,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    res.json(buildSessionResponse(user));
+    res.json(await buildSessionResponse(user, req));
   } catch (error) {
     console.error('Login Error:', error);
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Internal server error during login' } });
@@ -437,7 +530,136 @@ export const me = async (req: Request, res: Response): Promise<void> => {
   res.json({ success: true, user });
 };
 
-// POST /auth/logout — revoke current JWT jti/hash in revocation store
+// POST /auth/refresh — rotate refresh token and issue a fresh 15m access JWT
+export const refresh = async (req: Request, res: Response): Promise<void> => {
+  const rawRefreshToken = typeof req.body?.refresh_token === 'string' ? req.body.refresh_token.trim() : '';
+  if (!rawRefreshToken) {
+    res.status(400).json({
+      success: false,
+      error: { code: 'VALIDATION_ERROR', message: 'refresh_token is required' },
+    });
+    return;
+  }
+
+  try {
+    const tokenHash = hashRefreshToken(rawRefreshToken);
+    const existing = await prisma.refreshToken.findUnique({
+      where: { token_hash: tokenHash },
+      include: { user: true },
+    });
+
+    if (!existing) {
+      incAuthMetric('token_refresh', 'invalid');
+      res.status(401).json({
+        success: false,
+        error: { code: 'INVALID_REFRESH_TOKEN', message: 'Invalid refresh token' },
+      });
+      return;
+    }
+
+    // Reuse detection: if an already-rotated/revoked token is replayed, revoke all user sessions
+    if (existing.revoked_at !== null) {
+      await prisma.refreshToken.updateMany({
+        where: { user_id: existing.user_id, revoked_at: null },
+        data: { revoked_at: new Date() },
+      });
+      incAuthMetric('token_refresh', 'reuse_detected');
+      logger.warn('refresh_token_reuse_detected', { userId: existing.user_id, tokenId: existing.id });
+      res.status(401).json({
+        success: false,
+        error: { code: 'TOKEN_REUSE_DETECTED', message: 'Session compromised. Please sign in again.' },
+      });
+      return;
+    }
+
+    if (new Date(existing.expires_at) <= new Date()) {
+      incAuthMetric('token_refresh', 'expired');
+      res.status(401).json({
+        success: false,
+        error: { code: 'REFRESH_TOKEN_EXPIRED', message: 'Refresh token expired. Please sign in again.' },
+      });
+      return;
+    }
+
+    if (!existing.user || !existing.user.is_active) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'ACCOUNT_SUSPENDED', message: 'Account suspended' },
+      });
+      return;
+    }
+
+    const nextRefreshToken = generateRefreshToken();
+    const nextTokenHash = hashRefreshToken(nextRefreshToken);
+    const nextId = crypto.randomUUID();
+    const deviceId = extractDeviceId(req);
+    const userAgent = typeof req.headers['user-agent'] === 'string'
+      ? req.headers['user-agent'].slice(0, 255)
+      : existing.user_agent;
+
+    const rotated = await prisma.$transaction(async (tx) => {
+      const revoked = await tx.refreshToken.updateMany({
+        where: { id: existing.id, revoked_at: null },
+        data: { revoked_at: new Date(), replaced_by: nextId },
+      });
+      if (revoked.count !== 1) {
+        return false;
+      }
+      await tx.refreshToken.create({
+        data: {
+          id: nextId,
+          user_id: existing.user_id,
+          token_hash: nextTokenHash,
+          device_id: deviceId,
+          user_agent: userAgent,
+          expires_at: new Date(Date.now() + REFRESH_TOKEN_EXPIRY_SECONDS * 1000),
+        },
+      });
+      await enqueueOutboxEvent(tx, {
+        aggregateType: 'User',
+        aggregateId: existing.user_id,
+        topic: 'user.token_refreshed',
+        payload: { deviceId },
+      });
+      return true;
+    });
+
+    if (!rotated) {
+      await prisma.refreshToken.updateMany({
+        where: { user_id: existing.user_id, revoked_at: null },
+        data: { revoked_at: new Date() },
+      });
+      incAuthMetric('token_refresh', 'reuse_detected');
+      res.status(401).json({
+        success: false,
+        error: { code: 'TOKEN_REUSE_DETECTED', message: 'Session compromised. Please sign in again.' },
+      });
+      return;
+    }
+
+    const accessToken = signAuthToken(existing.user, ACCESS_TOKEN_EXPIRY_SECONDS);
+    incAuthMetric('token_refresh', 'success');
+    setLogContext({ userId: existing.user.id });
+
+    res.json({
+      success: true,
+      user: { ...existing.user, profile_photo_url: getPublicUrl(existing.user.profile_photo_url) },
+      session: {
+        access_token: accessToken,
+        refresh_token: nextRefreshToken,
+        token_type: 'bearer',
+        expires_in: ACCESS_TOKEN_EXPIRY_SECONDS,
+        refresh_expires_in: REFRESH_TOKEN_EXPIRY_SECONDS,
+        user: { id: existing.user.id, phone: existing.user.phone, email: existing.user.email },
+      },
+    });
+  } catch (error: any) {
+    logger.error('refresh_token_error', { message: error?.message });
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to refresh session' } });
+  }
+};
+
+// POST /auth/logout — revoke current JWT jti/hash and refresh token(s)
 export const logout = async (req: Request, res: Response): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (authHeader?.startsWith('Bearer ')) {
@@ -450,6 +672,19 @@ export const logout = async (req: Request, res: Response): Promise<void> => {
       }
     }
   }
+
+  const rawRefresh = typeof req.body?.refresh_token === 'string' ? req.body.refresh_token.trim() : '';
+  if (rawRefresh && typeof prisma.refreshToken?.updateMany === 'function') {
+    try {
+      await prisma.refreshToken.updateMany({
+        where: { token_hash: hashRefreshToken(rawRefresh), revoked_at: null },
+        data: { revoked_at: new Date() },
+      });
+    } catch (err) {
+      console.warn('[Auth] Refresh token revocation failed during logout:', err);
+    }
+  }
+
   res.json({ success: true, message: 'Logged out successfully' });
 };
 
@@ -661,7 +896,7 @@ export const googleLogin = async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    res.json(buildSessionResponse(dbUser));
+    res.json(await buildSessionResponse(dbUser, req));
   } catch (error: any) {
     await cleanupOrphanSupabaseUser(createdSupabaseUserId);
     console.error('Google Login Error:', error);

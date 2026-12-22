@@ -4,9 +4,10 @@ import { getIO } from '../socket.js';
 import { processRefund } from '../controllers/payment.controller.js';
 import { triggerPayoutForAssignment } from '../services/payout.service.js';
 import { sendOTP, sendDeliveryOTP } from '../services/sms.service.js';
-import { sendPushNotification, createNotification } from '../services/notification.service.js';
+import { sendPushNotification, createNotification, dispatchNotificationWithFallback } from '../services/notification.service.js';
 import { assignDeliveryPartner } from '../services/assignment.service.js';
 import { processWhatsAppAlert } from '../services/whatsapp.service.js';
+import { processBulkImportCsv } from '../services/menuCache.service.js';
 
 /**
  * Atomically cancels a timed-out order, refunds online captures, restores stock,
@@ -175,4 +176,38 @@ export const refundWorker = new Worker('refund', async (job) => {
     console.error(`[Refund Worker] Refund failed for ${orderId}: ${refundResult.error}`);
     throw new Error(`Refund failed: ${refundResult.error}`);
   }
+});
+
+// Menu Bulk Import Worker
+export const menuImportWorker = new Worker('menu-bulk-import', async (job) => {
+  const { restaurantId, csvContent, jobId } = job.data;
+  console.log(`[MenuImport Worker] Processing bulk import job ${jobId} for restaurant ${restaurantId}`);
+  await processBulkImportCsv({ restaurantId, csvContent, jobId });
+});
+
+// Phase 4 Priority Notification Workers (Transactional vs Marketing)
+export const transactionalNotificationWorker = new Worker('notif-transactional', async (job) => {
+  const { userId, userRole, eventId, title, body, data } = job.data;
+  await dispatchNotificationWithFallback({
+    userId,
+    userRole: userRole || 'customer',
+    eventId,
+    priority: 'transactional',
+    title,
+    body,
+    data,
+  });
+});
+
+export const marketingNotificationWorker = new Worker('notif-marketing', async (job) => {
+  const { userId, userRole, eventId, title, body, data } = job.data;
+  await dispatchNotificationWithFallback({
+    userId,
+    userRole: userRole || 'customer',
+    eventId,
+    priority: 'marketing',
+    title,
+    body,
+    data,
+  });
 });

@@ -16,6 +16,10 @@
       "destination": "https://tastifyyps.onrender.com/api/seo/sitemap.xml"
     },
     {
+      "source": "/sitemaps/:file",
+      "destination": "https://tastifyyps.onrender.com/api/seo/sitemaps/:file"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

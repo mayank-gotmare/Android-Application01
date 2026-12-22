@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { popup, toast } from './popupStore';
+import api from '../api/axios';
 
 export interface CartItem {
   menu_item_id: string;
@@ -27,6 +28,8 @@ interface CartState {
   removeItem: (menuItemId: string) => void;
   updateQuantity: (menuItemId: string, delta: number) => void;
   clearCart: () => void;
+  syncFromServer: () => Promise<void>;
+  syncToServer: () => Promise<void>;
   getTotal: () => number;
   getTotals: () => CartTotals;
 }
@@ -103,7 +106,37 @@ export const useCartStore = create<CartState>()(
           };
         }),
 
-      clearCart: () => set({ restaurantId: null, items: [] }),
+      clearCart: () => {
+        set({ restaurantId: null, items: [] });
+        void api.delete('/cart').catch(() => undefined);
+      },
+
+      syncToServer: async () => {
+        const { restaurantId, items } = get();
+        try {
+          if (!restaurantId || items.length === 0) {
+            await api.delete('/cart');
+          } else {
+            await api.put('/cart', { restaurant_id: restaurantId, items });
+          }
+        } catch {
+          // Non-fatal
+        }
+      },
+
+      syncFromServer: async () => {
+        try {
+          const { data } = await api.get('/cart');
+          if (data?.success && data.data?.restaurant_id && Array.isArray(data.data.items) && data.data.items.length > 0) {
+            set({
+              restaurantId: data.data.restaurant_id,
+              items: data.data.items,
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      },
 
       getTotal: () =>
         get().items.reduce((acc, curr) => acc + Number(curr.price) * curr.quantity, 0),

@@ -13,6 +13,23 @@ import { validateAndCalculateCoupon, CouponValidationError } from '../services/c
 import { stripOrderSensitiveFields, verifyDeliveryOtpWithLockout, parseValidatedRating } from '../utils/orderSanitizer.js';
 import { verifyRazorpayPaymentSignature, confirmPaidOrder } from '../services/paymentLifecycle.service.js';
 import { releaseOrderTransferIfHeld } from '../services/payout.service.js';
+import { enqueueOutboxEvent } from '../utils/outbox.js';
+import { setLogContext } from '../utils/logger.js';
+import { idempotencyMiddleware } from '../middlewares/idempotency.js';
+import {
+  verifySignedQuote,
+  QuoteValidationError,
+  reserveCouponBudget,
+  releaseCouponBudget,
+} from '../services/pricing.service.js';
+import { paymentRouter } from '../services/paymentRouter.service.js';
+import { adjustStockHash } from '../services/menuCache.service.js';
+import { transitionOrderStatus, OrderTransitionError } from '../services/orderStateMachine.service.js';
+import { scheduleOrderAckAndTimeout, dispatchPosWebhook } from '../jobs/delayQueue.js';
+import { getOrderLiveLocation } from '../services/trackingConsumer.js';
+import { predictOrderEta } from '../services/eta.service.js';
+import { getAccountStatement, recordOrderDeliverySettlementLedger } from '../services/ledger.service.js';
+import { scoreCheckoutRisk } from '../services/fraud.service.js';
 
 const ALLOWED_PAYMENT_METHODS = new Set(['cod', 'upi', 'card', 'net_banking', 'wallet']);
 const MAX_ITEM_QUANTITY = 50;
@@ -79,9 +96,9 @@ router.post('/validate-coupon', authorizeRole(['customer']), async (req: Request
 });
 
 // POST /api/orders
-router.post('/', authorizeRole(['customer']), async (req: Request, res: Response) => {
+router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (req: Request, res: Response) => {
   const user = req.user as any;
-  const { restaurant_id, items, payment_method, special_instructions, idempotency_key } = req.body;
+  const { restaurant_id, items, payment_method, special_instructions, idempotency_key, quote_id, quote_signature, expected_total } = req.body;
 
   try {
     if (!restaurant_id || !Array.isArray(items) || items.length === 0) {
@@ -96,6 +113,17 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         error: { code: 'VALIDATION_ERROR', message: 'Invalid payment_method. Supported methods: cod, upi, card, net_banking, wallet.' },
       });
       return;
+    }
+
+    let verifiedQuote: Awaited<ReturnType<typeof verifySignedQuote>> | null = null;
+    if (quote_id) {
+      verifiedQuote = await verifySignedQuote({
+        quoteId: String(quote_id),
+        quoteSignature: quote_signature ? String(quote_signature) : undefined,
+        userId: user.id,
+        restaurantId: String(restaurant_id),
+        expectedTotal: expected_total !== undefined ? Number(expected_total) : undefined,
+      });
     }
 
     if (idempotency_key) {
@@ -328,7 +356,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     });
     const configMap = configs.reduce((acc: any, c: any) => ({ ...acc, [c.key]: Number(c.value) }), {});
 
-    const platform_fee = Number.isFinite(configMap['PLATFORM_FEE'])
+    let platform_fee = Number.isFinite(configMap['PLATFORM_FEE'])
       ? Math.max(0, Math.min(configMap['PLATFORM_FEE'], 5.0))
       : 5.0;
 
@@ -342,8 +370,8 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     } else if (distanceKm > 5) {
       calculated_delivery_fee = Math.max(baseDeliveryFee, 25);
     }
-    const delivery_fee = launchSettings.freeDeliveryEnabled ? 0 : Math.min(calculated_delivery_fee, 25);
-    const tax_amount = Number((item_subtotal * 0.02).toFixed(2));
+    let delivery_fee = launchSettings.freeDeliveryEnabled ? 0 : Math.min(calculated_delivery_fee, 25);
+    let tax_amount = Number((item_subtotal * 0.02).toFixed(2));
     let total_amount = item_subtotal + delivery_fee + platform_fee + tax_amount;
     let discount_amount = 0;
     let valid_coupon_id: string | null = null;
@@ -377,12 +405,52 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
       total_amount = Number(Math.max(0, total_amount).toFixed(2));
     }
 
+    if (verifiedQuote) {
+      item_subtotal = verifiedQuote.breakdown.item_subtotal;
+      delivery_fee = verifiedQuote.breakdown.delivery_fee;
+      platform_fee = verifiedQuote.breakdown.platform_fee;
+      tax_amount = verifiedQuote.breakdown.tax_amount;
+      discount_amount = verifiedQuote.breakdown.discount_amount;
+      platform_discount_share = verifiedQuote.breakdown.platform_discount_share;
+      restaurant_discount_share = verifiedQuote.breakdown.restaurant_discount_share;
+      total_amount = verifiedQuote.breakdown.grand_total;
+      if (verifiedQuote.coupon_id && !valid_coupon_id) {
+        valid_coupon_id = verifiedQuote.coupon_id;
+      }
+    }
+
     let razorpay_order_id = null;
+    let payment_gateway: string | null = null;
 
     const commissionRate = Number(restaurant.commission_rate || 0);
     const restaurant_commission = Number((item_subtotal * (commissionRate / 100)).toFixed(2));
     let restaurant_transfer = item_subtotal - restaurant_commission - restaurant_discount_share;
     restaurant_transfer = Number(Math.max(0, restaurant_transfer).toFixed(2));
+
+    const fraudCheck = await scoreCheckoutRisk({
+      userId: user.id,
+      deviceId: (req.headers['x-device-id'] as string) || null,
+      ip: req.ip,
+      paymentMethod: resolvedPaymentMethod,
+      couponCode: req.body?.coupon_code ? String(req.body.coupon_code) : null,
+      orderTotal: total_amount,
+    }).catch(() => ({ riskScore: 0, disableCod: false, blockCoupon: false, reasons: [], latencyMs: 0 }));
+
+    if (fraudCheck.blockCoupon) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'COUPON_ABUSE', message: 'Coupon cannot be reused across multiple accounts on this device.' },
+      });
+      return;
+    }
+
+    if (resolvedPaymentMethod === 'cod' && fraudCheck.disableCod) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'COD_BLOCKED_HIGH_RISK', message: 'Cash on Delivery is unavailable for this order. Please pay online.' },
+      });
+      return;
+    }
 
     if (resolvedPaymentMethod !== 'cod') {
       if (!launchSettings.onlinePaymentEnabled) {
@@ -423,7 +491,7 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         }
       }
 
-      if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+      if (!paymentRouter.isAnyGatewayConfigured()) {
         res.status(503).json({
           success: false,
           error: {
@@ -434,17 +502,26 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         return;
       }
 
-      const rzpOrder: any = await razorpay.orders.create({
-        amount: Math.round(total_amount * 100),
+      const gatewayOrder = await paymentRouter.createOrder({
+        amountInPaise: Math.round(total_amount * 100),
         currency: 'INR',
         receipt: `rcpt_${randomUUID().substring(0, 8)}`,
-        partial_payment: false,
-        transfers: transfers.length > 0 ? transfers : undefined
+        transfers: transfers.length > 0 ? transfers : undefined,
       });
-      razorpay_order_id = rzpOrder.id;
+      razorpay_order_id = gatewayOrder.gatewayOrderId;
+      payment_gateway = gatewayOrder.gateway;
     }
 
-    const order = await prisma.$transaction(async (tx) => {
+    let reservedCouponId: string | null = null;
+    if (valid_coupon_id) {
+      const couponRow = await prisma.coupon.findUnique({ where: { id: valid_coupon_id }, select: { max_uses_total: true } });
+      await reserveCouponBudget(valid_coupon_id, couponRow?.max_uses_total);
+      reservedCouponId = valid_coupon_id;
+    }
+
+    let order;
+    try {
+      order = await prisma.$transaction(async (tx) => {
       // 1. Auto-decrement stock for ordered items
       for (const orderItem of orderItemsData) {
         const dbItem = await tx.menuItem.findUnique({ where: { id: orderItem.menu_item_id } });
@@ -499,6 +576,8 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
           payment_method: resolvedPaymentMethod as any,
           payment_status: resolvedPaymentMethod === 'cod' ? 'pending' : 'processing',
           razorpay_order_id,
+          payment_gateway,
+          quote_id: verifiedQuote?.quote_id || null,
           idempotency_key: idempotency_key || randomUUID(),
           special_instructions,
           coupon_id: valid_coupon_id,
@@ -524,8 +603,31 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
         });
       }
 
+      await enqueueOutboxEvent(tx, {
+        aggregateType: 'Order',
+        aggregateId: createdOrder.id,
+        topic: 'order.placed',
+        payload: {
+          customerId: user.id,
+          restaurantId: restaurant_id,
+          paymentMethod: resolvedPaymentMethod,
+          totalAmount: total_amount,
+        },
+      });
+
       return createdOrder;
-    });
+      });
+    } catch (txErr) {
+      if (reservedCouponId) {
+        await releaseCouponBudget(reservedCouponId);
+      }
+      throw txErr;
+    }
+
+    await adjustStockHash(
+      restaurant_id,
+      orderItemsData.map((oi) => ({ menu_item_id: oi.menu_item_id, delta: -oi.quantity }))
+    );
 
     const io = getIO();
     const orderCreatedPayload = {
@@ -577,7 +679,13 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     }
 
     const timeoutMins = parseInt(configMap['ORDER_ACCEPT_TIMEOUT_MINS'] || '5');
-    await scheduleOrderTimeout(order.id, timeoutMins * 60 * 1000);
+    await scheduleOrderAckAndTimeout(order.id, timeoutMins);
+    void dispatchPosWebhook(restaurant_id, 'order.placed', {
+      orderId: order.id,
+      totalAmount: total_amount,
+      paymentMethod: resolvedPaymentMethod,
+      items: orderItemsData,
+    });
 
     res.status(201).json({
       success: true,
@@ -588,8 +696,16 @@ router.post('/', authorizeRole(['customer']), async (req: Request, res: Response
     });
   } catch (error: any) {
     console.error('Order Creation Error:', error);
+    if (error instanceof QuoteValidationError) {
+      res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
     if (error instanceof CouponValidationError) {
       res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
+    if (typeof error?.message === 'string' && error.message.toLowerCase().includes('insufficient stock')) {
+      res.status(409).json({ success: false, error: { code: 'OUT_OF_STOCK', message: error.message } });
       return;
     }
     if (error.code === 'P2002') {
@@ -780,6 +896,11 @@ router.post('/:id/payment-failed', authorizeRole(['customer']), async (req: Requ
 
     if (cancelled) {
       await cancelOrderTimeout(order.id);
+      await adjustStockHash(
+        order.restaurant_id,
+        (order.order_items || []).map((oi: any) => ({ menu_item_id: oi.menu_item_id, delta: oi.quantity }))
+      );
+      await releaseCouponBudget(order.coupon_id);
       const io = getIO();
       const payload = { orderId: order.id, status: 'cancelled', cancellation_reason: reason };
       io.to(`customer_${user.id}`).emit('order:cancelled', payload);
@@ -995,13 +1116,16 @@ router.get('/restaurant/transactions', authorizeRole(['restaurant_partner']), as
       };
     });
 
+    const ledger_statement = await getAccountStatement(`rest_payable:${partner.restaurant_id}`).catch(() => null);
+
     res.json({
       success: true,
       data: {
         total_earnings: Number(total_earnings.toFixed(2)),
         pending_payout: Number(pending_payout.toFixed(2)),
         total_completed_orders: orders.length,
-        transactions
+        transactions,
+        ledger_statement,
       }
     });
   } catch (error) {
@@ -1049,67 +1173,9 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       return;
     }
 
-    // BUG-002 Fix: Strict State Machine & Authorization
-    const allowedTransitions: Record<string, string[]> = {
-      pending: ['restaurant_confirmed', 'cancelled', 'rejected'],
-      restaurant_confirmed: ['preparing', 'ready', 'cancelled'],
-      preparing: ['ready', 'cancelled'],
-      ready: ['rider_assigned', 'picked_up'], // system/rider claims ready order
-      rider_assigned: ['preparing', 'ready', 'picked_up', 'cancelled'], // supports early rider claim while preparing
-      picked_up: ['out_for_delivery', 'delivered'],
-      out_for_delivery: ['delivered'],
-      delivered: [],
-      cancelled: [],
-      rejected: []
-    };
+    setLogContext({ orderId: order.id });
 
-    if (!allowedTransitions[order.status]?.includes(status)) {
-      res.status(400).json({ success: false, error: { code: 'INVALID_TRANSITION', message: `Cannot transition order from ${order.status} to ${status}` } });
-      return;
-    }
-
-    const transition = `${order.status}->${status}`;
-    let allowedActors: string[] = [];
-    if (status === 'cancelled') {
-      allowedActors = ['restaurant_partner', 'admin', 'customer'];
-    } else if (status === 'rejected') {
-      allowedActors = ['restaurant_partner', 'admin'];
-    } else if (['restaurant_confirmed', 'preparing', 'ready'].includes(status)) {
-      allowedActors = ['restaurant_partner', 'admin'];
-    } else if (['rider_assigned'].includes(status)) {
-      allowedActors = ['admin']; // Usually system, but admin can manually assign
-    } else if (['picked_up', 'out_for_delivery', 'delivered'].includes(status)) {
-      allowedActors = ['delivery_partner', 'admin'];
-    }
-
-    if (!allowedActors.includes(user.role)) {
-      res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: `Role ${user.role} cannot change status to ${status}` } });
-      return;
-    }
-
-    if (
-      order.payment_method !== 'cod' &&
-      order.payment_status !== 'success' &&
-      !['cancelled', 'rejected'].includes(status) &&
-      user.role !== 'admin'
-    ) {
-      res.status(400).json({
-        success: false,
-        error: { code: 'PAYMENT_PENDING', message: 'Cannot confirm or process an unpaid online order before payment succeeds.' },
-      });
-      return;
-    }
-
-    // Customers may cancel only before preparation begins (pending / pre-preparation restaurant_confirmed)
-    if (user.role === 'customer' && (status !== 'cancelled' || !['pending', 'restaurant_confirmed'].includes(order.status))) {
-      res.status(403).json({
-        success: false,
-        error: { code: 'FORBIDDEN', message: 'Orders can only be cancelled before the restaurant begins preparation.' },
-      });
-      return;
-    }
-
-    // Delivery OTP Enforcement with brute-force lockout
+    // Delivery OTP Enforcement with brute-force lockout before committing transition
     if (status === 'delivered') {
       const otpCheck = await verifyDeliveryOtpWithLockout(order.id, order.delivery_otp, req.body?.otp);
       if (!otpCheck.ok) {
@@ -1121,14 +1187,18 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       }
     }
 
-    const updated = await prisma.order.update({
-      where: { id: id as string },
-      data: {
-        status,
+    const updated = await transitionOrderStatus({
+      order,
+      toStatus: status,
+      actorId: user.id,
+      actorRole: user.role,
+      reason: cancellation_reason || null,
+      expectedVersion: req.body?.version !== undefined ? Number(req.body.version) : undefined,
+      extraData: {
         ...(status === 'delivered' && order.payment_method === 'cod' ? { payment_status: 'success' } : {}),
         cancellation_reason: cancellation_reason || null,
-        cancelled_by: status === 'cancelled' ? (user.role === 'restaurant_partner' ? 'restaurant' : user.role === 'admin' ? 'admin' : 'customer') : null
-      }
+        cancelled_by: status === 'cancelled' ? (user.role === 'restaurant_partner' ? 'restaurant' : user.role === 'admin' ? 'admin' : 'customer') : null,
+      },
     });
 
     const statusMessages: Record<string, { title: string; body: string }> = {
@@ -1210,6 +1280,15 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
           }
         });
       }
+      await adjustStockHash(
+        order.restaurant_id,
+        (order.order_items || []).map((oi: any) => ({ menu_item_id: oi.menu_item_id, delta: oi.quantity }))
+      );
+      await releaseCouponBudget(order.coupon_id);
+    }
+
+    if (status === 'delivered') {
+      await recordOrderDeliverySettlementLedger(order, Number((order as any).delivery_fee || 0)).catch(() => undefined);
     }
 
     // Safe refund — queued to worker so it doesn't block API
@@ -1255,10 +1334,121 @@ router.put('/:id/status', authorizeRole(['restaurant_partner', 'delivery_partner
       if (deliveryPartner) io.to(`delivery_partner_${deliveryPartner.user_id}`).emit(`order:${updated.status}`, payload);
     }
     io.to('admin').emit(`order:${updated.status}`, payload);
+    void dispatchPosWebhook(order.restaurant_id, 'order.status_changed', {
+      orderId: updated.id,
+      status: updated.status,
+      version: updated.version,
+    });
 
     res.json({ success: true, data: stripOrderSensitiveFields(updated, user.role) });
   } catch (error) {
+    if (error instanceof OrderTransitionError) {
+      res.status(error.status).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update status' } });
+  }
+});
+
+// POST /api/orders/:id/items/:itemId/out-of-stock — notify customer for substitution/partial refund
+router.post('/:id/items/:itemId/out-of-stock', authorizeRole(['restaurant_partner', 'admin']), async (req: Request, res: Response) => {
+  const id = String(req.params.id || '');
+  const itemId = String(req.params.itemId || '');
+  const user = req.user as any;
+
+  try {
+    let whereClause: any = { id };
+    if (user.role === 'restaurant_partner') {
+      const partner = await findRestaurantPartner(user);
+      if (!partner) {
+        res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not a valid restaurant partner' } });
+        return;
+      }
+      whereClause.restaurant_id = partner.restaurant_id;
+    }
+
+    const order = await prisma.order.findFirst({
+      where: whereClause,
+      include: { order_items: true },
+    });
+    if (!order) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+      return;
+    }
+
+    const affectedItem = (order.order_items || []).find((oi: any) => oi.menu_item_id === itemId || oi.id === itemId);
+    if (!affectedItem) {
+      res.status(404).json({ success: false, error: { code: 'ITEM_NOT_FOUND', message: 'Order item not found' } });
+      return;
+    }
+
+    await prisma.menuItem.updateMany({
+      where: { id: affectedItem.menu_item_id, restaurant_id: order.restaurant_id },
+      data: { is_available: false },
+    });
+
+    const io = getIO();
+    const oosPayload = {
+      orderId: order.id,
+      menuItemId: affectedItem.menu_item_id,
+      itemName: affectedItem.name_snapshot,
+      action: req.body?.action || 'substitution_or_partial_refund',
+      note: req.body?.note || `${affectedItem.name_snapshot} is out of stock.`,
+    };
+    io.to(`customer_${order.customer_id}`).emit('order:item_out_of_stock', oosPayload);
+    io.to('admin').emit('order:item_out_of_stock', oosPayload);
+
+    await notificationQueue.add('notify-oos', {
+      userId: order.customer_id,
+      userRole: 'customer',
+      type: 'both',
+      title: 'Item Out of Stock',
+      body: `${affectedItem.name_snapshot} is currently unavailable. Please confirm a substitution or partial refund.`,
+      data: { orderId: order.id, menuItemId: affectedItem.menu_item_id },
+      priority: 'transactional',
+    });
+
+    res.json({ success: true, data: oosPayload });
+  } catch (err) {
+    console.error('[Order OOS] Error:', err);
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to flag item out of stock' } });
+  }
+});
+
+// GET /api/orders/:id/location — WebSocket-drop polling fallback reading live rider coordinates from Redis
+router.get('/:id/location', authorizeRole(['customer', 'restaurant_partner', 'delivery_partner', 'admin']), async (req: Request, res: Response) => {
+  const id = String(req.params.id || '');
+  const user = req.user as any;
+
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      select: { id: true, customer_id: true, restaurant_id: true, delivery_partner_id: true, status: true },
+    });
+    if (!order) {
+      res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+      return;
+    }
+    if (user.role === 'customer' && order.customer_id !== user.id) {
+      res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Access denied' } });
+      return;
+    }
+
+    const liveLoc = await getOrderLiveLocation(id);
+    const eta = await predictOrderEta(id).catch(() => null);
+
+    res.json({
+      success: true,
+      data: {
+        order_id: id,
+        status: order.status,
+        location: liveLoc,
+        live_eta_mins: eta?.live_eta_mins ?? liveLoc?.live_eta_mins ?? null,
+        eta_components: eta?.components ?? null,
+      },
+    });
+  } catch {
+    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load order location' } });
   }
 });
 

@@ -1,4 +1,4 @@
-﻿# Open Questions — Tastifyy
+# Open Questions — Tastifyy
 
 ```
 Last Updated: 2026-12-03

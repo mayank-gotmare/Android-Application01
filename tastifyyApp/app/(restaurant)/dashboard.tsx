@@ -11,6 +11,7 @@ import { popup, toast } from '../../store/popupStore';
 export default function RestaurantDashboard() {
   const { user, token } = useAuthStore();
   const [orders, setOrders] = useState<any[]>([]);
+  const [busyMode, setBusyMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [incomingOrder, setIncomingOrder] = useState<any | null>(null);
@@ -125,6 +126,21 @@ export default function RestaurantDashboard() {
     await executeUpdate();
   };
 
+  const toggleBusyMode = async () => {
+    const nextBusy = !busyMode;
+    setBusyMode(nextBusy);
+    try {
+      await api.patch('/profile/busy-mode', {
+        busy_mode: nextBusy,
+        prep_time_override_mins: nextBusy ? 35 : 20,
+      });
+      toast.success(nextBusy ? 'Busy Mode ON' : 'Busy Mode OFF', nextBusy ? 'Prep time increased (+15m)' : 'Normal prep time restored');
+    } catch {
+      setBusyMode(!nextBusy);
+      popup.error('Update Failed', 'Unable to update busy mode');
+    }
+  };
+
   if (loading) return <View style={styles.center}><ActivityIndicator size="large" color={BrandColors.primary} /></View>;
 
   return (
@@ -132,9 +148,26 @@ export default function RestaurantDashboard() {
       <View style={styles.header}>
         <View style={styles.headerRow}>
           <Text style={styles.title}>Live Orders</Text>
-          <View style={styles.liveIndicator}>
-            <View style={styles.pulse} />
-            <Text style={styles.liveText}>Online</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <TouchableOpacity
+              onPress={toggleBusyMode}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 14,
+                backgroundColor: busyMode ? '#FEF3C7' : '#F3F4F6',
+                borderWidth: 1,
+                borderColor: busyMode ? '#F59E0B' : '#E5E7EB',
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: busyMode ? '#B45309' : '#374151' }}>
+                {busyMode ? 'Busy (+15m) ON' : 'Busy (+15m)'}
+              </Text>
+            </TouchableOpacity>
+            <View style={styles.liveIndicator}>
+              <View style={styles.pulse} />
+              <Text style={styles.liveText}>Online</Text>
+            </View>
           </View>
         </View>
       </View>

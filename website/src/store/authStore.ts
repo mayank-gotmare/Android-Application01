@@ -47,11 +47,12 @@ export interface AuthUser {
 interface AuthState {
   user: AuthUser | null;
   token: string | null;
+  refreshToken: string | null;
   loading: boolean;
   initialized: boolean;
 
   // Actions
-  setAuth: (user: AuthUser, token: string) => void;
+  setAuth: (user: AuthUser, token: string, refreshToken?: string | null) => void;
   clearAuth: () => void;
   initAuth: () => Promise<void>;
   logout: () => Promise<void>;
@@ -60,19 +61,29 @@ interface AuthState {
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   token: localStorage.getItem('token'),
+  refreshToken: localStorage.getItem('refresh_token'),
   loading: false,
   initialized: false,
 
-  setAuth: (user, token) => {
+  setAuth: (user, token, refreshToken) => {
     localStorage.setItem('token', token);
-    set({ user, token, initialized: true });
+    if (refreshToken) {
+      localStorage.setItem('refresh_token', refreshToken);
+    }
+    set({
+      user,
+      token,
+      refreshToken: refreshToken ?? get().refreshToken,
+      initialized: true,
+    });
     socketService.disconnect();
     socketService.connect(user.role, user.id);
   },
 
   clearAuth: () => {
     localStorage.removeItem('token');
-    set({ user: null, token: null, initialized: true });
+    localStorage.removeItem('refresh_token');
+    set({ user: null, token: null, refreshToken: null, initialized: true });
     useActiveOrderStore.getState().setActiveOrder(null);
     useFavoriteStore.getState().clearFavorites();
     useCartStore.getState().clearCart();
@@ -110,7 +121,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   logout: async () => {
     try {
-      await api.post('/auth/logout');
+      const refresh_token = localStorage.getItem('refresh_token');
+      await api.post('/auth/logout', refresh_token ? { refresh_token } : undefined);
     } catch {
       // Best-effort — clear locally regardless
     }

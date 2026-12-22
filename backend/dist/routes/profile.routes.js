@@ -5,6 +5,9 @@ import { uploadFile, deleteFile, validateFile, generateFilename, getPublicUrl } 
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { encryptPii, decryptPii } from '../utils/piiCrypto.js';
 import { parseOptionalCoordinates } from '../utils/coordinates.js';
+import { computeGeohash } from '../services/geo.service.js';
+import { enqueueOutboxEvent } from '../utils/outbox.js';
+import { updateLiveRestaurantFlags } from '../jobs/searchIndexer.js';
 import multer from 'multer';
 const router = Router();
 // All profile routes require restaurant_partner auth
@@ -58,6 +61,12 @@ router.get('/', async (req, res) => {
                 verified: true,
             },
         };
+        await enqueueOutboxEvent(prisma, {
+            aggregateType: 'Restaurant',
+            aggregateId: restaurant_id,
+            topic: 'restaurant.updated',
+            payload: { source: 'profile.update' },
+        });
         res.json({ success: true, data: result });
     }
     catch (error) {
@@ -89,6 +98,9 @@ router.put('/', async (req, res) => {
                 ...(normalizedPincode !== undefined && { pincode: normalizedPincode }),
                 ...(coordCheck.latitude !== undefined && { latitude: coordCheck.latitude }),
                 ...(coordCheck.longitude !== undefined && { longitude: coordCheck.longitude }),
+                ...(coordCheck.latitude !== undefined && coordCheck.longitude !== undefined && {
+                    geohash: computeGeohash(coordCheck.latitude, coordCheck.longitude, 6),
+                }),
                 ...(cuisine_tags !== undefined && { cuisine_tags }),
                 ...(type !== undefined && { type }),
                 ...(is_pure_veg !== undefined && { is_pure_veg }),
@@ -112,6 +124,12 @@ router.put('/', async (req, res) => {
             logo_url: getPublicUrl(updated.logo_url),
             cover_image_url: getPublicUrl(updated.cover_image_url),
         };
+        await enqueueOutboxEvent(prisma, {
+            aggregateType: 'Restaurant',
+            aggregateId: restaurant_id,
+            topic: 'restaurant.updated',
+            payload: { source: 'profile.update' },
+        });
         res.json({ success: true, data: result });
     }
     catch (error) {
@@ -134,6 +152,13 @@ router.patch('/accepting-orders', async (req, res) => {
                 is_open,
                 operating_status: is_open ? 'open' : 'closed',
             },
+        });
+        await updateLiveRestaurantFlags(restaurant_id, { is_open: updated.is_open });
+        await enqueueOutboxEvent(prisma, {
+            aggregateType: 'Restaurant',
+            aggregateId: restaurant_id,
+            topic: 'restaurant.updated',
+            payload: { is_open: updated.is_open },
         });
         res.json({ success: true, data: { is_open: updated.is_open, operating_status: updated.operating_status } });
     }
@@ -260,6 +285,45 @@ router.put('/hours', async (req, res) => {
     catch (error) {
         console.error(error);
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to save operating hours' } });
+    }
+});
+// ─── PATCH /api/profile/busy-mode ─────────────────────────────────────────────
+router.patch('/busy-mode', async (req, res) => {
+    const restaurant_id = req.restaurant_id;
+    const busyMode = Boolean(req.body?.busy_mode);
+    const prepOverride = req.body?.prep_time_override_mins !== undefined
+        ? Math.max(5, Math.min(180, Number(req.body.prep_time_override_mins)))
+        : undefined;
+    try {
+        const updated = await prisma.restaurant.update({
+            where: { id: restaurant_id },
+            data: {
+                busy_mode: busyMode,
+                ...(prepOverride !== undefined && Number.isFinite(prepOverride)
+                    ? { avg_preparation_time_mins: prepOverride }
+                    : {}),
+            },
+            select: { id: true, is_open: true, busy_mode: true, avg_preparation_time_mins: true },
+        });
+        await updateLiveRestaurantFlags(restaurant_id, {
+            is_open: updated.is_open,
+            busy_mode: updated.busy_mode,
+            prep_time_override: updated.avg_preparation_time_mins ?? undefined,
+        });
+        await enqueueOutboxEvent(prisma, {
+            aggregateType: 'Restaurant',
+            aggregateId: restaurant_id,
+            topic: 'restaurant.updated',
+            payload: {
+                busy_mode: updated.busy_mode,
+                prep_time_override_mins: updated.avg_preparation_time_mins,
+            },
+        }).catch(() => undefined);
+        res.json({ success: true, data: updated });
+    }
+    catch (error) {
+        console.error('[Profile Busy Mode] Error:', error);
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update busy mode' } });
     }
 });
 export default router;

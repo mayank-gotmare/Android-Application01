@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticate, authorizeRole } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
+import { evaluateSupportTicketAutoResolution } from '../services/supportBot.service.js';
 import type { Request, Response } from 'express';
 
 const router = Router();
@@ -30,12 +31,21 @@ router.post('/', async (req: Request, res: Response) => {
   const { order_id, category, description } = req.body;
 
   try {
+    let orderTotal = 0;
     if (order_id) {
       const order = await prisma.order.findUnique({ where: { id: order_id } });
       if (!order || order.customer_id !== user.id) {
         return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Invalid order ID' } });
       }
+      orderTotal = Number(order.total_amount || 0);
     }
+
+    const botDecision = evaluateSupportTicketAutoResolution({
+      customerId: user.id,
+      orderId: order_id || null,
+      category,
+      orderTotal,
+    });
 
     const ticket = await prisma.supportTicket.create({
       data: {
@@ -43,11 +53,12 @@ router.post('/', async (req: Request, res: Response) => {
         order_id: order_id || null,
         category,
         description,
-        status: 'open'
+        status: botDecision.autoResolved ? 'resolved' : 'open',
+        ...(botDecision.resolutionNotes ? { resolution_notes: botDecision.resolutionNotes } : {}),
       }
     });
 
-    res.status(201).json({ success: true, data: ticket });
+    res.status(201).json({ success: true, data: ticket, bot_resolution: botDecision });
   } catch (error) {
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create support ticket' } });
   }

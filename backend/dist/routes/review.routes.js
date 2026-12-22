@@ -3,6 +3,7 @@ import { authenticate, authorizeRole } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
 import { parseValidatedRating } from '../utils/orderSanitizer.js';
+import { moderateReviewContent, publishReviewAndAggregate } from '../services/reviewModeration.service.js';
 const router = Router();
 router.use(authenticate);
 // POST /api/reviews — submit a review (alias parity with /api/orders/:id/rate)
@@ -32,6 +33,15 @@ router.post('/', authorizeRole(['customer']), async (req, res) => {
         const existing = await prisma.rating.findUnique({ where: { order_id } });
         if (existing)
             return res.status(400).json({ success: false, error: { code: 'DUPLICATE', message: 'Order already rated' } });
+        const moderation = moderateReviewContent(review_text);
+        if (moderation.status === 'QUARANTINED') {
+            return res.status(202).json({
+                success: true,
+                moderated: true,
+                moderation_status: 'QUARANTINED',
+                reason: moderation.reason,
+            });
+        }
         const rating = await prisma.rating.create({
             data: {
                 order_id,
@@ -44,7 +54,12 @@ router.post('/', authorizeRole(['customer']), async (req, res) => {
                 review_text: review_text ? String(review_text).trim() : null,
             },
         });
-        res.status(201).json({ success: true, data: rating });
+        await publishReviewAndAggregate({
+            restaurantId: order.restaurant_id,
+            ratingId: rating.id,
+            restaurantRating: parsedRest.value,
+        }).catch(() => undefined);
+        res.status(201).json({ success: true, moderation_status: 'PUBLISHED', data: rating });
     }
     catch {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to submit review' } });

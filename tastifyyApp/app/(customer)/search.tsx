@@ -20,24 +20,56 @@ export default function SearchScreen() {
   const categories = ['All', 'Biryani', 'Pizza', 'Burgers', 'Chinese', 'South Indian', 'Desserts', 'Healthy', 'Beverages'];
 
   useEffect(() => {
-    setLoading(true);
+    let active = true;
     const params = new URLSearchParams();
+    if (searchQuery.trim()) params.set('q', searchQuery.trim());
+    if (isPureVegOnly) params.set('veg', 'true');
+    if (isOpenOnly) params.set('open', 'true');
+    if (activeCategory !== 'All') params.set('cuisine', activeCategory);
     if (pincode) params.set('pincode', pincode);
     if (city) params.set('city', city);
     if (coords?.latitude && coords?.longitude) {
-      params.set('latitude', String(coords.latitude));
-      params.set('longitude', String(coords.longitude));
+      params.set('lat', String(coords.latitude));
+      params.set('lng', String(coords.longitude));
     }
-    const query = params.toString();
 
-    api.get(`/customer/restaurants${query ? `?${query}` : ''}`)
-      .then(res => {
-        const data = res.data.data || res.data;
-        setRestaurants(Array.isArray(data) ? data : []);
-      })
-      .catch(err => console.error(err))
-      .finally(() => setLoading(false));
-  }, [pincode, city, coords?.latitude, coords?.longitude]);
+    const executeSearch = async () => {
+      await Promise.resolve();
+      if (!active) return;
+      setLoading(true);
+      try {
+        const res = await api.get(`/search?${params.toString()}`);
+        if (!active) return;
+        const list = res.data?.data?.restaurants;
+        setRestaurants(Array.isArray(list) ? list : []);
+      } catch {
+        const fbParams = new URLSearchParams();
+        if (pincode) fbParams.set('pincode', pincode);
+        if (city) fbParams.set('city', city);
+        if (coords?.latitude && coords?.longitude) {
+          fbParams.set('latitude', String(coords.latitude));
+          fbParams.set('longitude', String(coords.longitude));
+        }
+        const q = fbParams.toString();
+        try {
+          const fbRes = await api.get(`/customer/restaurants${q ? `?${q}` : ''}`);
+          if (!active) return;
+          const data = fbRes.data.data || fbRes.data;
+          setRestaurants(Array.isArray(data) ? data : []);
+        } catch (err) {
+          console.error(err);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void executeSearch();
+
+    return () => {
+      active = false;
+    };
+  }, [searchQuery, isPureVegOnly, isOpenOnly, activeCategory, pincode, city, coords?.latitude, coords?.longitude]);
 
   const filteredRestaurants = restaurants.filter(r => {
     const matchesSearch = r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -175,7 +207,7 @@ export default function SearchScreen() {
             <View style={styles.empty}>
               <Ionicons name="search-outline" size={64} color={BrandColors.border} />
               <Text style={styles.emptyTitle}>No restaurants found</Text>
-              <Text style={styles.emptyText}>We couldn't find any places matching your current filters.</Text>
+              <Text style={styles.emptyText}>We could not find any places matching your current filters.</Text>
               <TouchableOpacity 
                 style={styles.clearBtn}
                 onPress={() => {

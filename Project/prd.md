@@ -1,4 +1,4 @@
-﻿# Product Requirements Document — Tastifyy
+# Product Requirements Document — Tastifyy
 
 ```
 Last Updated: 2026-12-03

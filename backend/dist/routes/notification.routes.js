@@ -20,6 +20,54 @@ router.get('/', async (req, res) => {
         res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch notifications' } });
     }
 });
+router.get('/preferences', async (req, res) => {
+    const user = req.user;
+    try {
+        const pref = await prisma.userNotificationPreference.findUnique({ where: { user_id: user.id } });
+        res.json({
+            success: true,
+            data: pref || {
+                user_id: user.id,
+                push_enabled: true,
+                sms_enabled: true,
+                marketing_enabled: true,
+                quiet_hours_start: null,
+                quiet_hours_end: null,
+            },
+        });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to load preferences' } });
+    }
+});
+router.put('/preferences', async (req, res) => {
+    const user = req.user;
+    const { push_enabled, sms_enabled, marketing_enabled, quiet_hours_start, quiet_hours_end } = req.body || {};
+    try {
+        const saved = await prisma.userNotificationPreference.upsert({
+            where: { user_id: user.id },
+            create: {
+                user_id: user.id,
+                push_enabled: push_enabled !== undefined ? Boolean(push_enabled) : true,
+                sms_enabled: sms_enabled !== undefined ? Boolean(sms_enabled) : true,
+                marketing_enabled: marketing_enabled !== undefined ? Boolean(marketing_enabled) : true,
+                quiet_hours_start: quiet_hours_start ? String(quiet_hours_start).slice(0, 5) : null,
+                quiet_hours_end: quiet_hours_end ? String(quiet_hours_end).slice(0, 5) : null,
+            },
+            update: {
+                ...(push_enabled !== undefined ? { push_enabled: Boolean(push_enabled) } : {}),
+                ...(sms_enabled !== undefined ? { sms_enabled: Boolean(sms_enabled) } : {}),
+                ...(marketing_enabled !== undefined ? { marketing_enabled: Boolean(marketing_enabled) } : {}),
+                ...(quiet_hours_start !== undefined ? { quiet_hours_start: quiet_hours_start ? String(quiet_hours_start).slice(0, 5) : null } : {}),
+                ...(quiet_hours_end !== undefined ? { quiet_hours_end: quiet_hours_end ? String(quiet_hours_end).slice(0, 5) : null } : {}),
+            },
+        });
+        res.json({ success: true, data: saved });
+    }
+    catch {
+        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to save preferences' } });
+    }
+});
 router.patch('/read-all', async (req, res) => {
     const user = req.user;
     try {

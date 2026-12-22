@@ -149,7 +149,7 @@ export default function CustomerHome() {
   const [isOfferPaused, setIsOfferPaused] = useState(false);
 
   const { user } = useAuthStore();
-  const { coords, selectedZone, fullAddress, shortName, isLocating, detectLiveLocation } = useLocationStore();
+  const { coords, pincode, city, selectedZone, fullAddress, shortName, isLocating, detectLiveLocation } = useLocationStore();
   const { favoriteIds, fetchFavorites, toggleFavorite } = useFavoriteStore();
   const navigate = useNavigate();
 
@@ -233,8 +233,30 @@ export default function CustomerHome() {
       setError('');
 
       try {
-        const response = await api.get<Record<string, unknown>[]>('/restaurants');
-        setRestaurants(response.data.map(normalizeRestaurant));
+        // Prefer CQRS geohash-cached Home Feed, falling back cleanly to /restaurants
+        let loaded: Record<string, unknown>[] | null = null;
+        try {
+          const feedRes = await api.get('/customer/feed', {
+            params: {
+              ...(coords?.latitude ? { lat: coords.latitude } : {}),
+              ...(coords?.longitude ? { lng: coords.longitude } : {}),
+              ...(pincode ? { pincode } : {}),
+              ...(city ? { city } : {}),
+            },
+          });
+          const feedList = feedRes.data?.data?.restaurants;
+          if (Array.isArray(feedList) && feedList.length > 0) {
+            loaded = feedList;
+          }
+        } catch {
+          // fallback below
+        }
+
+        if (!loaded) {
+          const response = await api.get<Record<string, unknown>[]>('/restaurants');
+          loaded = Array.isArray(response.data) ? response.data : [];
+        }
+        setRestaurants(loaded.map(normalizeRestaurant));
       } catch (err: unknown) {
         console.error('Failed to load restaurants', err);
         const message = isAxiosError<{ error?: { message?: string } }>(err)
@@ -247,7 +269,7 @@ export default function CustomerHome() {
     };
 
     fetchRestaurants();
-  }, [user]);
+  }, [user, coords?.latitude, coords?.longitude, pincode, city]);
 
   const filteredRestaurants = useMemo(() => {
     return restaurants

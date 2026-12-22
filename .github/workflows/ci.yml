@@ -72,6 +72,7 @@ jobs:
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://ci:ci@localhost:5432/tastifyy
+          JWT_SECRET: test-ci-jwt-secret-do-not-use-in-prod-32chars
         run: npm test -- --ci
 
       - name: Verify seed dry-run & production safety guard

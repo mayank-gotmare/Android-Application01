@@ -134,6 +134,7 @@ export default function OrderDetails() {
   const [error, setError] = useState('');
   const [isCancelling, setIsCancelling] = useState(false);
   const [riderLocation, setRiderLocation] = useState<{ lat: number; lng: number; timestamp?: string } | null>(null);
+  const [liveEtaMins, setLiveEtaMins] = useState<number | null>(null);
 
   const cart = useCartStore();
   const navigate = useNavigate();
@@ -222,12 +223,16 @@ export default function OrderDetails() {
       lat?: number;
       lng?: number;
       timestamp?: string;
+      live_eta_mins?: number;
     }) => {
       if (payload?.orderId !== id) return;
       const lat = Number(payload.lat);
       const lng = Number(payload.lng);
       if (Number.isFinite(lat) && Number.isFinite(lng)) {
         setRiderLocation({ lat, lng, timestamp: payload.timestamp });
+      }
+      if (typeof payload.live_eta_mins === 'number') {
+        setLiveEtaMins(payload.live_eta_mins);
       }
     };
 
@@ -252,9 +257,25 @@ export default function OrderDetails() {
       void fetchOrder(true);
     });
 
+    const locationPollTimer = window.setInterval(() => {
+      if (!id) return;
+      api.get(`/orders/${id}/location`)
+        .then((res) => {
+          const loc = res.data?.data?.location;
+          if (loc && Number.isFinite(Number(loc.lat)) && Number.isFinite(Number(loc.lng))) {
+            setRiderLocation({ lat: Number(loc.lat), lng: Number(loc.lng), timestamp: loc.ts ? new Date(loc.ts).toISOString() : undefined });
+          }
+          if (typeof res.data?.data?.live_eta_mins === 'number') {
+            setLiveEtaMins(res.data.data.live_eta_mins);
+          }
+        })
+        .catch(() => undefined);
+    }, 8000);
+
     return () => {
       cancelled = true;
       window.clearTimeout(initTimer);
+      window.clearInterval(locationPollTimer);
       events.forEach((event) => socket.off(event, handleStatusUpdate));
       socket.off('rider_location_update', handleRiderLocation);
       socketService.setReconnectCallback(null);
@@ -475,7 +496,14 @@ export default function OrderDetails() {
             </div>
           )}
 
-          <h2 className="text-xl font-bold text-gray-900 mb-8">Order Status</h2>
+          <div className="flex items-center justify-between mb-8 gap-3">
+            <h2 className="text-xl font-bold text-gray-900">Order Status</h2>
+            {liveEtaMins !== null && !isCancelled && normalizedStatus !== 'delivered' && (
+              <span className="px-3 py-1 rounded-full bg-orange-50 border border-orange-200 text-orange-700 text-xs font-bold">
+                Live ETA: ~{liveEtaMins} min
+              </span>
+            )}
+          </div>
 
           {isCancelled ? (
             <div className="bg-red-50 border border-red-100 rounded-2xl p-6 flex flex-col items-center text-center">

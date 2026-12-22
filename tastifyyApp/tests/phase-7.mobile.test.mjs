@@ -62,6 +62,14 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
     const popupCalls = { toastSuccess: 0, confirm: 0 };
 
     const { useCartStore } = loadTsModule('store/cartStore.ts', {
+      '../api/axios': {
+        __esModule: true,
+        default: {
+          get: async () => ({ data: {} }),
+          put: async () => ({ data: {} }),
+          delete: async () => ({ data: {} }),
+        },
+      },
       '@react-native-async-storage/async-storage': {
         __esModule: true,
         default: {

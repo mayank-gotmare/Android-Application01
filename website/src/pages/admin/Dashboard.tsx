@@ -1265,6 +1265,10 @@ function ConfigTab() {
         { key: 'MAX_DELIVERY_RADIUS_KM', value: '10', description: 'Maximum distance allowed for delivery (in km)' },
         { key: 'ONLINE_PAYMENT_ENABLED', value: 'false', description: 'Online Payment: OFF - Launch Day' },
         { key: 'FREE_DELIVERY_ENABLED', value: 'true', description: 'Free Delivery status' },
+        { key: 'SHED_RECOMMENDATIONS', value: 'false', description: 'Kill-switch: shed AI recommendations under peak load' },
+        { key: 'DISABLE_COD', value: 'false', description: 'Kill-switch: disable Cash on Delivery' },
+        { key: 'DISABLE_ONLINE_PAYMENTS', value: 'false', description: 'Kill-switch: disable online payments' },
+        { key: 'SURGE_OVERRIDE', value: '1.0', description: 'Global surge multiplier override' },
         { key: 'LAUNCH_DAY_END_DATE', value: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()), description: 'Launch-day mode remains active through this India date' }
       ];
       const fetched = res.data.data || [];
