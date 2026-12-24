@@ -296,6 +296,8 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
       calculateDistanceKm,
       formatDistanceLabel,
       findMatchingAddress,
+      reverseGeocodeCoords,
+      resetSessionLocationState,
     } = loadTsModule('store/locationStore.ts', {
       '@react-native-async-storage/async-storage': {
         __esModule: true,
@@ -303,6 +305,9 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
       },
       'expo-location': {},
     });
+    assert.equal(typeof resetSessionLocationState, 'function');
+    const invalidMapRes = await reverseGeocodeCoords(0, 0);
+    assert.equal(invalidMapRes.ok, false);
     const sakoliRes = await lookupAddressByPincode('441802');
     assert.equal(sakoliRes.ok, true);
     assert.equal(sakoliRes.address.city, 'Sakoli');

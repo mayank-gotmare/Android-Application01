@@ -6,6 +6,7 @@ import { useActiveOrderStore } from './activeOrderStore';
 import { useNotificationStore } from './notificationStore';
 import { useFavoriteStore } from './favoriteStore';
 import { useCartStore } from './cartStore';
+import { resetSessionLocationState, useLocationStore } from './locationStore';
 import { registerAndSyncPushToken, unregisterPushToken } from '../utils/pushNotifications';
 import { signOutGoogleSafely } from '../utils/googleAuth';
 
@@ -56,6 +57,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
     socketService.connect(user.role, user.id, token);
     void registerAndSyncPushToken();
+    resetSessionLocationState();
+    void useLocationStore.getState().detectLiveLocation(true);
   },
 
   updateUser: (partial) => {
@@ -73,6 +76,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     useNotificationStore.getState().clearNotifications();
     useFavoriteStore.getState().clearFavorites();
     useCartStore.getState().clearCart();
+    resetSessionLocationState();
     void signOutGoogleSafely();
   },
 
@@ -101,6 +105,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         });
         socketService.connect(response.data.user.role, response.data.user.id, latestToken);
         void registerAndSyncPushToken();
+        resetSessionLocationState();
       } else {
         await get().clearAuth();
         set({ loading: false });

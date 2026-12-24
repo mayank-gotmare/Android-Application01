@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -17,10 +17,13 @@ import {
   SAKOLI_COORDS,
   detectDeviceAddressViaGps,
   lookupAddressByPincode,
+  reverseGeocodeCoords,
+  searchAddressSuggestions,
   type DetectedAddress,
 } from '../store/locationStore';
 import { BrandColors } from '../constants/theme';
 import { popup, toast } from '../store/popupStore';
+import LiveLocationMap from './LiveLocationMap';
 
 interface LocationModalProps {
   isOpen: boolean;
@@ -57,7 +60,6 @@ export default function LocationModal({
 }
 
 function LocationModalContent({
-  isOpen,
   onClose,
   title,
   subtitle,
@@ -68,21 +70,123 @@ function LocationModalContent({
   const {
     selectedZone,
     fullAddress,
+    shortName,
+    city,
+    stateName,
     pincode,
+    coords,
     setZone,
-    setManualPincode,
+    setLocationFromMap,
     isLocating,
     detectLiveLocation,
   } = useLocationStore();
+
   const [searchQuery, setSearchQuery] = useState('');
+  const [addressQuery, setAddressQuery] = useState('');
+  const [suggestions, setSuggestions] = useState<DetectedAddress[]>([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
+  const [resolvingPin, setResolvingPin] = useState(false);
+
   const [pincodeInput, setPincodeInput] = useState(
     onSelectLocation ? (currentPincode || '') : (pincode || '')
   );
 
-  const busy = onSelectLocation ? localBusy : isLocating;
-  const activeAddressLabel = onSelectLocation ? currentAddress : fullAddress;
-  const activePincodeLabel = onSelectLocation ? currentPincode : pincode;
+  const [mapCoords, setMapCoords] = useState<{ latitude: number; longitude: number }>(
+    coords || SAKOLI_COORDS
+  );
+  const [draftAddress, setDraftAddress] = useState<DetectedAddress | null>(() => {
+    if (coords) {
+      return {
+        displayName: (onSelectLocation ? currentAddress : fullAddress) || shortName || city || 'Selected Location',
+        shortName: shortName || city || 'Selected Location',
+        city: city || 'Sakoli',
+        state: stateName || 'Maharashtra',
+        pincode: (onSelectLocation ? currentPincode : pincode) || '',
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+      };
+    }
+    return null;
+  });
+
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const busy = (onSelectLocation ? localBusy : isLocating) || resolvingPin;
+  const activeAddressLabel = draftAddress?.displayName || (onSelectLocation ? currentAddress : fullAddress);
+  const activePincodeLabel = draftAddress?.pincode || (onSelectLocation ? currentPincode : pincode);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    };
+  }, []);
+
+  const handleAddressSearchChange = (text: string) => {
+    setAddressQuery(text);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    if (text.trim().length < 3) {
+      setSuggestions([]);
+      setSearchingPlaces(false);
+      return;
+    }
+    setSearchingPlaces(true);
+    searchTimerRef.current = setTimeout(async () => {
+      const results = await searchAddressSuggestions(text);
+      setSuggestions(results);
+      setSearchingPlaces(false);
+    }, 400);
+  };
+
+  const handleSelectSuggestion = (item: DetectedAddress) => {
+    setMapCoords({ latitude: item.latitude, longitude: item.longitude });
+    setDraftAddress(item);
+    if (item.pincode) setPincodeInput(item.pincode);
+    setSuggestions([]);
+    setAddressQuery(item.shortName);
+  };
+
+  const handleMapPinMoved = async (picked: { latitude: number; longitude: number }) => {
+    setMapCoords(picked);
+    setResolvingPin(true);
+    try {
+      const res = await reverseGeocodeCoords(picked.latitude, picked.longitude);
+      if (res.ok && res.address) {
+        setDraftAddress(res.address);
+        if (res.address.pincode) {
+          setPincodeInput(res.address.pincode);
+        }
+      }
+    } finally {
+      setResolvingPin(false);
+    }
+  };
+
+  const handleConfirmMapLocation = () => {
+    if (!draftAddress) {
+      onClose();
+      return;
+    }
+    if (onSelectLocation) {
+      onSelectLocation(draftAddress);
+      toast.success(
+        'Location Confirmed 📍',
+        draftAddress.pincode
+          ? `${draftAddress.shortName} • ${draftAddress.pincode}`
+          : draftAddress.displayName
+      );
+      onClose();
+      return;
+    }
+
+    setLocationFromMap(draftAddress);
+    toast.success(
+      'Location Confirmed 📍',
+      draftAddress.pincode
+        ? `${draftAddress.shortName} • ${draftAddress.pincode}`
+        : draftAddress.displayName
+    );
+    onClose();
+  };
 
   const handleZoneSelect = (zoneId: string) => {
     const zone = DELIVERY_ZONES.find((z) => z.id === zoneId);
@@ -115,27 +219,21 @@ function LocationModalContent({
       return;
     }
 
-    if (onSelectLocation) {
-      setLocalBusy(true);
-      try {
-        const result = await lookupAddressByPincode(cleanPin);
-        if (result.ok && result.address) {
-          onSelectLocation(result.address);
-          toast.success('Pincode Applied 📍', `${result.address.city} • ${cleanPin}`);
-          onClose();
-        } else {
-          toast.warning('Lookup Failed', result.error || 'Could not resolve this pincode.');
-        }
-      } finally {
-        setLocalBusy(false);
+    setLocalBusy(true);
+    try {
+      const result = await lookupAddressByPincode(cleanPin);
+      if (result.ok && result.address) {
+        setMapCoords({ latitude: result.address.latitude, longitude: result.address.longitude });
+        setDraftAddress(result.address);
+        toast.success(
+          'Pincode Located 📍',
+          `${result.address.shortName} • ${cleanPin} — adjust pin or tap Confirm`
+        );
+      } else {
+        toast.warning('Lookup Failed', result.error || 'Could not resolve this pincode.');
       }
-      return;
-    }
-
-    const ok = await setManualPincode(cleanPin);
-    if (ok) {
-      toast.success('Pincode Updated 📍', `Showing restaurants near ${cleanPin}`);
-      onClose();
+    } finally {
+      setLocalBusy(false);
     }
   };
 
@@ -144,46 +242,45 @@ function LocationModalContent({
   );
 
   const handleGPSLocation = async () => {
-    if (onSelectLocation) {
-      setLocalBusy(true);
-      try {
-        const result = await detectDeviceAddressViaGps();
-        if (result.ok && result.address) {
-          onSelectLocation(result.address);
-          toast.success(
-            'Live GPS Applied 📍',
-            result.address.pincode
-              ? `${result.address.shortName || result.address.city} • ${result.address.pincode}`
-              : result.address.displayName
-          );
-          onClose();
-        } else {
-          popup.error('Location Error', result.error || 'Unable to detect GPS location.');
+    setLocalBusy(true);
+    try {
+      const result = await detectDeviceAddressViaGps();
+      if (result.ok && result.address) {
+        setMapCoords({ latitude: result.address.latitude, longitude: result.address.longitude });
+        setDraftAddress(result.address);
+        if (result.address.pincode) setPincodeInput(result.address.pincode);
+        if (!onSelectLocation) {
+          setLocationFromMap(result.address);
         }
-      } finally {
-        setLocalBusy(false);
+        toast.success(
+          'Exact Live GPS Detected 📍',
+          result.address.pincode
+            ? `${result.address.shortName || result.address.city} • ${result.address.pincode}`
+            : result.address.displayName
+        );
+      } else {
+        // Fallback to store-level detection when no custom callback
+        if (!onSelectLocation) {
+          const ok = await detectLiveLocation(true);
+          if (ok) {
+            const updated = useLocationStore.getState();
+            if (updated.coords) setMapCoords(updated.coords);
+            toast.success(
+              'Live GPS Updated 📍',
+              updated.pincode ? `${updated.shortName || updated.city} • ${updated.pincode}` : (updated.fullAddress || updated.city)
+            );
+            return;
+          }
+        }
+        popup.error('Location Error', result.error || 'Unable to detect live GPS location.');
       }
-      return;
-    }
-
-    const success = await detectLiveLocation(true);
-    if (success) {
-      const updated = useLocationStore.getState();
-      toast.success(
-        'Live GPS Updated 📍',
-        updated.pincode ? `${updated.shortName || updated.city} • ${updated.pincode}` : (updated.fullAddress || updated.city)
-      );
-      onClose();
-    } else {
-      const err = useLocationStore.getState().locationError;
-      if (err) {
-        popup.error('Location Error', err);
-      }
+    } finally {
+      setLocalBusy(false);
     }
   };
 
   return (
-    <Modal visible={isOpen} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <TouchableWithoutFeedback onPress={onClose}>
         <View style={styles.overlay}>
           <TouchableWithoutFeedback>
@@ -192,9 +289,11 @@ function LocationModalContent({
               <View style={styles.header}>
                 <View style={styles.headerLeft}>
                   <Ionicons name="location" size={22} color={BrandColors.primary} />
-                  <View style={{ marginLeft: 8 }}>
-                    <Text style={styles.headerTitle}>{title || 'Select Delivery Location'}</Text>
-                    <Text style={styles.headerSubtitle}>{subtitle || 'Pick your city & active service zone'}</Text>
+                  <View style={{ marginLeft: 8, flex: 1 }}>
+                    <Text style={styles.headerTitle}>{title || 'Live Map & Location'}</Text>
+                    <Text style={styles.headerSubtitle}>
+                      {subtitle || 'Detect exact GPS, search address, or pin on map'}
+                    </Text>
                   </View>
                 </View>
                 <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -202,7 +301,50 @@ function LocationModalContent({
                 </TouchableOpacity>
               </View>
 
-              <ScrollView style={styles.body} showsVerticalScrollIndicator={false}>
+              <ScrollView style={styles.body} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                {/* Interactive Live Map */}
+                <LiveLocationMap
+                  latitude={mapCoords.latitude}
+                  longitude={mapCoords.longitude}
+                  accuracyMeters={draftAddress?.accuracyMeters}
+                  height={220}
+                  locating={busy}
+                  onLocationPicked={handleMapPinMoved}
+                  onRequestLiveGps={handleGPSLocation}
+                />
+
+                {/* Live Address + Pincode Preview Card */}
+                <View style={styles.previewCard}>
+                  <View style={styles.previewTop}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.previewLabel}>
+                        {resolvingPin ? 'Resolving exact address...' : 'Pinned Location'}
+                        {draftAddress?.accuracyMeters ? ` • GPS ±${draftAddress.accuracyMeters}m` : ''}
+                      </Text>
+                      <Text style={styles.previewAddress} numberOfLines={2}>
+                        {activeAddressLabel || 'Tap map or use GPS to detect your exact location'}
+                      </Text>
+                      <Text style={styles.previewMeta}>
+                        {activePincodeLabel ? `Pincode: ${activePincodeLabel} • ` : ''}
+                        {mapCoords.latitude.toFixed(5)}, {mapCoords.longitude.toFixed(5)}
+                      </Text>
+                    </View>
+                    {resolvingPin && <ActivityIndicator size="small" color={BrandColors.primary} />}
+                  </View>
+
+                  {draftAddress && (
+                    <TouchableOpacity
+                      style={[styles.confirmBtn, busy && { opacity: 0.7 }]}
+                      onPress={handleConfirmMapLocation}
+                      disabled={busy}
+                      activeOpacity={0.85}
+                    >
+                      <Ionicons name="checkmark-circle" size={18} color={BrandColors.surface} />
+                      <Text style={styles.confirmBtnText}>Confirm This Location</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
                 {/* GPS Button */}
                 <TouchableOpacity
                   style={[styles.gpsCard, busy && styles.gpsCardDisabled]}
@@ -214,23 +356,65 @@ function LocationModalContent({
                     {busy ? (
                       <ActivityIndicator size="small" color={BrandColors.primary} />
                     ) : (
-                      <Ionicons name="locate" size={22} color={BrandColors.primary} />
+                      <Ionicons name="locate" size={20} color={BrandColors.primary} />
                     )}
                   </View>
                   <View style={styles.gpsTextWrap}>
                     <Text style={styles.gpsTitle}>
-                      {busy ? 'Detecting Live GPS...' : 'Use Current GPS Location'}
+                      {busy ? 'Detecting Exact Live GPS...' : 'Detect Exact Live GPS Location'}
                     </Text>
                     <Text style={styles.gpsSubtitle} numberOfLines={1}>
-                      {activeAddressLabel
-                        ? `Currently: ${activeAddressLabel}${activePincodeLabel && !activeAddressLabel.includes(activePincodeLabel) ? ` (${activePincodeLabel})` : ''}`
-                        : !onSelectLocation && selectedZone?.name
-                        ? `Currently: ${selectedZone.name}${activePincodeLabel ? ` • ${activePincodeLabel}` : ''}`
-                        : 'Auto-detect locality via device GPS'}
+                      Centers map pin on your live coordinates & pincode
                     </Text>
                   </View>
                   <Ionicons name="chevron-forward" size={18} color={BrandColors.primary} />
                 </TouchableOpacity>
+
+                {/* Search Street / Landmark / Area */}
+                <View style={styles.searchWrap}>
+                  <Ionicons name="search" size={18} color={BrandColors.textMuted} />
+                  <TextInput
+                    style={styles.searchInput}
+                    placeholder="Search street, area, landmark, or city..."
+                    placeholderTextColor={BrandColors.textMuted}
+                    value={addressQuery}
+                    onChangeText={handleAddressSearchChange}
+                  />
+                  {searchingPlaces && <ActivityIndicator size="small" color={BrandColors.primary} />}
+                  {addressQuery.length > 0 && !searchingPlaces && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        setAddressQuery('');
+                        setSuggestions([]);
+                      }}
+                    >
+                      <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {suggestions.length > 0 && (
+                  <View style={styles.suggestionsBox}>
+                    {suggestions.map((item, idx) => (
+                      <TouchableOpacity
+                        key={`${item.latitude}-${item.longitude}-${idx}`}
+                        style={styles.suggestionRow}
+                        onPress={() => handleSelectSuggestion(item)}
+                      >
+                        <Ionicons name="pin" size={16} color={BrandColors.primary} />
+                        <View style={{ flex: 1, marginLeft: 8 }}>
+                          <Text style={styles.suggestionTitle} numberOfLines={1}>
+                            {item.shortName}
+                            {item.pincode ? ` • ${item.pincode}` : ''}
+                          </Text>
+                          <Text style={styles.suggestionSub} numberOfLines={1}>
+                            {item.displayName}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
 
                 {/* Manual 6-Digit Pincode Entry */}
                 <View style={styles.pincodeRow}>
@@ -252,16 +436,16 @@ function LocationModalContent({
                     onPress={handleApplyPincode}
                     disabled={busy}
                   >
-                    <Text style={styles.pincodeApplyText}>Apply</Text>
+                    <Text style={styles.pincodeApplyText}>Locate</Text>
                   </TouchableOpacity>
                 </View>
 
-                {/* Search Bar */}
+                {/* Zones Filter */}
                 <View style={styles.searchWrap}>
-                  <Ionicons name="search" size={18} color={BrandColors.textMuted} />
+                  <Ionicons name="filter-outline" size={16} color={BrandColors.textMuted} />
                   <TextInput
                     style={styles.searchInput}
-                    placeholder="Search delivery zones in Sakoli..."
+                    placeholder="Filter quick delivery zones in Sakoli..."
                     placeholderTextColor={BrandColors.textMuted}
                     value={searchQuery}
                     onChangeText={setSearchQuery}
@@ -273,7 +457,6 @@ function LocationModalContent({
                   )}
                 </View>
 
-                {/* Zones List */}
                 <Text style={styles.sectionTitle}>Sakoli Delivery Zones</Text>
                 {filteredZones.map((zone) => {
                   const isSelected = selectedZone?.id === zone.id;
@@ -307,6 +490,7 @@ function LocationModalContent({
                     </TouchableOpacity>
                   );
                 })}
+                <View style={{ height: 18 }} />
               </ScrollView>
             </View>
           </TouchableWithoutFeedback>
@@ -326,7 +510,7 @@ const styles = StyleSheet.create({
     backgroundColor: BrandColors.surface,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    maxHeight: '82%',
+    maxHeight: '90%',
     paddingBottom: 20,
   },
   header: {
@@ -334,8 +518,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 14,
+    paddingTop: 18,
+    paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: BrandColors.backgroundMuted,
   },
@@ -364,15 +548,62 @@ const styles = StyleSheet.create({
   },
   body: {
     paddingHorizontal: 20,
-    paddingTop: 14,
+    paddingTop: 12,
+  },
+  previewCard: {
+    marginTop: 12,
+    marginBottom: 12,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+  },
+  previewTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  previewLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: BrandColors.primaryDark,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  previewAddress: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BrandColors.text,
+    marginTop: 3,
+  },
+  previewMeta: {
+    fontSize: 11,
+    color: BrandColors.textMuted,
+    marginTop: 3,
+  },
+  confirmBtn: {
+    marginTop: 10,
+    backgroundColor: BrandColors.primary,
+    borderRadius: 12,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  confirmBtnText: {
+    color: BrandColors.surface,
+    fontSize: 13,
+    fontWeight: '800',
   },
   gpsCard: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: BrandColors.primaryLight,
     borderRadius: 16,
-    padding: 14,
-    marginBottom: 14,
+    padding: 12,
+    marginBottom: 12,
     borderWidth: 1,
     borderColor: BrandColors.primary,
     borderStyle: 'dashed',
@@ -381,9 +612,9 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   gpsIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: BrandColors.surface,
     alignItems: 'center',
     justifyContent: 'center',
@@ -394,7 +625,7 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   gpsTitle: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '800',
     color: BrandColors.primaryDark,
   },
@@ -402,7 +633,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: BrandColors.textSecondary,
     fontWeight: '500',
-    marginTop: 2,
+    marginTop: 1,
   },
   searchWrap: {
     flexDirection: 'row',
@@ -411,13 +642,39 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingHorizontal: 12,
     height: 44,
-    marginBottom: 16,
+    marginBottom: 10,
   },
   searchInput: {
     flex: 1,
     fontSize: 13,
     color: BrandColors.text,
     marginLeft: 8,
+  },
+  suggestionsBox: {
+    backgroundColor: BrandColors.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: BrandColors.backgroundMuted,
+  },
+  suggestionTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: BrandColors.text,
+  },
+  suggestionSub: {
+    fontSize: 11,
+    color: BrandColors.textMuted,
+    marginTop: 1,
   },
   pincodeRow: {
     flexDirection: 'row',

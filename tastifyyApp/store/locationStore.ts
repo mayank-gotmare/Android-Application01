@@ -24,6 +24,7 @@ export interface DetectedAddress {
   pincode?: string;
   latitude: number;
   longitude: number;
+  accuracyMeters?: number;
 }
 
 export const SAKOLI_COORDS: Coordinates = {
@@ -157,6 +158,7 @@ interface LocationState {
   setZone: (zone: LocationZone) => void;
   setCoords: (coords: Coordinates | null) => void;
   setDetectedAddress: (addr: DetectedAddress) => void;
+  setLocationFromMap: (addr: DetectedAddress) => void;
   fetchZones: (city?: string) => Promise<void>;
   checkServiceability: (lat: number, lng: number) => Promise<boolean>;
   setManualPincode: (pincode: string) => Promise<boolean>;
@@ -165,6 +167,14 @@ interface LocationState {
 
 let hasRefreshedSessionGps = false;
 let hasManualOverrideInSession = false;
+
+/**
+ * Resets per-session GPS/manual flags so a newly logged-in user gets a fresh live GPS fix.
+ */
+export function resetSessionLocationState(): void {
+  hasRefreshedSessionGps = false;
+  hasManualOverrideInSession = false;
+}
 
 function extractSixDigitPin(...candidates: (string | null | undefined)[]): string {
   for (const val of candidates) {
@@ -185,36 +195,51 @@ async function getReliablePositionAsync(): Promise<Location.LocationObject> {
   }
 
   try {
-    const fresh = await Promise.race<Location.LocationObject>([
+    return await Promise.race<Location.LocationObject>([
       Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+        accuracy: Location.Accuracy.BestForNavigation,
       }),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('GPS fix timed out')), 10000)
+        setTimeout(() => reject(new Error('High-accuracy GPS fix timed out')), 12000)
       ),
     ]);
-    return fresh;
-  } catch (freshErr: any) {
+  } catch {
     try {
-      const lastKnown = await Location.getLastKnownPositionAsync({
-        maxAge: 300000,
-      });
-      if (lastKnown?.coords) return lastKnown;
-    } catch {
-      // Ignore lastKnown fallback failure
+      return await Promise.race<Location.LocationObject>([
+        Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('GPS fix timed out')), 8000)
+        ),
+      ]);
+    } catch (freshErr: any) {
+      try {
+        const lastKnown = await Location.getLastKnownPositionAsync({
+          maxAge: 60000,
+        });
+        if (lastKnown?.coords) return lastKnown;
+      } catch {
+        // Ignore lastKnown fallback failure
+      }
+      throw freshErr;
     }
-    throw freshErr;
   }
 }
 
-async function fetchLiveAddress(latitude: number, longitude: number): Promise<DetectedAddress> {
+async function fetchLiveAddress(
+  latitude: number,
+  longitude: number,
+  accuracyMeters?: number
+): Promise<DetectedAddress> {
   let detectedCity = '';
   let state = '';
   let pincode = '';
   let localityPart = '';
+  let roadPart = '';
   let displayName = '';
 
-  // 1. Native Android/iOS Geocoder first (reliable postalCode offline & on mobile networks)
+  // 1. Native Android/iOS Geocoder (reliable postalCode offline & on mobile networks)
   try {
     const nativeResults = await Location.reverseGeocodeAsync({ latitude, longitude });
     const first = nativeResults?.[0];
@@ -222,8 +247,9 @@ async function fetchLiveAddress(latitude: number, longitude: number): Promise<De
       detectedCity = first.city || first.subregion || first.district || '';
       state = first.region || '';
       pincode = extractSixDigitPin(first.postalCode);
-      localityPart = first.district || first.street || first.name || '';
-      const parts = [first.name, first.street, first.district, detectedCity, state, pincode]
+      roadPart = [first.streetNumber, first.street].filter(Boolean).join(' ').trim();
+      localityPart = first.district || first.name || roadPart || '';
+      const parts = [first.name, roadPart, first.district, detectedCity, state, pincode]
         .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
       if (parts.length > 0) {
         displayName = parts.join(', ');
@@ -233,32 +259,37 @@ async function fetchLiveAddress(latitude: number, longitude: number): Promise<De
     console.warn('Native reverseGeocodeAsync error:', e);
   }
 
-  // 2. Enrich / fallback via Nominatim when any detail or pincode is still missing
-  if (!pincode || !detectedCity || !displayName) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5500);
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}`,
-        {
-          headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
-          signal: controller.signal,
-        }
-      );
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data = await res.json();
-        const addr = data.address || {};
-        detectedCity = detectedCity || addr.city || addr.town || addr.village || addr.county || addr.state_district || '';
-        state = state || addr.state || '';
-        pincode = pincode || extractSixDigitPin(addr.postcode, data.display_name);
-        localityPart = localityPart || addr.suburb || addr.neighbourhood || addr.road || '';
-        displayName = displayName || data.display_name || '';
+  // 2. High-zoom Nominatim enrichment for exact street/suburb/landmark & 6-digit postcode
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5500);
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`,
+      {
+        headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
+        signal: controller.signal,
       }
-    } catch (e) {
-      console.warn('Nominatim reverse geocode error:', e);
+    );
+    clearTimeout(timeoutId);
+
+    if (res.ok) {
+      const data = await res.json();
+      const addr = data.address || {};
+      const nomCity =
+        addr.city || addr.town || addr.village || addr.municipality || addr.county || addr.state_district || '';
+      const nomRoad = [addr.house_number, addr.road].filter(Boolean).join(' ').trim();
+      const nomLocality =
+        addr.neighbourhood || addr.suburb || addr.residential || addr.hamlet || nomRoad || '';
+      detectedCity = detectedCity || nomCity;
+      state = state || addr.state || '';
+      pincode = extractSixDigitPin(addr.postcode, pincode, data.display_name);
+      localityPart = nomLocality || localityPart;
+      if (data.display_name) {
+        displayName = data.display_name;
+      }
     }
+  } catch (e) {
+    console.warn('Nominatim reverse geocode error:', e);
   }
 
   // 3. Secondary fallback: BigDataCloud
@@ -298,7 +329,78 @@ async function fetchLiveAddress(latitude: number, longitude: number): Promise<De
     pincode,
     latitude,
     longitude,
+    ...(typeof accuracyMeters === 'number' && Number.isFinite(accuracyMeters)
+      ? { accuracyMeters: Math.round(accuracyMeters) }
+      : {}),
   };
+}
+
+/**
+ * Reverse-geocodes an arbitrary map pin (latitude, longitude) into a full address + pincode.
+ */
+export async function reverseGeocodeCoords(
+  latitude: number,
+  longitude: number
+): Promise<AddressLookupResult> {
+  if (!isValidCoordPair(latitude, longitude)) {
+    return { ok: false, error: 'Invalid map coordinates.' };
+  }
+  try {
+    const address = await fetchLiveAddress(latitude, longitude);
+    return { ok: true, address };
+  } catch (error: any) {
+    return { ok: false, error: error?.message || 'Failed to resolve map pin address.' };
+  }
+}
+
+/**
+ * Searches Indian addresses, landmarks, or pincodes for interactive map selection.
+ */
+export async function searchAddressSuggestions(query: string): Promise<DetectedAddress[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 3) return [];
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(trimmed)}&countrycodes=in&format=jsonv2&addressdetails=1&limit=5`,
+      {
+        headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timeoutId);
+    if (!res.ok) return [];
+
+    const items = await res.json();
+    if (!Array.isArray(items)) return [];
+
+    return items
+      .filter((item: any) => isValidCoordPair(item?.lat, item?.lon))
+      .map((item: any) => {
+        const addr = item.address || {};
+        const city =
+          addr.city || addr.town || addr.village || addr.municipality || addr.state_district || 'India';
+        const locality =
+          addr.neighbourhood || addr.suburb || addr.road || item.name || city;
+        const shortName =
+          locality && locality.toLowerCase() !== city.toLowerCase()
+            ? `${locality}, ${city}`
+            : city;
+        return {
+          displayName: item.display_name || shortName,
+          shortName,
+          city,
+          state: addr.state || 'Maharashtra',
+          pincode: extractSixDigitPin(addr.postcode, item.display_name),
+          latitude: Number(item.lat),
+          longitude: Number(item.lon),
+        };
+      });
+  } catch {
+    return [];
+  }
 }
 
 export interface AddressLookupResult {
@@ -322,8 +424,8 @@ export async function detectDeviceAddressViaGps(): Promise<AddressLookupResult> 
     }
 
     const position = await getReliablePositionAsync();
-    const { latitude, longitude } = position.coords;
-    const detected = await fetchLiveAddress(latitude, longitude);
+    const { latitude, longitude, accuracy } = position.coords;
+    const detected = await fetchLiveAddress(latitude, longitude, accuracy ?? undefined);
     const extractedPin = extractSixDigitPin(detected.pincode, detected.displayName);
 
     return {
@@ -523,6 +625,28 @@ export const useLocationStore = create<LocationState>()(
       setDetectedAddress: (addr: DetectedAddress) => {
         const zone: LocationZone = {
           id: 'saved_or_gps',
+          name: addr.shortName,
+          fullAddress: addr.displayName,
+          deliveryTime: '20-30 mins',
+          baseFee: 30,
+        };
+        const extractedPin = extractSixDigitPin(addr.pincode, addr.displayName) || null;
+        set({
+          selectedZone: zone,
+          fullAddress: addr.displayName,
+          shortName: addr.shortName,
+          city: addr.city,
+          stateName: addr.state || 'Maharashtra',
+          pincode: extractedPin,
+          coords: { latitude: addr.latitude, longitude: addr.longitude },
+          locationError: null,
+        });
+      },
+
+      setLocationFromMap: (addr: DetectedAddress) => {
+        hasManualOverrideInSession = true;
+        const zone: LocationZone = {
+          id: 'map_pin',
           name: addr.shortName,
           fullAddress: addr.displayName,
           deliveryTime: '20-30 mins',
