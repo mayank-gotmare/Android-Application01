@@ -24,8 +24,20 @@ import { useFavoriteStore } from '../../store/favoriteStore';
 import socketService from '../../api/socket';
 import LocationModal from '../../components/LocationModal';
 import CuisinesAndDishesModal from '../../components/CuisinesAndDishesModal';
+import VegModeModal, { type VegModeConfig } from '../../components/VegModeModal';
 import { BrandColors } from '../../constants/theme';
 import { STRIP_CATEGORIES, ALL_CUISINES_AND_DISHES } from '../../constants/cuisinesData';
+
+const SEARCH_FOOD_HINTS = [
+  'spicy biryani',
+  'thali',
+  'pizza',
+  'paneer',
+  'dosa',
+  'burger',
+  'khichdi',
+  'momos',
+];
 
 const { width } = Dimensions.get('window');
 
@@ -67,7 +79,15 @@ export default function CustomerHome() {
   const [refreshing, setRefreshing] = useState(false);
   const [activeCategory, setActiveCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [vegOnly, setVegOnly] = useState(false);
+  const [placeholderIndex, setPlaceholderIndex] = useState(0);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [vegModalMode, setVegModalMode] = useState<'none' | 'quick' | 'full'>('none');
+  const [vegModeConfig, setVegModeConfig] = useState<VegModeConfig>({
+    enabled: false,
+    scope: 'all_restaurants',
+    daysMode: 'all_days',
+    selectedDays: [0, 1, 2, 3, 4, 5, 6],
+  });
   const [locationModalOpen, setLocationModalOpen] = useState(false);
   const [cuisinesModalOpen, setCuisinesModalOpen] = useState(false);
 
@@ -134,6 +154,29 @@ export default function CustomerHome() {
     };
   }, [user?.id]);
 
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setPlaceholderIndex((prev) => (prev + 1) % SEARCH_FOOD_HINTS.length);
+    }, 2600);
+    return () => clearInterval(interval);
+  }, []);
+
+  const searchPlaceholder = `Search "${SEARCH_FOOD_HINTS[placeholderIndex]}"`;
+
+  const jsDay = new Date().getDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const mondayFirstDay = (jsDay + 6) % 7;
+  const isVegModeActiveToday =
+    vegModeConfig.enabled &&
+    (vegModeConfig.daysMode === 'all_days' || vegModeConfig.selectedDays.includes(mondayFirstDay));
+
+  const handleVegTogglePress = () => {
+    if (vegModeConfig.enabled) {
+      setVegModeConfig((prev) => ({ ...prev, enabled: false }));
+    } else {
+      setVegModalMode('quick');
+    }
+  };
+
   const onRefresh = () => {
     setRefreshing(true);
     fetchRestaurants();
@@ -147,7 +190,18 @@ export default function CustomerHome() {
       (r.menu_items && r.menu_items.some(m => m.name.toLowerCase().includes(searchQuery.toLowerCase())));
 
     if (!matchesSearch) return false;
-    if (vegOnly && !r.is_pure_veg) return false;
+    if (isVegModeActiveToday) {
+      if (vegModeConfig.scope === 'pure_veg_only' && !r.is_pure_veg) {
+        return false;
+      }
+      if (
+        vegModeConfig.scope === 'all_restaurants' &&
+        !r.is_pure_veg &&
+        !(r.menu_items && r.menu_items.some((m) => m.is_veg))
+      ) {
+        return false;
+      }
+    }
 
     // Category filter
     if (activeCategory === 'All') return true;
@@ -268,7 +322,7 @@ export default function CustomerHome() {
             <Ionicons name="search" size={18} color="#E23744" style={{ marginRight: 8 }} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Search for restaurants or dishes..."
+              placeholder={searchPlaceholder}
               placeholderTextColor={BrandColors.textMuted}
               value={searchQuery}
               onChangeText={setSearchQuery}
@@ -284,12 +338,13 @@ export default function CustomerHome() {
           <TouchableOpacity
             style={styles.vegModeWrap}
             activeOpacity={0.8}
-            onPress={() => setVegOnly((prev) => !prev)}
+            onPress={handleVegTogglePress}
+            onLongPress={() => setVegModalMode('full')}
             accessibilityLabel="Toggle Veg Mode"
           >
             <Text style={styles.vegModeLabel}>VEG{'\n'}MODE</Text>
-            <View style={[styles.vegSwitchTrack, vegOnly && styles.vegSwitchTrackActive]}>
-              <View style={[styles.vegSwitchThumb, vegOnly && styles.vegSwitchThumbActive]} />
+            <View style={[styles.vegSwitchTrack, isVegModeActiveToday && styles.vegSwitchTrackActive]}>
+              <View style={[styles.vegSwitchThumb, isVegModeActiveToday && styles.vegSwitchThumbActive]} />
             </View>
           </TouchableOpacity>
         </View>
@@ -556,14 +611,50 @@ export default function CustomerHome() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="light-content" />
-      {renderHeader()}
+      <StatusBar barStyle={isScrolled ? 'dark-content' : 'light-content'} />
+
+      {isScrolled && (
+        <View style={styles.stickyBar}>
+          <View style={styles.stickySearchPill}>
+            <Ionicons name="search" size={18} color="#E23744" style={{ marginRight: 8 }} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder={searchPlaceholder}
+              placeholderTextColor={BrandColors.textMuted}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              returnKeyType="search"
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <TouchableOpacity
+            style={styles.vegModeWrap}
+            activeOpacity={0.8}
+            onPress={handleVegTogglePress}
+            onLongPress={() => setVegModalMode('full')}
+            accessibilityLabel="Toggle Veg Mode"
+          >
+            <Text style={[styles.vegModeLabel, { color: BrandColors.text }]}>VEG{'\n'}MODE</Text>
+            <View style={[styles.vegSwitchTrack, styles.vegSwitchTrackLight, isVegModeActiveToday && styles.vegSwitchTrackActive]}>
+              <View style={[styles.vegSwitchThumb, isVegModeActiveToday && styles.vegSwitchThumbActive]} />
+            </View>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {loading && !refreshing ? (
-        <View style={styles.centerLoading}>
-          <ActivityIndicator size="large" color={BrandColors.primary} />
-          <Text style={styles.loadingText}>Fetching delicious restaurants...</Text>
-        </View>
+        <>
+          {renderHeader()}
+          <View style={styles.centerLoading}>
+            <ActivityIndicator size="large" color={BrandColors.primary} />
+            <Text style={styles.loadingText}>Fetching delicious restaurants...</Text>
+          </View>
+        </>
       ) : (
         <FlatList
           data={filteredRestaurants}
@@ -571,11 +662,18 @@ export default function CustomerHome() {
           renderItem={renderRestaurantCard}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          onScroll={(e) => {
+            const y = e.nativeEvent.contentOffset.y;
+            if (y > 140 && !isScrolled) setIsScrolled(true);
+            else if (y <= 140 && isScrolled) setIsScrolled(false);
+          }}
+          scrollEventThrottle={16}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[BrandColors.primary]} />
           }
           ListHeaderComponent={
             <>
+              {renderHeader()}
               {renderHeroBanner()}
               {renderCuisineCategories()}
               {renderSectionHeader()}
@@ -625,6 +723,15 @@ export default function CustomerHome() {
         activeCategory={activeCategory}
         onClose={() => setCuisinesModalOpen(false)}
         onSelectCategory={setActiveCategory}
+      />
+
+      {/* Veg Mode Quick Popover & Full Settings Modal */}
+      <VegModeModal
+        mode={vegModalMode}
+        config={vegModeConfig}
+        onClose={() => setVegModalMode('none')}
+        onOpenFullSettings={() => setVegModalMode('full')}
+        onApply={(next) => setVegModeConfig(next)}
       />
     </View>
   );
@@ -747,6 +854,37 @@ const styles = StyleSheet.create({
   },
   vegSwitchThumbActive: {
     alignSelf: 'flex-end',
+  },
+  vegSwitchTrackLight: {
+    backgroundColor: '#CBD5E1',
+  },
+  stickyBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 48,
+    paddingBottom: 12,
+    backgroundColor: BrandColors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: BrandColors.backgroundMuted,
+    zIndex: 20,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  stickySearchPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.surface,
+    borderRadius: 99,
+    paddingHorizontal: 16,
+    height: 44,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
   },
   cartBadge: {
     position: 'absolute',
