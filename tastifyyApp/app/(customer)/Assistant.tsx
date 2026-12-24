@@ -229,7 +229,7 @@ export default function AssistantScreen() {
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Branded Top Header */}
       <View style={styles.header}>

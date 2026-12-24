@@ -25,12 +25,22 @@ export interface DetectedAddress {
   latitude: number;
   longitude: number;
   accuracyMeters?: number;
+  googleMapUrl?: string;
 }
+
+export const DEFAULT_INDIA_COORDS: Coordinates = {
+  latitude: 21.1458,
+  longitude: 79.0882,
+};
 
 export const SAKOLI_COORDS: Coordinates = {
   latitude: 21.0833,
   longitude: 79.9833,
 };
+
+export function buildGoogleMapsPinUrl(latitude: number, longitude: number): string {
+  return `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
+}
 
 function isValidCoordPair(lat: unknown, lng: unknown): boolean {
   const numLat = Number(lat);
@@ -151,6 +161,7 @@ interface LocationState {
   fullAddress: string | null;
   shortName: string | null;
   coords: Coordinates | null;
+  googleMapUrl: string | null;
   isLocating: boolean;
   locationRequestAttempted: boolean;
   locationError: string | null;
@@ -314,7 +325,7 @@ async function fetchLiveAddress(
     }
   }
 
-  const finalCity = detectedCity || 'Sakoli';
+  const finalCity = detectedCity || 'Current Location';
   const short =
     localityPart && localityPart.toLowerCase() !== finalCity.toLowerCase()
       ? `${localityPart}, ${finalCity}`
@@ -325,10 +336,11 @@ async function fetchLiveAddress(
     displayName: displayName || fallbackDisplay,
     shortName: short,
     city: finalCity,
-    state: state || 'Maharashtra',
+    state: state || '',
     pincode,
     latitude,
     longitude,
+    googleMapUrl: buildGoogleMapsPinUrl(latitude, longitude),
     ...(typeof accuracyMeters === 'number' && Number.isFinite(accuracyMeters)
       ? { accuracyMeters: Math.round(accuracyMeters) }
       : {}),
@@ -403,6 +415,100 @@ export async function searchAddressSuggestions(query: string): Promise<DetectedA
   }
 }
 
+/**
+ * Extracts latitude/longitude from a Google Maps URL (including @lat,lng, ?q=lat,lng, !3dlat!4dlng, or short links).
+ */
+export async function parseGoogleMapsUrl(
+  rawUrl: string
+): Promise<{ ok: boolean; latitude?: number; longitude?: number; googleMapUrl?: string; error?: string }> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Please paste a Google Maps URL.' };
+  }
+
+  const extractCoordsFromText = (text: string): { latitude: number; longitude: number } | null => {
+    const patterns = [
+      /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+      /[?&](?:q|query|ll)=(-?\d+\.\d+),(-?\d+\.\d+)/,
+      /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+      /(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/,
+    ];
+    for (const regex of patterns) {
+      const match = text.match(regex);
+      if (match?.[1] && match?.[2]) {
+        const lat = Number(match[1]);
+        const lng = Number(match[2]);
+        if (isValidCoordPair(lat, lng)) {
+          return { latitude: lat, longitude: lng };
+        }
+      }
+    }
+    return null;
+  };
+
+  let direct = extractCoordsFromText(trimmed);
+  if (direct) {
+    return { ok: true, ...direct, googleMapUrl: trimmed };
+  }
+
+  // Attempt to resolve shortened Google Maps links (maps.app.goo.gl / goo.gl/maps)
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(trimmed, { method: 'GET', redirect: 'follow', signal: controller.signal });
+      clearTimeout(timeoutId);
+      const resolvedUrl = res.url || '';
+      direct = extractCoordsFromText(resolvedUrl);
+      if (direct) {
+        return { ok: true, ...direct, googleMapUrl: trimmed };
+      }
+    } catch {
+      // Ignore redirect resolution failure and report below
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'Could not extract coordinates from this Google Maps link. Try copying the full URL or dropping a pin on the map.',
+  };
+}
+
+/**
+ * Resolves a pasted Google Maps URL into coordinates + reverse-geocoded address & pincode.
+ */
+export async function resolveGoogleMapAddress(rawUrl: string): Promise<AddressLookupResult> {
+  const parsed = await parseGoogleMapsUrl(rawUrl);
+  if (!parsed.ok || typeof parsed.latitude !== 'number' || typeof parsed.longitude !== 'number') {
+    return { ok: false, error: parsed.error || 'Invalid Google Maps URL.' };
+  }
+
+  const geo = await reverseGeocodeCoords(parsed.latitude, parsed.longitude);
+  if (!geo.ok || !geo.address) {
+    return {
+      ok: true,
+      address: {
+        displayName: `${parsed.latitude.toFixed(5)}, ${parsed.longitude.toFixed(5)}`,
+        shortName: 'Pinned Location',
+        city: 'Current Location',
+        state: '',
+        pincode: '',
+        latitude: parsed.latitude,
+        longitude: parsed.longitude,
+        googleMapUrl: parsed.googleMapUrl,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    address: {
+      ...geo.address,
+      googleMapUrl: parsed.googleMapUrl || geo.address.googleMapUrl,
+    },
+  };
+}
+
 export interface AddressLookupResult {
   ok: boolean;
   address?: DetectedAddress;
@@ -433,7 +539,7 @@ export async function detectDeviceAddressViaGps(): Promise<AddressLookupResult> 
       address: {
         ...detected,
         pincode: extractedPin,
-        state: detected.state || 'Maharashtra',
+        state: detected.state || '',
       },
     };
   } catch (error: any) {
@@ -456,23 +562,8 @@ export async function lookupAddressByPincode(
     return { ok: false, error: 'Please enter a valid 6-digit pincode.' };
   }
 
-  if (pin === '441802') {
-    return {
-      ok: true,
-      address: {
-        displayName: 'Sakoli, Maharashtra 441802',
-        shortName: 'Sakoli',
-        city: 'Sakoli',
-        state: 'Maharashtra',
-        pincode: '441802',
-        latitude: SAKOLI_COORDS.latitude,
-        longitude: SAKOLI_COORDS.longitude,
-      },
-    };
-  }
-
-  let resolvedCity = defaults?.city || 'India';
-  let resolvedState = defaults?.state || '';
+  let resolvedCity = defaults?.city || (pin === '441802' ? 'Sakoli' : 'India');
+  let resolvedState = defaults?.state || (pin === '441802' ? 'Maharashtra' : '');
   let resolvedCoords = defaults?.coords || null;
   let resolvedArea = '';
 
@@ -499,29 +590,32 @@ export async function lookupAddressByPincode(
     // Ignore transient postal API failures and fall back to Nominatim / defaults
   }
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const geoRes = await fetch(
-      `https://nominatim.openstreetmap.org/search?postalcode=${pin}&countrycodes=in&format=jsonv2&limit=1`,
-      {
+  for (const queryUrl of [
+    `https://nominatim.openstreetmap.org/search?postalcode=${pin}&countrycodes=in&format=jsonv2&limit=1`,
+    `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(`${pin}, India`)}&countrycodes=in&format=jsonv2&limit=1`,
+  ]) {
+    if (resolvedCoords) break;
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const geoRes = await fetch(queryUrl, {
         headers: { 'Accept-Language': 'en', 'User-Agent': 'TastifyyMobile/1.0' },
         signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (geoRes.ok) {
+        const items = await geoRes.json();
+        const first = items?.[0];
+        if (first?.lat && first?.lon) {
+          resolvedCoords = { latitude: Number(first.lat), longitude: Number(first.lon) };
+        }
       }
-    );
-    clearTimeout(timeoutId);
-    if (geoRes.ok) {
-      const items = await geoRes.json();
-      const first = items?.[0];
-      if (first?.lat && first?.lon) {
-        resolvedCoords = { latitude: Number(first.lat), longitude: Number(first.lon) };
-      }
+    } catch {
+      // Ignore transient Nominatim failures
     }
-  } catch {
-    // Ignore transient Nominatim failures
   }
 
-  const finalCoords = resolvedCoords || SAKOLI_COORDS;
+  const finalCoords = resolvedCoords || (pin === '441802' ? SAKOLI_COORDS : DEFAULT_INDIA_COORDS);
   const shortLabel =
     resolvedArea && resolvedArea.toLowerCase() !== resolvedCity.toLowerCase()
       ? `${resolvedArea}, ${resolvedCity}`
@@ -534,10 +628,11 @@ export async function lookupAddressByPincode(
       displayName: display,
       shortName: shortLabel,
       city: resolvedCity,
-      state: resolvedState || 'Maharashtra',
+      state: resolvedState,
       pincode: pin,
       latitude: finalCoords.latitude,
       longitude: finalCoords.longitude,
+      googleMapUrl: buildGoogleMapsPinUrl(finalCoords.latitude, finalCoords.longitude),
     },
   };
 }
@@ -545,16 +640,17 @@ export async function lookupAddressByPincode(
 export const useLocationStore = create<LocationState>()(
   persist(
     (set, get) => ({
-      city: 'Sakoli',
-      stateName: 'Maharashtra',
+      city: '',
+      stateName: null,
       pincode: null,
-      zones: DELIVERY_ZONES,
+      zones: [],
       serviceable: null,
       serviceabilityReason: null,
       selectedZone: null,
       fullAddress: null,
       shortName: null,
       coords: null,
+      googleMapUrl: null,
       isLocating: false,
       locationRequestAttempted: false,
       locationError: null,
@@ -636,11 +732,13 @@ export const useLocationStore = create<LocationState>()(
           fullAddress: addr.displayName,
           shortName: addr.shortName,
           city: addr.city,
-          stateName: addr.state || 'Maharashtra',
+          stateName: addr.state || '',
           pincode: extractedPin,
           coords: { latitude: addr.latitude, longitude: addr.longitude },
+          googleMapUrl: addr.googleMapUrl || buildGoogleMapsPinUrl(addr.latitude, addr.longitude),
           locationError: null,
         });
+        if (addr.city) void get().fetchZones(addr.city);
       },
 
       setLocationFromMap: (addr: DetectedAddress) => {
@@ -658,11 +756,14 @@ export const useLocationStore = create<LocationState>()(
           fullAddress: addr.displayName,
           shortName: addr.shortName,
           city: addr.city,
-          stateName: addr.state || 'Maharashtra',
+          stateName: addr.state || '',
           pincode: extractedPin,
           coords: { latitude: addr.latitude, longitude: addr.longitude },
+          googleMapUrl: addr.googleMapUrl || buildGoogleMapsPinUrl(addr.latitude, addr.longitude),
           locationError: null,
         });
+        if (addr.city) void get().fetchZones(addr.city);
+        void get().checkServiceability(addr.latitude, addr.longitude);
       },
 
       setManualPincode: async (rawPin: string) => {
@@ -752,12 +853,16 @@ export const useLocationStore = create<LocationState>()(
           fullAddress: detected.displayName,
           shortName: detected.shortName,
           coords: { latitude: detected.latitude, longitude: detected.longitude },
+          googleMapUrl: detected.googleMapUrl || buildGoogleMapsPinUrl(detected.latitude, detected.longitude),
           city: detected.city,
-          stateName: detected.state || 'Maharashtra',
+          stateName: detected.state || '',
           pincode: extractedPin,
           isLocating: false,
           locationError: null,
         });
+
+        if (detected.city) void get().fetchZones(detected.city);
+        void get().checkServiceability(detected.latitude, detected.longitude);
 
         return true;
       },
@@ -773,6 +878,7 @@ export const useLocationStore = create<LocationState>()(
         fullAddress: state.fullAddress,
         shortName: state.shortName,
         coords: state.coords,
+        googleMapUrl: state.googleMapUrl,
         locationRequestAttempted: state.locationRequestAttempted,
       }),
     }

@@ -108,7 +108,7 @@ export default function CustomerHome() {
 
   useEffect(() => {
     detectLiveLocation();
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -195,7 +195,7 @@ export default function CustomerHome() {
         >
           <Ionicons name="location" size={13} color={BrandColors.primary} />
           <Text style={styles.locationChipText} numberOfLines={1}>
-            {shortName || selectedZone?.name || 'Sakoli'}{pincode ? ` • ${pincode}` : ''}
+            {shortName || selectedZone?.name || city || 'Detecting Location...'}{pincode ? ` • ${pincode}` : ''}
           </Text>
           <Ionicons name="chevron-down" size={12} color={BrandColors.textMuted} />
         </TouchableOpacity>
@@ -496,7 +496,7 @@ export default function CustomerHome() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
       {renderHeader()}
 
       {loading && !refreshing ? (

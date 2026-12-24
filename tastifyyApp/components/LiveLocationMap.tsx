@@ -10,6 +10,8 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../constants/theme';
 
+const NativeWebView = WebView as unknown as React.ComponentType<any>;
+
 interface LiveLocationMapProps {
   latitude: number;
   longitude: number;
@@ -29,7 +31,7 @@ export default function LiveLocationMap({
   onLocationPicked,
   onRequestLiveGps,
 }: LiveLocationMapProps) {
-  const webViewRef = useRef<WebView>(null);
+  const webViewRef = useRef<any>(null);
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState(false);
 
@@ -210,7 +212,7 @@ export default function LiveLocationMap({
           </Text>
         </View>
       ) : (
-        <WebView
+        <NativeWebView
           ref={webViewRef}
           source={{ html }}
           style={styles.webview}

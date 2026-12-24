@@ -14,9 +14,12 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   useLocationStore,
   DELIVERY_ZONES,
+  DEFAULT_INDIA_COORDS,
   SAKOLI_COORDS,
+  buildGoogleMapsPinUrl,
   detectDeviceAddressViaGps,
   lookupAddressByPincode,
+  resolveGoogleMapAddress,
   reverseGeocodeCoords,
   searchAddressSuggestions,
   type DetectedAddress,
@@ -69,12 +72,14 @@ function LocationModalContent({
 }: LocationModalProps) {
   const {
     selectedZone,
+    zones,
     fullAddress,
     shortName,
     city,
     stateName,
     pincode,
     coords,
+    googleMapUrl,
     setZone,
     setLocationFromMap,
     isLocating,
@@ -83,6 +88,7 @@ function LocationModalContent({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [addressQuery, setAddressQuery] = useState('');
+  const [googleMapInput, setGoogleMapInput] = useState(googleMapUrl || '');
   const [suggestions, setSuggestions] = useState<DetectedAddress[]>([]);
   const [searchingPlaces, setSearchingPlaces] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
@@ -93,18 +99,19 @@ function LocationModalContent({
   );
 
   const [mapCoords, setMapCoords] = useState<{ latitude: number; longitude: number }>(
-    coords || SAKOLI_COORDS
+    coords || DEFAULT_INDIA_COORDS
   );
   const [draftAddress, setDraftAddress] = useState<DetectedAddress | null>(() => {
     if (coords) {
       return {
         displayName: (onSelectLocation ? currentAddress : fullAddress) || shortName || city || 'Selected Location',
         shortName: shortName || city || 'Selected Location',
-        city: city || 'Sakoli',
-        state: stateName || 'Maharashtra',
+        city: city || '',
+        state: stateName || '',
         pincode: (onSelectLocation ? currentPincode : pincode) || '',
         latitude: coords.latitude,
         longitude: coords.longitude,
+        googleMapUrl: googleMapUrl || buildGoogleMapsPinUrl(coords.latitude, coords.longitude),
       };
     }
     return null;
@@ -155,9 +162,38 @@ function LocationModalContent({
         if (res.address.pincode) {
           setPincodeInput(res.address.pincode);
         }
+        if (res.address.googleMapUrl) {
+          setGoogleMapInput(res.address.googleMapUrl);
+        }
       }
     } finally {
       setResolvingPin(false);
+    }
+  };
+
+  const handleApplyGoogleMapUrl = async () => {
+    if (!googleMapInput.trim()) {
+      toast.warning('Missing URL', 'Paste a Google Maps share link or coordinates.');
+      return;
+    }
+    setLocalBusy(true);
+    try {
+      const result = await resolveGoogleMapAddress(googleMapInput);
+      if (result.ok && result.address) {
+        setMapCoords({ latitude: result.address.latitude, longitude: result.address.longitude });
+        setDraftAddress(result.address);
+        if (result.address.pincode) setPincodeInput(result.address.pincode);
+        toast.success(
+          'Google Map Address Located 📍',
+          result.address.pincode
+            ? `${result.address.shortName} • ${result.address.pincode}`
+            : result.address.displayName
+        );
+      } else {
+        toast.warning('Invalid Map Link', result.error || 'Could not resolve this Google Maps URL.');
+      }
+    } finally {
+      setLocalBusy(false);
     }
   };
 
@@ -237,7 +273,15 @@ function LocationModalContent({
     }
   };
 
-  const filteredZones = DELIVERY_ZONES.filter((z) =>
+  const effectiveCity = (draftAddress?.city || city || '').trim();
+  const activeZoneList =
+    zones && zones.length > 0
+      ? zones
+      : effectiveCity.toLowerCase() === 'sakoli'
+      ? DELIVERY_ZONES
+      : [];
+
+  const filteredZones = activeZoneList.filter((z) =>
     z.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
@@ -416,6 +460,30 @@ function LocationModalContent({
                   </View>
                 )}
 
+                {/* Google Map Address URL Input */}
+                <View style={styles.pincodeRow}>
+                  <View style={styles.pincodeInputWrap}>
+                    <Ionicons name="map-outline" size={18} color={BrandColors.textMuted} />
+                    <TextInput
+                      style={styles.pincodeInput}
+                      placeholder="Google Map Address (paste Maps URL)"
+                      placeholderTextColor={BrandColors.textMuted}
+                      value={googleMapInput}
+                      onChangeText={setGoogleMapInput}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      onSubmitEditing={handleApplyGoogleMapUrl}
+                    />
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.pincodeApplyBtn, busy && { opacity: 0.6 }]}
+                    onPress={handleApplyGoogleMapUrl}
+                    disabled={busy}
+                  >
+                    <Text style={styles.pincodeApplyText}>Pin</Text>
+                  </TouchableOpacity>
+                </View>
+
                 {/* Manual 6-Digit Pincode Entry */}
                 <View style={styles.pincodeRow}>
                   <View style={styles.pincodeInputWrap}>
@@ -440,56 +508,62 @@ function LocationModalContent({
                   </TouchableOpacity>
                 </View>
 
-                {/* Zones Filter */}
-                <View style={styles.searchWrap}>
-                  <Ionicons name="filter-outline" size={16} color={BrandColors.textMuted} />
-                  <TextInput
-                    style={styles.searchInput}
-                    placeholder="Filter quick delivery zones in Sakoli..."
-                    placeholderTextColor={BrandColors.textMuted}
-                    value={searchQuery}
-                    onChangeText={setSearchQuery}
-                  />
-                  {searchQuery.length > 0 && (
-                    <TouchableOpacity onPress={() => setSearchQuery('')}>
-                      <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
-                    </TouchableOpacity>
-                  )}
-                </View>
-
-                <Text style={styles.sectionTitle}>Sakoli Delivery Zones</Text>
-                {filteredZones.map((zone) => {
-                  const isSelected = selectedZone?.id === zone.id;
-                  return (
-                    <TouchableOpacity
-                      key={zone.id}
-                      style={[styles.zoneRow, isSelected && styles.zoneRowSelected]}
-                      onPress={() => handleZoneSelect(zone.id)}
-                      activeOpacity={0.7}
-                    >
-                      <View style={styles.zoneLeft}>
-                        <Ionicons
-                          name={isSelected ? 'radio-button-on' : 'radio-button-off'}
-                          size={18}
-                          color={isSelected ? BrandColors.primary : BrandColors.textMuted}
-                        />
-                        <View style={{ marginLeft: 10, flex: 1 }}>
-                          <Text style={[styles.zoneName, isSelected && styles.zoneNameSelected]}>
-                            {zone.name}
-                          </Text>
-                          <Text style={styles.zoneDeliveryTime}>
-                            Est. {zone.deliveryTime} • Base fee ₹{zone.baseFee}
-                          </Text>
-                        </View>
-                      </View>
-                      {isSelected && (
-                        <View style={styles.activePill}>
-                          <Text style={styles.activePillText}>ACTIVE</Text>
-                        </View>
+                {activeZoneList.length > 0 && (
+                  <>
+                    {/* Zones Filter */}
+                    <View style={styles.searchWrap}>
+                      <Ionicons name="filter-outline" size={16} color={BrandColors.textMuted} />
+                      <TextInput
+                        style={styles.searchInput}
+                        placeholder={`Filter delivery zones in ${effectiveCity || 'your region'}...`}
+                        placeholderTextColor={BrandColors.textMuted}
+                        value={searchQuery}
+                        onChangeText={setSearchQuery}
+                      />
+                      {searchQuery.length > 0 && (
+                        <TouchableOpacity onPress={() => setSearchQuery('')}>
+                          <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
+                        </TouchableOpacity>
                       )}
-                    </TouchableOpacity>
-                  );
-                })}
+                    </View>
+
+                    <Text style={styles.sectionTitle}>
+                      {effectiveCity ? `${effectiveCity} Delivery Zones` : 'Regional Delivery Zones'}
+                    </Text>
+                    {filteredZones.map((zone) => {
+                      const isSelected = selectedZone?.id === zone.id;
+                      return (
+                        <TouchableOpacity
+                          key={zone.id}
+                          style={[styles.zoneRow, isSelected && styles.zoneRowSelected]}
+                          onPress={() => handleZoneSelect(zone.id)}
+                          activeOpacity={0.7}
+                        >
+                          <View style={styles.zoneLeft}>
+                            <Ionicons
+                              name={isSelected ? 'radio-button-on' : 'radio-button-off'}
+                              size={18}
+                              color={isSelected ? BrandColors.primary : BrandColors.textMuted}
+                            />
+                            <View style={{ marginLeft: 10, flex: 1 }}>
+                              <Text style={[styles.zoneName, isSelected && styles.zoneNameSelected]}>
+                                {zone.name}
+                              </Text>
+                              <Text style={styles.zoneDeliveryTime}>
+                                Est. {zone.deliveryTime} • Base fee ₹{zone.baseFee}
+                              </Text>
+                            </View>
+                          </View>
+                          {isSelected && (
+                            <View style={styles.activePill}>
+                              <Text style={styles.activePillText}>ACTIVE</Text>
+                            </View>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </>
+                )}
                 <View style={{ height: 18 }} />
               </ScrollView>
             </View>

@@ -141,7 +141,7 @@ export default function SearchScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} translucent={false} />
+      <StatusBar barStyle="dark-content" />
       
       <View style={styles.header}>
         <View style={styles.searchContainer}>

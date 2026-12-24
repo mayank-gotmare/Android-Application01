@@ -575,7 +575,7 @@ export default function CartScreen() {
   if (cartItems.length === 0) {
     return (
       <View style={[styles.container, styles.center]}>
-        <StatusBar barStyle="dark-content" backgroundColor={BrandColors.background} />
+        <StatusBar barStyle="dark-content" />
         <View style={styles.emptyIconWrap}>
           <Image source={{ uri: 'https://cdn-icons-png.flaticon.com/512/3081/3081840.png' }} style={styles.emptyIconImage} />
         </View>
@@ -590,7 +590,7 @@ export default function CartScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
       <View style={styles.header}>
         <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
           <Ionicons name="arrow-back" size={24} color={BrandColors.text} />

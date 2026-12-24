@@ -298,6 +298,7 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
       findMatchingAddress,
       reverseGeocodeCoords,
       resetSessionLocationState,
+      parseGoogleMapsUrl,
     } = loadTsModule('store/locationStore.ts', {
       '@react-native-async-storage/async-storage': {
         __esModule: true,
@@ -308,6 +309,10 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
     assert.equal(typeof resetSessionLocationState, 'function');
     const invalidMapRes = await reverseGeocodeCoords(0, 0);
     assert.equal(invalidMapRes.ok, false);
+    const parsedMapUrl = await parseGoogleMapsUrl('https://www.google.com/maps/place/Nagpur/@21.1458,79.0882,15z');
+    assert.equal(parsedMapUrl.ok, true);
+    assert.equal(parsedMapUrl.latitude, 21.1458);
+    assert.equal(parsedMapUrl.longitude, 79.0882);
     const sakoliRes = await lookupAddressByPincode('441802');
     assert.equal(sakoliRes.ok, true);
     assert.equal(sakoliRes.address.city, 'Sakoli');
