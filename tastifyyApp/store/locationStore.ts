@@ -84,6 +84,123 @@ export function formatDistanceLabel(distanceKm: number | null | undefined): stri
 }
 
 /**
+ * Formats precise meter/km distance labels for saved, nearby, and recent location lists (e.g. "0 m", "244 m", "1.4 km").
+ */
+export function formatExactDistance(
+  from: { latitude?: unknown; longitude?: unknown } | null | undefined,
+  to: { latitude?: unknown; longitude?: unknown } | null | undefined
+): string | null {
+  if (!from || !to) return null;
+  if (!isValidCoordPair(from.latitude, from.longitude) || !isValidCoordPair(to.latitude, to.longitude)) {
+    return null;
+  }
+  const lat1 = Number(from.latitude);
+  const lng1 = Number(from.longitude);
+  const lat2 = Number(to.latitude);
+  const lng2 = Number(to.longitude);
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const bounded = Math.min(1, Math.max(0, a));
+  const meters = Math.round(6371000 * 2 * Math.atan2(Math.sqrt(bounded), Math.sqrt(1 - bounded)));
+  if (meters < 1000) return `${meters} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+export interface NearbyPlace {
+  id: string;
+  name: string;
+  subtitle: string;
+  city: string;
+  state: string;
+  pincode: string;
+  latitude: number;
+  longitude: number;
+  distanceMeters: number;
+  distanceLabel: string;
+}
+
+/**
+ * Queries real nearby landmarks/streets/apartments around the user's coordinates via OpenStreetMap Overpass.
+ */
+export async function fetchNearbyLocations(
+  latitude: number,
+  longitude: number
+): Promise<NearbyPlace[]> {
+  if (!isValidCoordPair(latitude, longitude)) return [];
+
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const computeMeters = (lat2: number, lng2: number) => {
+    const dLat = toRad(lat2 - latitude);
+    const dLng = toRad(lng2 - longitude);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(latitude)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return Math.round(6371000 * 2 * Math.atan2(Math.sqrt(Math.min(1, a)), Math.sqrt(Math.max(0, 1 - a))));
+  };
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5500);
+    const overpassQuery = `[out:json][timeout:5];(node(around:650,${latitude},${longitude})["name"];way(around:650,${latitude},${longitude})["name"];);out center 18;`;
+    const res = await fetch(
+      `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(overpassQuery)}`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timeoutId);
+
+    if (res.ok) {
+      const data = await res.json();
+      const elements = Array.isArray(data?.elements) ? data.elements : [];
+      const seen = new Set<string>();
+      const items: NearbyPlace[] = [];
+
+      for (const el of elements) {
+        const tags = el?.tags || {};
+        const name = String(tags.name || '').trim();
+        const lat = Number(el?.lat ?? el?.center?.lat);
+        const lng = Number(el?.lon ?? el?.center?.lon);
+        if (!name || !isValidCoordPair(lat, lng)) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const meters = computeMeters(lat, lng);
+        const subtitleParts = [
+          tags['addr:street'] || tags['addr:suburb'] || tags['addr:neighbourhood'],
+          tags['addr:city'] || tags['addr:district'],
+          tags['addr:state'],
+        ].filter(Boolean);
+
+        items.push({
+          id: String(el.id || `${lat}-${lng}`),
+          name,
+          subtitle: subtitleParts.join(', ') || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+          city: String(tags['addr:city'] || tags['addr:district'] || ''),
+          state: String(tags['addr:state'] || ''),
+          pincode: extractSixDigitPin(tags['addr:postcode']),
+          latitude: lat,
+          longitude: lng,
+          distanceMeters: meters,
+          distanceLabel: meters < 1000 ? `${meters} m` : `${(meters / 1000).toFixed(1)} km`,
+        });
+      }
+
+      if (items.length > 0) {
+        return items.sort((a, b) => a.distanceMeters - b.distanceMeters).slice(0, 5);
+      }
+    }
+  } catch {
+    // Fall back silently
+  }
+
+  return [];
+}
+
+/**
  * Finds an existing saved address matching the active GPS/pincode/zone delivery selection.
  */
 export function findMatchingAddress<
@@ -162,6 +279,7 @@ interface LocationState {
   shortName: string | null;
   coords: Coordinates | null;
   googleMapUrl: string | null;
+  recentLocations: DetectedAddress[];
   isLocating: boolean;
   locationRequestAttempted: boolean;
   locationError: string | null;
@@ -651,6 +769,7 @@ export const useLocationStore = create<LocationState>()(
       shortName: null,
       coords: null,
       googleMapUrl: null,
+      recentLocations: [],
       isLocating: false,
       locationRequestAttempted: false,
       locationError: null,
@@ -727,6 +846,20 @@ export const useLocationStore = create<LocationState>()(
           baseFee: 30,
         };
         const extractedPin = extractSixDigitPin(addr.pincode, addr.displayName) || null;
+        const enrichedAddr: DetectedAddress = {
+          ...addr,
+          pincode: extractedPin || '',
+          googleMapUrl: addr.googleMapUrl || buildGoogleMapsPinUrl(addr.latitude, addr.longitude),
+        };
+        const prevRecent = get().recentLocations || [];
+        const nextRecent = [
+          enrichedAddr,
+          ...prevRecent.filter(
+            (r) =>
+              r.displayName.toLowerCase() !== enrichedAddr.displayName.toLowerCase() &&
+              !(Math.abs(r.latitude - enrichedAddr.latitude) < 0.0005 && Math.abs(r.longitude - enrichedAddr.longitude) < 0.0005)
+          ),
+        ].slice(0, 5);
         set({
           selectedZone: zone,
           fullAddress: addr.displayName,
@@ -735,7 +868,8 @@ export const useLocationStore = create<LocationState>()(
           stateName: addr.state || '',
           pincode: extractedPin,
           coords: { latitude: addr.latitude, longitude: addr.longitude },
-          googleMapUrl: addr.googleMapUrl || buildGoogleMapsPinUrl(addr.latitude, addr.longitude),
+          googleMapUrl: enrichedAddr.googleMapUrl || null,
+          recentLocations: nextRecent,
           locationError: null,
         });
         if (addr.city) void get().fetchZones(addr.city);
@@ -751,6 +885,20 @@ export const useLocationStore = create<LocationState>()(
           baseFee: 30,
         };
         const extractedPin = extractSixDigitPin(addr.pincode, addr.displayName) || null;
+        const enrichedAddr: DetectedAddress = {
+          ...addr,
+          pincode: extractedPin || '',
+          googleMapUrl: addr.googleMapUrl || buildGoogleMapsPinUrl(addr.latitude, addr.longitude),
+        };
+        const prevRecent = get().recentLocations || [];
+        const nextRecent = [
+          enrichedAddr,
+          ...prevRecent.filter(
+            (r) =>
+              r.displayName.toLowerCase() !== enrichedAddr.displayName.toLowerCase() &&
+              !(Math.abs(r.latitude - enrichedAddr.latitude) < 0.0005 && Math.abs(r.longitude - enrichedAddr.longitude) < 0.0005)
+          ),
+        ].slice(0, 5);
         set({
           selectedZone: zone,
           fullAddress: addr.displayName,
@@ -759,7 +907,8 @@ export const useLocationStore = create<LocationState>()(
           stateName: addr.state || '',
           pincode: extractedPin,
           coords: { latitude: addr.latitude, longitude: addr.longitude },
-          googleMapUrl: addr.googleMapUrl || buildGoogleMapsPinUrl(addr.latitude, addr.longitude),
+          googleMapUrl: enrichedAddr.googleMapUrl || null,
+          recentLocations: nextRecent,
           locationError: null,
         });
         if (addr.city) void get().fetchZones(addr.city);
@@ -879,6 +1028,7 @@ export const useLocationStore = create<LocationState>()(
         shortName: state.shortName,
         coords: state.coords,
         googleMapUrl: state.googleMapUrl,
+        recentLocations: state.recentLocations,
         locationRequestAttempted: state.locationRequestAttempted,
       }),
     }

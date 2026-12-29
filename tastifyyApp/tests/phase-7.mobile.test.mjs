@@ -295,6 +295,7 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
       lookupAddressByPincode,
       calculateDistanceKm,
       formatDistanceLabel,
+      formatExactDistance,
       findMatchingAddress,
       reverseGeocodeCoords,
       resetSessionLocationState,
@@ -328,6 +329,7 @@ describe('Mobile Phase 7 Production Config, Store & UI Regression Suite', () => 
     );
     assert.ok(typeof km === 'number' && km > 1 && km < 3);
     assert.equal(formatDistanceLabel(km), `${km.toFixed(1)} km`);
+    assert.equal(formatExactDistance({ latitude: 21.0833, longitude: 79.9833 }, { latitude: 21.0833, longitude: 79.9833 }), '0 m');
     assert.equal(calculateDistanceKm({ latitude: 0, longitude: 0 }, { latitude: 21.08, longitude: 79.98 }), null);
 
     const matched = findMatchingAddress(
