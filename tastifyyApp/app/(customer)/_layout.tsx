@@ -53,7 +53,7 @@ function FloatingCustomerTabBar({ state, descriptors, emitter, navigateToTab, na
         style={styles.chatBotOuterRing}
       >
         <View style={styles.chatBotInner}>
-          <Ionicons name="sparkles" size={22} color="#9333EA" />
+          <Ionicons name="sparkles" size={23} color="#FFFFFF" />
         </View>
       </TouchableOpacity>
 
@@ -166,22 +166,22 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: 'rgba(243, 232, 255, 0.96)',
-    borderWidth: 1.5,
-    borderColor: '#E9D5FF',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#9333EA',
-    shadowOpacity: 0.22,
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.35,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 4 },
     elevation: 8,
   },
   chatBotInner: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#FFFFFF',
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: BrandColors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
