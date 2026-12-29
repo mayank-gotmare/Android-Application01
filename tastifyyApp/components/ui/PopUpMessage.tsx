@@ -424,6 +424,7 @@ const styles = StyleSheet.create({
   secondaryButton: {
     flex: 1,
     paddingVertical: 13,
+    paddingHorizontal: 10,
     borderRadius: 14,
     backgroundColor: BrandColors.background,
     borderWidth: 1,
@@ -432,13 +433,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   secondaryButtonText: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
     color: BrandColors.textSecondary,
+    textAlign: 'center',
   },
   primaryButton: {
     flex: 1,
     paddingVertical: 13,
+    paddingHorizontal: 10,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -449,8 +452,9 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   primaryButtonText: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '800',
     color: '#FFFFFF',
+    textAlign: 'center',
   },
 });

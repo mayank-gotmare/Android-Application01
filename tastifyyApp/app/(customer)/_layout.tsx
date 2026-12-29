@@ -1,10 +1,13 @@
+import React, { useEffect, useRef, useState } from 'react';
 import { Tabs, router } from 'expo-router';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Animated } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
 import ActiveOrderBar from '../../components/ActiveOrderBar';
 import RoleRouteGuard from '../../components/RoleRouteGuard';
+
+const TAB_ORDER = ['home', 'search', 'orders', 'profile'] as const;
 
 const PRIMARY_TABS: Record<
   string,
@@ -23,9 +26,28 @@ const PRIMARY_TABS: Record<
 function FloatingCustomerTabBar({ state, descriptors, emitter, navigateToTab, navigation }: any) {
   const insets = useSafeAreaInsets();
   const currentRouteName = state.routes[state.index]?.name;
+  const activeTabIndex = TAB_ORDER.indexOf(currentRouteName as (typeof TAB_ORDER)[number]);
+
+  const [barWidth, setBarWidth] = useState(0);
+  const pillTranslateX = useRef(new Animated.Value(0)).current;
+  const botScale = useRef(new Animated.Value(1)).current;
+
+  const horizontalPadding = 6;
+  const innerWidth = Math.max(0, barWidth - horizontalPadding * 2);
+  const slotWidth = innerWidth / TAB_ORDER.length;
+
+  useEffect(() => {
+    if (activeTabIndex < 0 || slotWidth <= 0) return;
+    Animated.spring(pillTranslateX, {
+      toValue: activeTabIndex * slotWidth,
+      useNativeDriver: true,
+      tension: 85,
+      friction: 11,
+    }).start();
+  }, [activeTabIndex, slotWidth, pillTranslateX]);
 
   // Hide floating navbar on full-screen sub-routes & AI ChatBot screen
-  if (!currentRouteName || !PRIMARY_TABS[currentRouteName]) {
+  if (!currentRouteName || activeTabIndex === -1) {
     return null;
   }
 
@@ -33,6 +55,11 @@ function FloatingCustomerTabBar({ state, descriptors, emitter, navigateToTab, na
   const assistantRoute = state.routes.find((r: any) => r.name === 'Assistant');
 
   const handleOpenChatBot = () => {
+    Animated.sequence([
+      Animated.spring(botScale, { toValue: 0.9, useNativeDriver: true, speed: 40 }),
+      Animated.spring(botScale, { toValue: 1, useNativeDriver: true, speed: 24 }),
+    ]).start();
+
     if (assistantRoute && typeof navigateToTab === 'function') {
       navigateToTab(assistantRoute.key);
     } else if (navigation?.navigate) {
@@ -45,21 +72,39 @@ function FloatingCustomerTabBar({ state, descriptors, emitter, navigateToTab, na
   return (
     <View style={[styles.floatingWrapper, { bottom: bottomOffset }]} pointerEvents="box-none">
       {/* 1st Button: Floating AI ChatBot */}
-      <TouchableOpacity
-        onPress={handleOpenChatBot}
-        activeOpacity={0.85}
-        accessibilityRole="tab"
-        accessibilityLabel="AI ChatBot"
-        style={styles.chatBotOuterRing}
-      >
-        <View style={styles.chatBotInner}>
-          <Ionicons name="sparkles" size={23} color="#FFFFFF" />
-        </View>
-      </TouchableOpacity>
+      <Animated.View style={{ transform: [{ scale: botScale }] }}>
+        <TouchableOpacity
+          onPress={handleOpenChatBot}
+          activeOpacity={0.85}
+          accessibilityRole="tab"
+          accessibilityLabel="AI ChatBot"
+          style={styles.chatBotOuterRing}
+        >
+          <View style={styles.chatBotInner}>
+            <Ionicons name="sparkles" size={23} color="#FFFFFF" />
+          </View>
+        </TouchableOpacity>
+      </Animated.View>
 
-      {/* Main Floating Pill Navbar */}
-      <View style={styles.pillBar}>
-        {(['home', 'search', 'orders', 'profile'] as const).map((routeName) => {
+      {/* Main Floating Pill Navbar with Sliding Active Indicator */}
+      <View
+        style={styles.pillBar}
+        onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
+      >
+        {slotWidth > 0 && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.slidingPill,
+              {
+                width: slotWidth,
+                transform: [{ translateX: pillTranslateX }],
+              },
+            ]}
+          />
+        )}
+
+        {TAB_ORDER.map((routeName) => {
           const routeIndex = state.routes.findIndex((r: any) => r.name === routeName);
           if (routeIndex === -1) return null;
           const route = state.routes[routeIndex];
@@ -96,7 +141,7 @@ function FloatingCustomerTabBar({ state, descriptors, emitter, navigateToTab, na
               accessibilityRole="tab"
               accessibilityState={isFocused ? { selected: true } : {}}
               accessibilityLabel={descriptor?.options?.tabBarAccessibilityLabel || meta.label}
-              style={[styles.tabPillSlot, isFocused && styles.tabPillSlotActive]}
+              style={styles.tabPillSlot}
             >
               <Ionicons
                 name={isFocused ? meta.activeIcon : meta.inactiveIcon}
@@ -125,23 +170,24 @@ export default function CustomerLayout() {
           tabBar={(props) => <FloatingCustomerTabBar {...props} />}
           screenOptions={{
             headerShown: false,
+            animation: 'shift',
           }}
         >
           <Tabs.Screen name="home" options={{ title: 'Home' }} />
           <Tabs.Screen name="search" options={{ title: 'Search' }} />
-          <Tabs.Screen name="Assistant" options={{ title: 'ChatBot' }} />
+          <Tabs.Screen name="Assistant" options={{ title: 'ChatBot', animation: 'fade' }} />
           <Tabs.Screen name="orders" options={{ title: 'Orders' }} />
           <Tabs.Screen name="profile" options={{ title: 'Account' }} />
 
           {/* Hidden sub-routes */}
-          <Tabs.Screen name="cart" options={{ href: null }} />
-          <Tabs.Screen name="restaurant/[id]" options={{ href: null }} />
-          <Tabs.Screen name="order/[id]" options={{ href: null }} />
-          <Tabs.Screen name="rate/[orderId]" options={{ href: null }} />
-          <Tabs.Screen name="support" options={{ href: null }} />
-          <Tabs.Screen name="cuisines" options={{ href: null }} />
-          <Tabs.Screen name="offers" options={{ href: null }} />
-          <Tabs.Screen name="notifications" options={{ href: null }} />
+          <Tabs.Screen name="cart" options={{ href: null, animation: 'fade' }} />
+          <Tabs.Screen name="restaurant/[id]" options={{ href: null, animation: 'fade' }} />
+          <Tabs.Screen name="order/[id]" options={{ href: null, animation: 'fade' }} />
+          <Tabs.Screen name="rate/[orderId]" options={{ href: null, animation: 'fade' }} />
+          <Tabs.Screen name="support" options={{ href: null, animation: 'fade' }} />
+          <Tabs.Screen name="cuisines" options={{ href: null, animation: 'fade' }} />
+          <Tabs.Screen name="offers" options={{ href: null, animation: 'fade' }} />
+          <Tabs.Screen name="notifications" options={{ href: null, animation: 'fade' }} />
         </Tabs>
         <ActiveOrderBar />
       </View>
@@ -194,6 +240,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 6,
+    position: 'relative',
     borderWidth: 1,
     borderColor: 'rgba(226, 232, 240, 0.9)',
     shadowColor: '#000',
@@ -201,6 +248,14 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 },
     elevation: 10,
+  },
+  slidingPill: {
+    position: 'absolute',
+    left: 6,
+    top: 6,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: '#1F242D',
   },
   tabPillSlot: {
     flex: 1,
@@ -210,9 +265,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 4,
     gap: 2,
-  },
-  tabPillSlotActive: {
-    backgroundColor: '#1F242D',
+    zIndex: 1,
   },
   tabLabel: {
     fontSize: 10.5,
