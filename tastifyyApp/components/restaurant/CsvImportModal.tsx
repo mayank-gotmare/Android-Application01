@@ -10,9 +10,108 @@ import {
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
-import { uploadMultipartWithXhr } from '../../api/axios';
+import api, { uploadMultipartWithXhr } from '../../api/axios';
 import { BrandColors } from '../../constants/theme';
 import { toast } from '../../store/popupStore';
+
+function parseCsvRow(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      fields.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
+async function importCsvViaItemEndpoints(fileUri: string): Promise<{
+  created: number;
+  skipped: number;
+  errors: string[];
+}> {
+  const fileRes = await fetch(fileUri);
+  const csvText = await fileRes.text();
+  const lines = csvText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) {
+    throw new Error('CSV must have a header row and at least one dish row.');
+  }
+
+  const catsRes = await api.get('/menu/categories');
+  const existingCats: any[] = Array.isArray(catsRes.data?.data) ? catsRes.data.data : [];
+  const categoryMap: Record<string, string> = {};
+  for (const c of existingCats) {
+    if (c?.name && c?.id) {
+      categoryMap[String(c.name).trim().toLowerCase()] = c.id;
+    }
+  }
+
+  let created = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const fields = parseCsvRow(lines[i]);
+    const [nameRaw, descRaw, priceRaw, categoryRaw, isVegRaw, prepRaw] = fields;
+    const name = (nameRaw || '').trim();
+    const description = (descRaw || '').trim();
+    const price = parseFloat((priceRaw || '').trim());
+    const categoryName = (categoryRaw || 'General').trim() || 'General';
+    const isVeg = ['true', '1', 'yes', 'veg', 'vegetarian'].includes((isVegRaw || '').trim().toLowerCase());
+    const prepTime = parseInt((prepRaw || '').trim(), 10) || undefined;
+
+    if (!name || Number.isNaN(price) || price < 0) {
+      skipped++;
+      errors.push(`Row ${i + 1}: Invalid name or price`);
+      continue;
+    }
+
+    try {
+      let categoryId = categoryMap[categoryName.toLowerCase()];
+      if (!categoryId) {
+        const createdCatRes = await api.post('/menu/categories', { name: categoryName });
+        categoryId = createdCatRes.data?.data?.id;
+        if (categoryId) {
+          categoryMap[categoryName.toLowerCase()] = categoryId;
+        }
+      }
+      if (!categoryId) {
+        skipped++;
+        errors.push(`Row ${i + 1}: Could not resolve category "${categoryName}"`);
+        continue;
+      }
+
+      await api.post('/menu/items', {
+        name,
+        description,
+        price,
+        category_id: categoryId,
+        is_veg: isVeg,
+        is_available: true,
+        ...(prepTime ? { preparation_time_mins: prepTime } : {}),
+      });
+      created++;
+    } catch (rowErr: any) {
+      skipped++;
+      errors.push(`Row ${i + 1}: ${rowErr?.response?.data?.error?.message || rowErr?.message || 'Failed to add item'}`);
+    }
+  }
+
+  return { created, skipped, errors };
+}
 
 interface Props {
   visible: boolean;
@@ -63,12 +162,47 @@ export default function CsvImportModal({ visible, onClose, onImported }: Props) 
         type: 'text/csv',
       } as any);
 
-      const response = await uploadMultipartWithXhr('/menu/bulk-import', 'POST', formData);
-      const summary = response?.data || {};
+      let summary: any = null;
+      try {
+        const response = await uploadMultipartWithXhr('/menu/bulk-import', 'POST', formData);
+        const data = response?.data || {};
+        if (data.job_id) {
+          // Poll async bulk import job until completed/failed
+          let finalJob: any = data;
+          for (let attempt = 0; attempt < 20; attempt++) {
+            if (finalJob.status === 'completed' || finalJob.status === 'failed') break;
+            await new Promise((r) => setTimeout(r, 800));
+            const pollRes = await api.get(`/menu/bulk-import/${data.job_id}`);
+            if (pollRes.data?.data) finalJob = pollRes.data.data;
+          }
+          const jobErrors = Array.isArray(finalJob.errors)
+            ? finalJob.errors.map((e: any) =>
+                typeof e === 'string' ? e : `Row ${e?.row ?? '?'}: ${e?.reason || 'Error'}`
+              )
+            : [];
+          summary = {
+            created: Number(finalJob.created_count ?? finalJob.created ?? 0),
+            skipped: Number(finalJob.failed_count ?? finalJob.skipped ?? 0),
+            errors: jobErrors,
+          };
+        } else {
+          summary = data;
+        }
+      } catch (bulkErr: any) {
+        const msg = String(bulkErr?.message || '');
+        if (msg.toLowerCase().includes('enqueue') || msg.includes('HTTP 500')) {
+          summary = await importCsvViaItemEndpoints(pickedFile.uri);
+        } else {
+          throw bulkErr;
+        }
+      }
+
       setResult(summary);
-      if (Number(summary.created || 0) > 0) {
+      if (Number(summary?.created || 0) > 0) {
         toast.success('Menu Imported', `${summary.created} dish(es) added from CSV`);
         onImported();
+      } else if (Number(summary?.skipped || 0) > 0) {
+        setErrorMsg('No dishes were imported. Check the CSV columns or row errors below.');
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'CSV import failed. Check format and retry.');

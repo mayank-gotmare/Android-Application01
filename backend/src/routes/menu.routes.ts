@@ -3,7 +3,7 @@ import { authenticate, authorizeRole } from '../middlewares/auth.js';
 import { prisma } from '../utils/prisma.js';
 import { uploadFile, deleteFile, validateFile, generateFilename, getPublicUrl } from '../services/storage.service.js';
 import { findRestaurantPartner } from '../utils/restaurantPartner.js';
-import { bumpMenuVersionAndRefresh } from '../services/menuCache.service.js';
+import { bumpMenuVersionAndRefresh, processBulkImportCsv } from '../services/menuCache.service.js';
 import { menuImportQueue } from '../jobs/queues.js';
 import multer from 'multer';
 import type { Request, Response, NextFunction } from 'express';
@@ -775,28 +775,48 @@ router.post('/bulk-import', upload.single('file'), async (req: Request, res: Res
 
     // Skip header line
     const dataLines = lines.slice(1).filter(l => l.trim());
-    const job = await prisma.bulkImportJob.create({
-      data: {
-        restaurant_id: restaurant_id as string,
-        status: 'pending',
-        total_rows: dataLines.length,
-      },
-    });
+    try {
+      const job = await prisma.bulkImportJob.create({
+        data: {
+          restaurant_id: restaurant_id as string,
+          status: 'pending',
+          total_rows: dataLines.length,
+        },
+      });
 
-    await menuImportQueue.add('bulk-import', {
-      restaurantId: restaurant_id as string,
-      csvContent: csv,
-      jobId: job.id,
-    });
+      await menuImportQueue.add('bulk-import', {
+        restaurantId: restaurant_id as string,
+        csvContent: csv,
+        jobId: job.id,
+      });
 
-    res.status(202).json({
-      success: true,
-      data: {
-        job_id: job.id,
-        status: job.status,
-        total_rows: job.total_rows,
-      },
-    });
+      res.status(202).json({
+        success: true,
+        data: {
+          job_id: job.id,
+          status: job.status,
+          total_rows: job.total_rows,
+        },
+      });
+      return;
+    } catch (queueErr: any) {
+      console.warn('Bulk import queue unavailable, processing CSV inline:', queueErr?.message || queueErr);
+      const summary = await processBulkImportCsv({
+        restaurantId: restaurant_id as string,
+        csvContent: csv,
+      });
+      res.status(200).json({
+        success: true,
+        data: {
+          status: 'completed',
+          total_rows: summary.totalRows,
+          created: summary.created.length,
+          skipped: summary.failed.length,
+          errors: summary.failed.map((f) => `Row ${f.row}: ${f.reason}`),
+        },
+      });
+      return;
+    }
   } catch (error: any) {
     console.error('Bulk import error:', error);
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to enqueue CSV import' } });
