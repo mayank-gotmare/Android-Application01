@@ -163,7 +163,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 28, fontWeight: '900', color: BrandColors.text },
   subtitle: { fontSize: 14, color: BrandColors.textMuted, marginTop: 4 },
 
-  scroll: { padding: 16, paddingBottom: 40 },
+  scroll: { padding: 16, paddingBottom: 104 },
   
   summaryContainer: { gap: 12, marginBottom: 24 },
   summaryCard: { 

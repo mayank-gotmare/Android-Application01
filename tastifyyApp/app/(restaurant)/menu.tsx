@@ -1368,7 +1368,7 @@ const styles = StyleSheet.create({
   catPillText: { fontSize: 12, fontWeight: '700', color: BrandColors.textSecondary },
   catPillTextActive: { color: BrandColors.surface, fontWeight: '800' },
 
-  scroll: { padding: 16, paddingBottom: 88 },
+  scroll: { padding: 16, paddingBottom: 104 },
   emptyWrap: { padding: 40, alignItems: 'center' },
   emptyIconCircle: {
     width: 68,

@@ -430,7 +430,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   applyBtnText: { fontSize: 12, fontWeight: '800', color: BrandColors.surface },
-  scroll: { padding: 16, paddingBottom: 40 },
+  scroll: { padding: 16, paddingBottom: 104 },
   kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
   kpiCard: {
     width: '48.4%',

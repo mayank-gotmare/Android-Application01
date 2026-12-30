@@ -713,7 +713,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scroll: { padding: 16, paddingBottom: 92 },
+  scroll: { padding: 16, paddingBottom: 108 },
 
   heroCard: {
     backgroundColor: BrandColors.surface,
