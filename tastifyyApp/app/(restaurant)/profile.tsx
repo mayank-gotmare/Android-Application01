@@ -246,7 +246,7 @@ export default function RestaurantProfileScreen() {
       <View style={styles.header}>
         <View>
           <Text style={styles.title}>Restaurant Profile</Text>
-          <Text style={styles.subtitle}>Store details, service area & partner tools</Text>
+          <Text style={styles.subtitle}>Store details & service area</Text>
         </View>
         <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
           <Ionicons name="log-out-outline" size={20} color={BrandColors.danger} />
@@ -333,77 +333,6 @@ export default function RestaurantProfileScreen() {
               trackColor={{ false: '#FCA5A5', true: '#86EFAC' }}
               thumbColor={isOpen ? BrandColors.secondaryDark : BrandColors.danger}
             />
-          </View>
-        </View>
-
-        {/* Quick Tools 2x2 Grid */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.sectionIconBadge}>
-              <Ionicons name="apps-outline" size={16} color={BrandColors.primary} />
-            </View>
-            <Text style={styles.cardTitle}>Partner Tools & Insights</Text>
-          </View>
-          <View style={styles.toolsGrid}>
-            <TouchableOpacity
-              style={styles.toolTile}
-              onPress={() => router.push('/(restaurant)/analytics')}
-              activeOpacity={0.75}
-            >
-              <View style={[styles.toolIconBox, { backgroundColor: '#EFF6FF' }]}>
-                <Ionicons name="bar-chart" size={20} color="#2563EB" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.toolLabel}>Analytics</Text>
-                <Text style={styles.toolSub}>Sales & trends</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.toolTile}
-              onPress={() => router.push('/(restaurant)/reviews')}
-              activeOpacity={0.75}
-            >
-              <View style={[styles.toolIconBox, { backgroundColor: '#FEF3C7' }]}>
-                <Ionicons name="star" size={20} color="#D97706" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.toolLabel}>Reviews</Text>
-                <Text style={styles.toolSub}>Customer ratings</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.toolTile}
-              onPress={() => router.push('/(restaurant)/coupons')}
-              activeOpacity={0.75}
-            >
-              <View style={[styles.toolIconBox, { backgroundColor: BrandColors.backgroundMuted }]}>
-                <Ionicons name="pricetag" size={20} color={BrandColors.primary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.toolLabel}>Coupons</Text>
-                <Text style={styles.toolSub}>Offers & codes</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.toolTile}
-              onPress={() => router.push('/(restaurant)/transactions')}
-              activeOpacity={0.75}
-            >
-              <View style={[styles.toolIconBox, { backgroundColor: BrandColors.secondaryLight }]}>
-                <Ionicons name="wallet" size={20} color={BrandColors.secondary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.toolLabel}>Earnings</Text>
-                <Text style={styles.toolSub}>Payout ledger</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={16} color={BrandColors.textMuted} />
-            </TouchableOpacity>
           </View>
         </View>
 

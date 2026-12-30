@@ -429,54 +429,58 @@ export default function RestaurantDashboard() {
           <Text style={styles.updatedLabel}>{lastUpdatedLabel}</Text>
         </View>
 
-        <View style={styles.kpiGrid}>
-          <View style={styles.kpiCard}>
-            <View style={styles.kpiIconRow}>
-              <Ionicons name="trending-up-outline" size={18} color={BrandColors.primary} />
+        <View style={styles.gridWrap}>
+          <View style={styles.gridRow}>
+            <View style={styles.kpiCard}>
+              <View style={styles.kpiIconRow}>
+                <Ionicons name="trending-up-outline" size={18} color={BrandColors.primary} />
+              </View>
+              <Text style={styles.kpiLabel}>Today&apos;s Sales</Text>
+              <Text style={styles.kpiValue}>₹{todayRevenue.toLocaleString('en-IN')}</Text>
+              <View style={styles.kpiBadgeGreen}>
+                <Text style={styles.kpiBadgeGreenText}>{todayOrdersCount} orders today</Text>
+              </View>
             </View>
-            <Text style={styles.kpiLabel}>Today&apos;s Sales</Text>
-            <Text style={styles.kpiValue}>₹{todayRevenue.toLocaleString('en-IN')}</Text>
-            <View style={styles.kpiBadgeGreen}>
-              <Text style={styles.kpiBadgeGreenText}>{todayOrdersCount} orders today</Text>
-            </View>
-          </View>
 
-          <View style={styles.kpiCard}>
-            <View style={styles.kpiIconRow}>
-              <Ionicons name="cart-outline" size={18} color={BrandColors.primary} />
-            </View>
-            <Text style={styles.kpiLabel}>Orders</Text>
-            <Text style={styles.kpiValue}>{todayOrdersCount}</Text>
-            <Text style={styles.kpiSubtleText} numberOfLines={1}>
-              {completedCount} Done • {orders.length} Live
-            </Text>
-          </View>
-
-          <View style={styles.kpiCard}>
-            <View style={styles.kpiIconRow}>
-              <Ionicons name="timer-outline" size={18} color={BrandColors.primary} />
-            </View>
-            <Text style={styles.kpiLabel}>Avg. Prep Time</Text>
-            <Text style={styles.kpiValue}>{effectivePrepMins} min</Text>
-            <View style={[styles.kpiBadgeGreen, busyMode && styles.kpiBadgeWarn]}>
-              <Text style={[styles.kpiBadgeGreenText, busyMode && styles.kpiBadgeWarnText]}>
-                {busyMode ? 'Busy (+15m)' : 'On Time'}
+            <View style={styles.kpiCard}>
+              <View style={styles.kpiIconRow}>
+                <Ionicons name="cart-outline" size={18} color={BrandColors.primary} />
+              </View>
+              <Text style={styles.kpiLabel}>Orders</Text>
+              <Text style={styles.kpiValue}>{todayOrdersCount}</Text>
+              <Text style={styles.kpiSubtleText} numberOfLines={1}>
+                {completedCount} Done • {orders.length} Live
               </Text>
             </View>
           </View>
 
-          <View style={styles.kpiCard}>
-            <View style={styles.kpiIconRow}>
-              <Ionicons name="star-outline" size={18} color={BrandColors.primary} />
+          <View style={styles.gridRow}>
+            <View style={styles.kpiCard}>
+              <View style={styles.kpiIconRow}>
+                <Ionicons name="timer-outline" size={18} color={BrandColors.primary} />
+              </View>
+              <Text style={styles.kpiLabel}>Avg. Prep Time</Text>
+              <Text style={styles.kpiValue}>{effectivePrepMins} min</Text>
+              <View style={[styles.kpiBadgeGreen, busyMode && styles.kpiBadgeWarn]}>
+                <Text style={[styles.kpiBadgeGreenText, busyMode && styles.kpiBadgeWarnText]}>
+                  {busyMode ? 'Busy (+15m)' : 'On Time'}
+                </Text>
+              </View>
             </View>
-            <Text style={styles.kpiLabel}>Customer Rating</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Text style={styles.kpiValue}>{ratingVal > 0 ? ratingVal.toFixed(1) : 'New'}</Text>
-              <Ionicons name="star" size={16} color="#F59E0B" />
+
+            <View style={styles.kpiCard}>
+              <View style={styles.kpiIconRow}>
+                <Ionicons name="star-outline" size={18} color={BrandColors.primary} />
+              </View>
+              <Text style={styles.kpiLabel}>Customer Rating</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Text style={styles.kpiValue}>{ratingVal > 0 ? ratingVal.toFixed(1) : 'New'}</Text>
+                <Ionicons name="star" size={16} color="#F59E0B" />
+              </View>
+              <Text style={styles.kpiSubtleText} numberOfLines={1}>
+                {reviewsCount} {reviewsCount === 1 ? 'review' : 'reviews'}
+              </Text>
             </View>
-            <Text style={styles.kpiSubtleText} numberOfLines={1}>
-              {reviewsCount} {reviewsCount === 1 ? 'review' : 'reviews'}
-            </Text>
           </View>
         </View>
 
@@ -661,63 +665,67 @@ export default function RestaurantDashboard() {
           <Text style={styles.sectionTitle}>Quick Actions</Text>
         </View>
 
-        <View style={styles.quickGrid}>
-          <TouchableOpacity
-            style={styles.quickTile}
-            onPress={() => router.push('/(restaurant)/menu')}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="clipboard-outline" size={20} color={BrandColors.textSecondary} />
-            <Text style={styles.quickTileTitle}>Menu Management</Text>
-            <View style={[styles.quickBadge, menuStats.outOfStock > 0 && styles.quickBadgeWarn]}>
-              <Text
-                style={[styles.quickBadgeText, menuStats.outOfStock > 0 && styles.quickBadgeWarnText]}
-                numberOfLines={1}
-              >
-                {menuStats.outOfStock > 0
-                  ? `${menuStats.outOfStock} Out of Stock`
-                  : `${menuStats.total} Active Items`}
+        <View style={styles.gridWrap}>
+          <View style={styles.gridRow}>
+            <TouchableOpacity
+              style={styles.quickTile}
+              onPress={() => router.push('/(restaurant)/menu')}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="clipboard-outline" size={20} color={BrandColors.textSecondary} />
+              <Text style={styles.quickTileTitle}>Menu Management</Text>
+              <View style={[styles.quickBadge, menuStats.outOfStock > 0 && styles.quickBadgeWarn]}>
+                <Text
+                  style={[styles.quickBadgeText, menuStats.outOfStock > 0 && styles.quickBadgeWarnText]}
+                  numberOfLines={1}
+                >
+                  {menuStats.outOfStock > 0
+                    ? `${menuStats.outOfStock} Out of Stock`
+                    : `${menuStats.total} Active Items`}
+                </Text>
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.quickTile}
+              onPress={() => router.push('/(restaurant)/coupons')}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="pricetag-outline" size={20} color={BrandColors.textSecondary} />
+              <Text style={styles.quickTileTitle}>Create Offer / Discount</Text>
+              <View style={styles.quickBadgeGreen}>
+                <Text style={styles.quickBadgeGreenText} numberOfLines={1}>
+                  Manage Coupons
+                </Text>
+              </View>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.gridRow}>
+            <TouchableOpacity
+              style={styles.quickTile}
+              onPress={() => router.push('/(restaurant)/reviews')}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="star-outline" size={20} color={BrandColors.textSecondary} />
+              <Text style={styles.quickTileTitle}>Customer Reviews</Text>
+              <Text style={styles.quickTileSub} numberOfLines={1}>
+                {reviewsCount} total reviews
               </Text>
-            </View>
-          </TouchableOpacity>
+            </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.quickTile}
-            onPress={() => router.push('/(restaurant)/coupons')}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="pricetag-outline" size={20} color={BrandColors.textSecondary} />
-            <Text style={styles.quickTileTitle}>Create Offer / Discount</Text>
-            <View style={styles.quickBadgeGreen}>
-              <Text style={styles.quickBadgeGreenText} numberOfLines={1}>
-                Manage Coupons
+            <TouchableOpacity
+              style={styles.quickTile}
+              onPress={() => router.push('/(restaurant)/transactions')}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="card-outline" size={20} color={BrandColors.textSecondary} />
+              <Text style={styles.quickTileTitle}>Payouts & Finances</Text>
+              <Text style={styles.quickTileSub} numberOfLines={1}>
+                View settlements
               </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.quickTile}
-            onPress={() => router.push('/(restaurant)/reviews')}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="star-outline" size={20} color={BrandColors.textSecondary} />
-            <Text style={styles.quickTileTitle}>Customer Reviews</Text>
-            <Text style={styles.quickTileSub} numberOfLines={1}>
-              {reviewsCount} total reviews
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.quickTile}
-            onPress={() => router.push('/(restaurant)/transactions')}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="card-outline" size={20} color={BrandColors.textSecondary} />
-            <Text style={styles.quickTileTitle}>Payouts & Finances</Text>
-            <Text style={styles.quickTileSub} numberOfLines={1}>
-              View settlements
-            </Text>
-          </TouchableOpacity>
+            </TouchableOpacity>
+          </View>
         </View>
       </ScrollView>
 
@@ -919,16 +927,17 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 16, fontWeight: '800', color: BrandColors.text },
   updatedLabel: { fontSize: 12, fontWeight: '500', color: BrandColors.textMuted },
 
-  kpiGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  gridWrap: {
     paddingHorizontal: 16,
-    justifyContent: 'space-between',
     gap: 10,
     marginBottom: 16,
   },
+  gridRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
   kpiCard: {
-    width: '48.5%',
+    flex: 1,
     backgroundColor: BrandColors.surface,
     borderRadius: 16,
     padding: 14,
@@ -1067,15 +1076,8 @@ const styles = StyleSheet.create({
   outlineGreenText: { fontSize: 12.5, fontWeight: '800', color: BrandColors.secondaryDark },
 
   // Quick Actions
-  quickGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    paddingHorizontal: 16,
-    justifyContent: 'space-between',
-    gap: 10,
-  },
   quickTile: {
-    width: '48.5%',
+    flex: 1,
     backgroundColor: BrandColors.surface,
     borderRadius: 16,
     padding: 14,
