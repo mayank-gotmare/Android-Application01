@@ -37,9 +37,12 @@ export async function registerAndSyncPushToken(): Promise<string | null> {
 
   try {
     if (Platform.OS === 'android') {
+      const notificationsNs = Notifications as unknown as {
+        AndroidImportance?: { MAX?: number };
+      };
       await Notifications.setNotificationChannelAsync(DEFAULT_ANDROID_CHANNEL_ID, {
         name: 'Order & Delivery Updates',
-        importance: Notifications.AndroidImportance.MAX,
+        importance: notificationsNs.AndroidImportance?.MAX ?? 5,
         vibrationPattern: [0, 250, 250, 250],
         lightColor: '#FF7900',
       });
