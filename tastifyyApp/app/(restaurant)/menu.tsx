@@ -469,7 +469,7 @@ export default function RestaurantMenuManager() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
       {/* Header */}
       <View style={styles.header}>
         <View>
@@ -1368,7 +1368,7 @@ const styles = StyleSheet.create({
   catPillText: { fontSize: 12, fontWeight: '700', color: BrandColors.textSecondary },
   catPillTextActive: { color: BrandColors.surface, fontWeight: '800' },
 
-  scroll: { padding: 16, paddingBottom: 88 },
+  scroll: { padding: 16, paddingBottom: 104 },
   emptyWrap: { padding: 40, alignItems: 'center' },
   emptyIconCircle: {
     width: 68,

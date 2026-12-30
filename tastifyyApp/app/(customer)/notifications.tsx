@@ -71,7 +71,7 @@ export default function NotificationsScreen() {
   if (!user) {
     return (
       <View style={styles.container}>
-        <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+        <StatusBar barStyle="dark-content" />
         <View style={styles.header}>
           <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
             <Ionicons name="arrow-back" size={24} color={BrandColors.text} />
@@ -94,7 +94,7 @@ export default function NotificationsScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Top Header */}
       <View style={styles.header}>

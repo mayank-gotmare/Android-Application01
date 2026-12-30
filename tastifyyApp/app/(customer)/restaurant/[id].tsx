@@ -25,7 +25,7 @@ export default function RestaurantMenu() {
   const addItem = useCartStore(state => state.addItem);
   const updateQuantity = useCartStore(state => state.updateQuantity);
 
-  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollViewRef = useRef<any>(null);
   const categoryRefs = useRef<{ [key: string]: number }>({});
 
   useEffect(() => {
@@ -107,7 +107,7 @@ export default function RestaurantMenu() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
+      <StatusBar barStyle="light-content" />
       <ScrollView 
         ref={scrollViewRef}
         contentContainerStyle={styles.scroll} 

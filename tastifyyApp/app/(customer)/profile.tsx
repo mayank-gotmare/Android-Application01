@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, ActivityIndicator, StatusBar, ImageBackground, Image } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuthStore } from '../../store/authStore';
 import { router } from 'expo-router';
@@ -18,6 +19,7 @@ import {
 import LocationModal from '../../components/LocationModal';
 
 export default function ProfileScreen() {
+  const insets = useSafeAreaInsets();
   const { user, updateUser, logout } = useAuthStore();
   const [addresses, setAddresses] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -428,19 +430,33 @@ export default function ProfileScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor={BrandColors.text} translucent={false} />
+      <StatusBar barStyle="light-content" />
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom, 16) + 96 }]}
+      >
         {/* Profile Header */}
         <ImageBackground
           source={{ uri: 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?q=80&w=600&auto=format&fit=crop' }}
-          style={styles.headerBg}
+          style={[styles.headerBg, { paddingTop: Math.max(insets.top, 14) + 8 }]}
         >
           <View style={styles.headerOverlay} />
 
           <View style={styles.headerTop}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-              <Ionicons name="arrow-back" size={24} color={BrandColors.surface} />
+            <TouchableOpacity
+              onPress={() => router.navigate('/(customer)/home')}
+              style={styles.backHomeBtn}
+              activeOpacity={0.85}
+              accessibilityLabel="Back to Home"
+            >
+              <Ionicons name="arrow-back" size={18} color={BrandColors.surface} />
+              <Ionicons name="home-outline" size={16} color={BrandColors.surface} />
+              <Text style={styles.backHomeText}>Home</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.editBtn} onPress={handleOpenEditModal} accessibilityLabel="Edit Profile">
+              <Ionicons name="pencil" size={17} color={BrandColors.surface} />
             </TouchableOpacity>
           </View>
 
@@ -457,46 +473,42 @@ export default function ProfileScreen() {
                 {uploadingPhoto ? (
                   <ActivityIndicator size="small" color="#FFF" />
                 ) : (
-                  <Ionicons name="camera" size={14} color="#FFF" />
+                  <Ionicons name="camera" size={13} color="#FFF" />
                 )}
               </View>
             </TouchableOpacity>
 
             <View style={styles.headerInfoText}>
-              <Text style={styles.name}>{user?.name || 'Guest User'}</Text>
-              <Text style={styles.email}>{user?.email || user?.phone || 'Login to view profile'}</Text>
+              <Text style={styles.name} numberOfLines={1}>{user?.name || 'Guest User'}</Text>
+              <Text style={styles.email} numberOfLines={1}>{user?.email || user?.phone || 'Login to view profile'}</Text>
             </View>
-
-            <TouchableOpacity style={styles.editBtn} onPress={handleOpenEditModal}>
-              <Ionicons name="pencil" size={16} color={BrandColors.surface} />
-            </TouchableOpacity>
           </View>
         </ImageBackground>
 
         {/* Quick Links */}
         <View style={styles.quickLinksCard}>
           <TouchableOpacity style={styles.quickLinkItem} onPress={() => router.push('/(customer)/orders')}>
-            <View style={[styles.quickLinkIcon, { backgroundColor: BrandColors.background }]}>
-              <Ionicons name="receipt" size={24} color={BrandColors.primary} />
+            <View style={[styles.quickLinkIcon, { backgroundColor: BrandColors.primaryLight }]}>
+              <Ionicons name="receipt-outline" size={22} color={BrandColors.primary} />
             </View>
             <Text style={styles.quickLinkText}>Orders</Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.quickLinkItem} onPress={() => router.push('/(customer)/offers' as any)}>
             <View style={[styles.quickLinkIcon, { backgroundColor: BrandColors.primaryLight }]}>
-              <Ionicons name="gift-outline" size={24} color={BrandColors.primary} />
+              <Ionicons name="gift-outline" size={22} color={BrandColors.primary} />
             </View>
             <Text style={styles.quickLinkText}>Offers</Text>
           </TouchableOpacity>
           <TouchableOpacity style={styles.quickLinkItem} onPress={() => router.push('/(customer)/support')}>
             <View style={[styles.quickLinkIcon, { backgroundColor: BrandColors.secondaryLight }]}>
-              <Ionicons name="help-buoy-outline" size={24} color={BrandColors.secondaryDark} />
+              <Ionicons name="help-buoy-outline" size={22} color={BrandColors.secondaryDark} />
             </View>
             <Text style={styles.quickLinkText}>Support</Text>
           </TouchableOpacity>
         </View>
 
         {/* Addresses Section */}
-        <View style={styles.section}>
+        <View style={styles.cardSection}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Saved Addresses</Text>
             <TouchableOpacity onPress={handleOpenAddModal} style={styles.addBtnWrap}>
@@ -506,7 +518,7 @@ export default function ProfileScreen() {
           </View>
 
           <View style={styles.activeDeliveryBanner}>
-            <Ionicons name="navigate-circle" size={20} color={BrandColors.primary} />
+            <Ionicons name="navigate-circle" size={22} color={BrandColors.primary} />
             <View style={{ flex: 1 }}>
               <Text style={styles.activeDeliveryCaption}>ACTIVE DELIVERY LOCATION</Text>
               <Text style={styles.activeDeliveryText} numberOfLines={2}>
@@ -518,7 +530,7 @@ export default function ProfileScreen() {
               style={styles.activeDeliveryBtn}
               onPress={() => setDeliveryPickerVisible(true)}
             >
-              <Text style={styles.activeDeliveryBtnText}>GPS / Pin</Text>
+              <Text style={styles.activeDeliveryBtnText}>Change</Text>
             </TouchableOpacity>
           </View>
 
@@ -526,7 +538,7 @@ export default function ProfileScreen() {
             <ActivityIndicator color={BrandColors.primary} style={{ marginVertical: 20 }} />
           ) : addresses.length === 0 ? (
             <View style={styles.emptyState}>
-              <Ionicons name="location-outline" size={40} color={BrandColors.border} />
+              <Ionicons name="location-outline" size={36} color={BrandColors.border} />
               <Text style={styles.emptyText}>No saved addresses found.</Text>
             </View>
           ) : (
@@ -537,17 +549,17 @@ export default function ProfileScreen() {
                     <View style={styles.labelWrap}>
                       <Ionicons
                         name={address.label.toLowerCase() === 'home' ? 'home' : address.label.toLowerCase() === 'work' ? 'briefcase' : 'location'}
-                        size={18}
+                        size={16}
                         color={address.is_default ? BrandColors.primary : BrandColors.textSecondary}
                       />
                       <Text style={[styles.addressLabel, address.is_default && { color: BrandColors.primary }]}>{address.label}</Text>
                     </View>
                     <TouchableOpacity onPress={() => handleDeleteAddress(address.id)} style={styles.deleteBtn}>
-                      <Ionicons name="trash-outline" size={18} color="#FF4444" />
+                      <Ionicons name="trash-outline" size={17} color="#FF4444" />
                     </TouchableOpacity>
                   </View>
                   <Text style={styles.addressLine} numberOfLines={2}>{address.address_line}</Text>
-                  <Text style={styles.addressCity}>{address.city}, {address.state} {address.pincode}</Text>
+                  <Text style={styles.addressCity} numberOfLines={1}>{address.city}, {address.state} {address.pincode}</Text>
 
                   <View style={styles.addressFooter}>
                     {address.is_default ? (
@@ -568,26 +580,26 @@ export default function ProfileScreen() {
         </View>
 
         {/* Settings / Other */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Account Settings</Text>
+        <View style={styles.cardSection}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Account Settings</Text>
+          </View>
           {renderSettingOption('person-outline', 'Edit Profile', 'Update your name and contact details', handleOpenEditModal)}
           {user?.profile_photo_url && renderSettingOption('trash-outline', 'Remove Profile Photo', 'Delete your current photo', handleDeletePhoto)}
           {renderSettingOption('help-buoy-outline', 'Help & Support', 'Get help with your past orders', () => router.push('/(customer)/support'))}
         </View>
 
         {user ? (
-          <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+          <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
             <Ionicons name="log-out-outline" size={20} color="#FF4444" />
             <Text style={styles.logoutText}>Log Out</Text>
           </TouchableOpacity>
         ) : (
-          <TouchableOpacity style={[styles.logoutBtn, { borderColor: BrandColors.primary }]} onPress={() => router.push('/(auth)/login')}>
+          <TouchableOpacity style={[styles.logoutBtn, { borderColor: BrandColors.primary }]} onPress={() => router.push('/(auth)/login')} activeOpacity={0.8}>
             <Ionicons name="log-in-outline" size={20} color={BrandColors.primary} />
             <Text style={[styles.logoutText, { color: BrandColors.primary }]}>Sign In / Create Account</Text>
           </TouchableOpacity>
         )}
-
-        <View style={{ height: 40 }} />
       </ScrollView>
 
       {/* Edit Profile Modal */}
@@ -805,35 +817,75 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: BrandColors.background },
   scroll: { flexGrow: 1 },
 
-  headerBg: { width: '100%', paddingTop: 20, paddingBottom: 30, overflow: 'hidden', borderBottomLeftRadius: 30, borderBottomRightRadius: 30 },
-  headerOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.65)' },
-  headerTop: { flexDirection: 'row', paddingHorizontal: 20, paddingTop: 10, paddingBottom: 20 },
-  backBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
+  headerBg: { width: '100%', paddingBottom: 38, overflow: 'hidden', borderBottomLeftRadius: 28, borderBottomRightRadius: 28 },
+  headerOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(19, 26, 38, 0.72)' },
+  headerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 16 },
+  backHomeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+  },
+  backHomeText: { fontSize: 13, fontWeight: '800', color: BrandColors.surface },
 
-  profileInfoWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, paddingTop: 10 },
+  profileInfoWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 4 },
   avatarWrap: { position: 'relative', marginRight: 16 },
-  avatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: BrandColors.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: BrandColors.surface, shadowColor: BrandColors.primary, shadowOpacity: 0.5, shadowRadius: 10, elevation: 8 },
-  avatarImage: { width: 72, height: 72, borderRadius: 36, borderWidth: 3, borderColor: BrandColors.surface },
-  avatarText: { color: BrandColors.surface, fontSize: 28, fontWeight: '900' },
-  cameraBadge: { position: 'absolute', bottom: -2, right: -2, backgroundColor: BrandColors.primary, width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: BrandColors.surface, elevation: 4 },
+  avatar: { width: 68, height: 68, borderRadius: 34, backgroundColor: BrandColors.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 2.5, borderColor: BrandColors.surface, shadowColor: BrandColors.primary, shadowOpacity: 0.45, shadowRadius: 10, elevation: 6 },
+  avatarImage: { width: 68, height: 68, borderRadius: 34, borderWidth: 2.5, borderColor: BrandColors.surface },
+  avatarText: { color: BrandColors.surface, fontSize: 26, fontWeight: '900' },
+  cameraBadge: { position: 'absolute', bottom: -2, right: -2, backgroundColor: BrandColors.primary, width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: BrandColors.surface, elevation: 4 },
   headerInfoText: { flex: 1 },
-  name: { fontSize: 24, fontWeight: '900', color: BrandColors.surface, marginBottom: 4 },
-  email: { fontSize: 14, color: 'rgba(255,255,255,0.8)', fontWeight: '500' },
-  editBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
+  name: { fontSize: 22, fontWeight: '900', color: BrandColors.surface, marginBottom: 3 },
+  email: { fontSize: 13, color: 'rgba(255,255,255,0.85)', fontWeight: '500' },
+  editBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' },
 
-  quickLinksCard: { flexDirection: 'row', backgroundColor: BrandColors.surface, marginHorizontal: 20, marginTop: -20, borderRadius: 20, padding: 20, justifyContent: 'space-around', shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 10, elevation: 5 },
-  quickLinkItem: { alignItems: 'center' },
-  quickLinkIcon: { width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  quickLinkText: { fontSize: 13, fontWeight: '700', color: BrandColors.textSecondary },
+  quickLinksCard: {
+    flexDirection: 'row',
+    backgroundColor: BrandColors.surface,
+    marginHorizontal: 16,
+    marginTop: -22,
+    borderRadius: 20,
+    paddingVertical: 16,
+    paddingHorizontal: 12,
+    justifyContent: 'space-around',
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  quickLinkItem: { alignItems: 'center', flex: 1 },
+  quickLinkIcon: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', marginBottom: 6 },
+  quickLinkText: { fontSize: 12.5, fontWeight: '700', color: BrandColors.text },
 
-  section: { backgroundColor: BrandColors.surface, marginTop: 20, paddingVertical: 24, shadowColor: '#000', shadowOpacity: 0.02, shadowRadius: 8, elevation: 2 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginBottom: 16 },
-  sectionTitle: { fontSize: 18, fontWeight: '900', color: BrandColors.text },
-  addBtnWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, backgroundColor: BrandColors.background, borderRadius: 8 },
-  addBtnText: { color: BrandColors.primary, fontWeight: '800', fontSize: 13, marginLeft: 4 },
-  activeDeliveryBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 20, marginBottom: 14, padding: 12, borderRadius: 14, backgroundColor: BrandColors.background, borderWidth: 1, borderColor: BrandColors.border },
+  cardSection: {
+    backgroundColor: BrandColors.surface,
+    marginHorizontal: 16,
+    marginTop: 14,
+    borderRadius: 20,
+    paddingTop: 18,
+    paddingBottom: 14,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 2,
+    overflow: 'hidden',
+  },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, marginBottom: 12 },
+  sectionTitle: { fontSize: 17, fontWeight: '800', color: BrandColors.text },
+  addBtnWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 6, backgroundColor: BrandColors.primaryLight, borderRadius: 10 },
+  addBtnText: { color: BrandColors.primaryDark, fontWeight: '800', fontSize: 12.5, marginLeft: 4 },
+  activeDeliveryBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 14, padding: 12, borderRadius: 14, backgroundColor: BrandColors.background, borderWidth: 1, borderColor: BrandColors.border },
   activeDeliveryCaption: { fontSize: 10, fontWeight: '800', color: BrandColors.primaryDark, letterSpacing: 0.4 },
-  activeDeliveryText: { fontSize: 13, fontWeight: '600', color: BrandColors.text, marginTop: 2 },
+  activeDeliveryText: { fontSize: 12.5, fontWeight: '600', color: BrandColors.text, marginTop: 2 },
   activeDeliveryBtn: { backgroundColor: BrandColors.primaryLight, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 },
   activeDeliveryBtnText: { fontSize: 12, fontWeight: '800', color: BrandColors.primaryDark },
   gpsActionRow: { flexDirection: 'row', gap: 8, marginBottom: 16 },
@@ -845,36 +897,36 @@ const styles = StyleSheet.create({
   applyPinBtn: { backgroundColor: BrandColors.primary, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 16, alignItems: 'center', justifyContent: 'center' },
   applyPinBtnText: { color: BrandColors.surface, fontSize: 13, fontWeight: '800' },
 
-  emptyState: { padding: 40, alignItems: 'center' },
-  emptyText: { color: BrandColors.textMuted, fontSize: 15, marginTop: 12, fontWeight: '500' },
+  emptyState: { paddingVertical: 26, paddingHorizontal: 16, alignItems: 'center' },
+  emptyText: { color: BrandColors.textMuted, fontSize: 14, marginTop: 8, fontWeight: '500' },
 
-  addressScroll: { paddingHorizontal: 20, paddingBottom: 10 },
-  addressCard: { width: 260, borderWidth: 1, borderColor: BrandColors.border, borderRadius: 16, padding: 16, marginRight: 16, backgroundColor: BrandColors.surface, shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 6, elevation: 2 },
+  addressScroll: { paddingHorizontal: 16, paddingBottom: 4 },
+  addressCard: { width: 248, borderWidth: 1, borderColor: BrandColors.border, borderRadius: 16, padding: 14, marginRight: 12, backgroundColor: BrandColors.surface },
   addressCardDefault: { borderColor: BrandColors.primary, backgroundColor: BrandColors.background },
-  addressHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  addressHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   labelWrap: { flexDirection: 'row', alignItems: 'center' },
-  addressLabel: { fontSize: 15, fontWeight: '800', color: BrandColors.text, marginLeft: 8 },
+  addressLabel: { fontSize: 14, fontWeight: '800', color: BrandColors.text, marginLeft: 6 },
   deleteBtn: { padding: 4 },
-  addressLine: { fontSize: 14, color: BrandColors.text, marginBottom: 4, lineHeight: 22, fontWeight: '500' },
-  addressCity: { fontSize: 13, color: BrandColors.textMuted, marginBottom: 16 },
-  addressFooter: { borderTopWidth: 1, borderTopColor: BrandColors.background, paddingTop: 12, marginTop: 'auto' },
+  addressLine: { fontSize: 13, color: BrandColors.text, marginBottom: 4, lineHeight: 19, fontWeight: '500' },
+  addressCity: { fontSize: 12, color: BrandColors.textMuted, marginBottom: 12 },
+  addressFooter: { borderTopWidth: 1, borderTopColor: BrandColors.backgroundMuted, paddingTop: 10, marginTop: 'auto' },
   setDefaultBtn: { alignSelf: 'flex-start' },
-  setDefaultText: { color: BrandColors.textMuted, fontSize: 13, fontWeight: '700' },
+  setDefaultText: { color: BrandColors.textMuted, fontSize: 12.5, fontWeight: '700' },
   defaultBadge: { flexDirection: 'row', alignItems: 'center' },
-  defaultBadgeText: { color: BrandColors.primary, fontSize: 13, fontWeight: '800' },
+  defaultBadgeText: { color: BrandColors.primary, fontSize: 12.5, fontWeight: '800' },
 
-  settingRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 16, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: BrandColors.background },
-  settingIconWrap: { width: 40, height: 40, borderRadius: 20, backgroundColor: BrandColors.background, alignItems: 'center', justifyContent: 'center', marginRight: 16 },
+  settingRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 16, borderTopWidth: 1, borderTopColor: BrandColors.backgroundMuted },
+  settingIconWrap: { width: 38, height: 38, borderRadius: 19, backgroundColor: BrandColors.background, alignItems: 'center', justifyContent: 'center', marginRight: 14 },
   settingTextWrap: { flex: 1 },
-  settingTitle: { fontSize: 16, fontWeight: '700', color: BrandColors.text, marginBottom: 2 },
-  settingSub: { fontSize: 13, color: BrandColors.textMuted },
+  settingTitle: { fontSize: 15, fontWeight: '700', color: BrandColors.text, marginBottom: 2 },
+  settingSub: { fontSize: 12.5, color: BrandColors.textMuted },
 
   logoutBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    backgroundColor: BrandColors.surface, marginHorizontal: 20, marginTop: 24, padding: 16, borderRadius: 16,
-    borderWidth: 1, borderColor: '#FFE5E5'
+    backgroundColor: BrandColors.surface, marginHorizontal: 16, marginTop: 16, padding: 15, borderRadius: 16,
+    borderWidth: 1, borderColor: '#FECACA'
   },
-  logoutText: { color: '#FF4444', fontSize: 16, fontWeight: '800', marginLeft: 8 },
+  logoutText: { color: '#FF4444', fontSize: 15, fontWeight: '800', marginLeft: 8 },
 
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   modalContent: { backgroundColor: BrandColors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, maxHeight: '85%' },

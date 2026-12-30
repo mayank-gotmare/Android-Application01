@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Modal, TextInput, StatusBar, Image, NativeModules } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
 import api from '../../api/axios';
 import { useCartStore } from '../../store/cartStore';
@@ -29,14 +30,21 @@ function getRazorpayCheckout() {
 }
 
 export default function CartScreen() {
+  const insets = useSafeAreaInsets();
   const { user } = useAuthStore();
   const [loading, setLoading] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'card'>('cod');
+  const [paymentSheetVisible, setPaymentSheetVisible] = useState(false);
   const [launchSettings, setLaunchSettings] = useState<any>(null);
   const [addresses, setAddresses] = useState<any[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [addressModalVisible, setAddressModalVisible] = useState(false);
   const [locationModalVisible, setLocationModalVisible] = useState(false);
+  const [selectedInstructions, setSelectedInstructions] = useState<string[]>([]);
+  const [selectedTip, setSelectedTip] = useState<number>(0);
+  const [customTipInput, setCustomTipInput] = useState('');
+  const [showCustomTip, setShowCustomTip] = useState(false);
+  const [couponExpanded, setCouponExpanded] = useState(false);
 
   const cartItems = useCartStore(state => state.items);
   const restaurantId = useCartStore(state => state.restaurantId);
@@ -376,6 +384,12 @@ export default function CartScreen() {
         // Fallback to server-side order pricing if quote endpoint is unreachable
       }
 
+      const specialParts = [
+        ...selectedInstructions,
+        ...(selectedTip > 0 ? [`Cash tip for rider: ₹${selectedTip}`] : []),
+      ];
+      const specialInstructionsText = specialParts.length > 0 ? specialParts.join(' • ') : undefined;
+
       const res = await api.post(
         '/orders',
         {
@@ -388,6 +402,7 @@ export default function CartScreen() {
           delivery_address_id: activeAddressId,
           confirm_address: true,
           coupon_code: appliedCouponCode,
+          ...(specialInstructionsText ? { special_instructions: specialInstructionsText } : {}),
         },
         {
           headers: { 'Idempotency-Key': idempotencyKey },
@@ -575,7 +590,7 @@ export default function CartScreen() {
   if (cartItems.length === 0) {
     return (
       <View style={[styles.container, styles.center]}>
-        <StatusBar barStyle="dark-content" backgroundColor={BrandColors.background} />
+        <StatusBar barStyle="dark-content" />
         <View style={styles.emptyIconWrap}>
           <Image source={{ uri: 'https://cdn-icons-png.flaticon.com/512/3081/3081840.png' }} style={styles.emptyIconImage} />
         </View>
@@ -588,112 +603,132 @@ export default function CartScreen() {
     );
   }
 
+  const totalItemCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const selectedAddressObj = selectedAddressId
+    ? addresses.find((a) => a.id === selectedAddressId)
+    : null;
+  const activeAddressLabel = selectedAddressObj?.label
+    ? String(selectedAddressObj.label).charAt(0).toUpperCase() + String(selectedAddressObj.label).slice(1)
+    : selectedZone?.name || 'Home';
+  const activeAddressLine = selectedAddressObj
+    ? [selectedAddressObj.address_line, selectedAddressObj.city, selectedAddressObj.pincode].filter(Boolean).join(', ')
+    : coords
+    ? [fullAddress || shortName || 'Current GPS Location', pincode].filter(Boolean).join(' • ')
+    : 'Select delivery address';
+
+  const deliverySavings = deliveryFee === 0 ? 20 : 0;
+  const totalSavings = deliverySavings + discountAmount;
+  const onlineAvailable =
+    launchSettings?.onlinePaymentEnabled !== false && launchSettings?.razorpayConfigured !== false;
+
+  const toggleInstruction = (label: string) => {
+    setSelectedInstructions((prev) =>
+      prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label]
+    );
+  };
+
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
+
+      {/* Top Header */}
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={BrandColors.text} />
+        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} hitSlop={8}>
+          <Ionicons name="arrow-back" size={22} color={BrandColors.text} />
         </TouchableOpacity>
         <Text style={styles.title}>Review Order</Text>
+        <TouchableOpacity
+          style={styles.headerSearchBtn}
+          onPress={() => router.push('/(customer)/search')}
+          hitSlop={8}
+        >
+          <Ionicons name="search-outline" size={20} color={BrandColors.text} />
+        </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <View style={styles.addressCard}>
-          <View style={styles.cardHeaderRow}>
-            <Ionicons name="location" size={20} color={BrandColors.primary} />
-            <Text style={styles.billTitle}>Delivery Address</Text>
-          </View>
-          {selectedAddressId ? (
-            <View style={styles.addressBox}>
-              <View style={styles.addressTextWrap}>
-                <Text style={styles.addressText} numberOfLines={2}>
-                  {addresses.find(a => a.id === selectedAddressId)?.address_line},{' '}
-                  {addresses.find(a => a.id === selectedAddressId)?.city}
-                  {addresses.find(a => a.id === selectedAddressId)?.pincode ? ` - ${addresses.find(a => a.id === selectedAddressId)?.pincode}` : ''}
-                </Text>
-              </View>
-              <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => setAddressModalVisible(true)}>
-                <Text style={styles.changeAddressBtn}>CHANGE</Text>
-              </TouchableOpacity>
-            </View>
-          ) : coords ? (
-            <View style={styles.addressBox}>
-              <View style={styles.addressTextWrap}>
-                <Text style={[styles.addressText, { color: BrandColors.secondaryDark }]} numberOfLines={2}>
-                  📍 GPS: {fullAddress || shortName || 'Current Location'}
-                  {pincode ? ` - ${pincode}` : ''}
-                </Text>
-              </View>
-              <TouchableOpacity style={styles.changeAddressBtnWrap} onPress={() => setAddressModalVisible(true)}>
-                <Text style={styles.changeAddressBtn}>CHANGE</Text>
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <View style={{ gap: 8 }}>
-              <TouchableOpacity
-                style={styles.addAddressBtn}
-                onPress={async () => {
-                  const ok = await detectLiveLocation(true);
-                  if (ok) {
-                    await syncCartDeliveryAddress(true);
-                    toast.success('GPS Detected 📍', 'Delivery address set automatically');
-                  } else {
-                    setLocationModalVisible(true);
-                  }
-                }}
-                disabled={isLocating}
-              >
-                {isLocating ? (
-                  <ActivityIndicator size="small" color={BrandColors.primary} style={{ marginRight: 8 }} />
-                ) : (
-                  <Ionicons name="navigate-circle-outline" size={20} color={BrandColors.primary} style={{ marginRight: 8 }} />
-                )}
-                <Text style={styles.addAddressBtnText}>
-                  {isLocating ? 'Detecting GPS Address...' : 'Use Current GPS Location'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.addAddressBtn, { borderStyle: 'solid' }]} onPress={() => setLocationModalVisible(true)}>
-                <Ionicons name="location-outline" size={20} color={BrandColors.textSecondary} style={{ marginRight: 8 }} />
-                <Text style={[styles.addAddressBtnText, { color: BrandColors.textSecondary }]}>Pick Area or Enter Pincode</Text>
-              </TouchableOpacity>
-            </View>
-          )}
+        {/* Customer Contact Strip */}
+        <View style={styles.customerStrip}>
+          <Text style={styles.customerStripText} numberOfLines={1}>
+            {user
+              ? `Order for ${user.name}${user.phone ? `, ${user.phone}` : ''}`
+              : 'Guest Checkout • Sign in to save order history'}
+          </Text>
+          <TouchableOpacity
+            onPress={() => (user ? router.push('/(customer)/profile') : router.push('/(auth)/login'))}
+          >
+            <Text style={styles.changeLinkText}>{user ? 'Change' : 'Sign In'}</Text>
+          </TouchableOpacity>
         </View>
 
-        <View style={styles.itemsCard}>
-          <View style={styles.cardHeaderRow}>
-            <Ionicons name="restaurant" size={20} color={BrandColors.text} />
-            <Text style={styles.billTitle}>Order Summary</Text>
+        {/* Delivery ETA & Order Items Card */}
+        <View style={styles.sectionCard}>
+          <View style={styles.etaRow}>
+            <View style={styles.etaIconBadge}>
+              <Ionicons name="time-outline" size={20} color={BrandColors.secondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.etaTitle}>
+                {deliveryFee === 0 ? 'Free delivery in 25–30 mins' : 'Delivery in 25–30 mins'}
+              </Text>
+              <Text style={styles.etaSub}>
+                Shipment of {totalItemCount} {totalItemCount === 1 ? 'item' : 'items'}
+              </Text>
+            </View>
           </View>
+
           {cartItems.map((item, index) => (
             <View key={item.menu_item_id} style={[styles.itemRow, index > 0 && styles.itemBorder]}>
+              <Image
+                source={{
+                  uri:
+                    item.image_url ||
+                    'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=200&auto=format&fit=crop&q=80',
+                }}
+                style={styles.itemThumb}
+              />
               <View style={styles.itemInfo}>
-                <Text style={styles.itemName} numberOfLines={2}>{item.name}</Text>
-                <Text style={styles.itemPrice}>₹{item.price.toFixed(2)}</Text>
+                <Text style={styles.itemName} numberOfLines={2}>
+                  {item.name}
+                </Text>
+                <Text style={styles.itemUnitMeta}>₹{item.price.toFixed(0)} per item</Text>
               </View>
-              <View style={styles.qtyControl}>
-                <TouchableOpacity style={styles.qtyBtn} onPress={() => updateQuantity(item.menu_item_id, -1)}>
-                  <Text style={styles.qtyBtnText}>-</Text>
-                </TouchableOpacity>
-                <Text style={styles.qtyText}>{item.quantity}</Text>
-                <TouchableOpacity style={styles.qtyBtn} onPress={() => updateQuantity(item.menu_item_id, 1)}>
-                  <Text style={styles.qtyBtnText}>+</Text>
-                </TouchableOpacity>
+
+              <View style={styles.itemRightCol}>
+                <View style={styles.qtyControl}>
+                  <TouchableOpacity style={styles.qtyBtn} onPress={() => updateQuantity(item.menu_item_id, -1)}>
+                    <Text style={styles.qtyBtnText}>−</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.qtyText}>{item.quantity}</Text>
+                  <TouchableOpacity style={styles.qtyBtn} onPress={() => updateQuantity(item.menu_item_id, 1)}>
+                    <Text style={styles.qtyBtnText}>+</Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.itemLinePrice}>₹{(item.price * item.quantity).toFixed(0)}</Text>
               </View>
             </View>
           ))}
+
           <TouchableOpacity style={styles.addMoreBtn} onPress={() => router.back()}>
-            <Ionicons name="add" size={16} color={BrandColors.primary} />
+            <Ionicons name="add-circle-outline" size={17} color={BrandColors.primary} />
             <Text style={styles.addMoreText}>Add more items</Text>
           </TouchableOpacity>
         </View>
 
-        <View style={styles.couponCard}>
-          <View style={styles.cardHeaderRow}>
-            <Ionicons name="pricetag" size={20} color={BrandColors.text} />
-            <Text style={styles.billTitle}>Offers & Benefits</Text>
-          </View>
+        {/* Offers, Free Delivery & Coupons Card */}
+        <View style={styles.sectionCard}>
+          {deliveryFee === 0 && (
+            <View style={styles.freeDeliveryBanner}>
+              <View style={styles.freeDeliveryIcon}>
+                <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.freeDeliveryTitle}>Yay! You got FREE Delivery</Text>
+                <Text style={styles.freeDeliverySub}>No minimum order coupon needed</Text>
+              </View>
+            </View>
+          )}
+
           {appliedCouponCode ? (
             <View style={styles.appliedCouponBox}>
               <View style={{ flex: 1 }}>
@@ -705,132 +740,369 @@ export default function CartScreen() {
               </TouchableOpacity>
             </View>
           ) : (
-            <View>
-              <View style={styles.couponInputRow}>
-                <TextInput
-                  style={styles.couponInput}
-                  placeholder="Enter coupon code"
-                  value={couponCode}
-                  onChangeText={setCouponCode}
-                  autoCapitalize="characters"
-                  placeholderTextColor={BrandColors.textMuted}
+            <>
+              <TouchableOpacity
+                style={styles.couponToggleRow}
+                onPress={() => setCouponExpanded((prev) => !prev)}
+                activeOpacity={0.75}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <MaterialCommunityIcons name="ticket-percent-outline" size={20} color={BrandColors.primary} />
+                  <Text style={styles.couponToggleText}>Apply coupon or view offers</Text>
+                </View>
+                <Ionicons
+                  name={couponExpanded ? 'chevron-up' : 'chevron-forward'}
+                  size={18}
+                  color={BrandColors.textMuted}
                 />
-                <TouchableOpacity
-                  style={[styles.applyCouponBtn, applyingCoupon && styles.disabledBtn]}
-                  onPress={handleApplyCoupon}
-                  disabled={applyingCoupon || !couponCode}
-                >
-                  {applyingCoupon ? <ActivityIndicator color={BrandColors.surface} size="small" /> : <Text style={styles.applyCouponBtnText}>APPLY</Text>}
-                </TouchableOpacity>
-              </View>
-              {couponError ? <Text style={styles.couponErrorText}>{couponError}</Text> : null}
-            </View>
+              </TouchableOpacity>
+
+              {couponExpanded && (
+                <View style={{ marginTop: 12 }}>
+                  <View style={styles.couponInputRow}>
+                    <TextInput
+                      style={styles.couponInput}
+                      placeholder="Enter coupon code"
+                      value={couponCode}
+                      onChangeText={setCouponCode}
+                      autoCapitalize="characters"
+                      placeholderTextColor={BrandColors.textMuted}
+                    />
+                    <TouchableOpacity
+                      style={[styles.applyCouponBtn, (applyingCoupon || !couponCode) && styles.disabledBtn]}
+                      onPress={handleApplyCoupon}
+                      disabled={applyingCoupon || !couponCode}
+                    >
+                      {applyingCoupon ? (
+                        <ActivityIndicator color={BrandColors.surface} size="small" />
+                      ) : (
+                        <Text style={styles.applyCouponBtnText}>APPLY</Text>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                  {couponError ? <Text style={styles.couponErrorText}>{couponError}</Text> : null}
+                  <TouchableOpacity
+                    style={styles.seeOffersLink}
+                    onPress={() => router.push('/(customer)/offers')}
+                  >
+                    <Text style={styles.seeOffersLinkText}>Browse available offers ▸</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </>
           )}
         </View>
 
-        <View style={styles.billCard}>
-          <Text style={styles.billTitle}>Bill Details</Text>
+        {/* Bill Details Card */}
+        <View style={styles.sectionCard}>
+          <Text style={styles.cardTitle}>Bill details</Text>
 
           {launchSettings?.launchDayActive && (
             <View style={styles.launchOffer}>
-              <Text style={styles.launchOfferTitle}>🎉 LAUNCH DAY OFFER</Text>
-              <Text style={styles.launchOfferText}>FREE DELIVERY TODAY</Text>
-              <Text style={styles.launchOfferText}>Online Payment: Currently Unavailable</Text>
-              <Text style={styles.launchOfferText}>Available Payment: Cash on Delivery</Text>
+              <Text style={styles.launchOfferTitle}>LAUNCH DAY OFFER</Text>
+              <Text style={styles.launchOfferText}>Free Delivery Active Today</Text>
             </View>
           )}
 
           <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Item Total</Text>
+            <View style={styles.billLabelRow}>
+              <Ionicons name="receipt-outline" size={15} color={BrandColors.textSecondary} />
+              <Text style={styles.billLabel}>Items total</Text>
+            </View>
             <Text style={styles.billValue}>₹{itemTotal.toFixed(2)}</Text>
           </View>
 
           <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Delivery Fee</Text>
-            <Text style={styles.billValue}>₹{deliveryFee.toFixed(2)}</Text>
+            <View style={styles.billLabelRow}>
+              <Ionicons name="bicycle-outline" size={15} color={BrandColors.textSecondary} />
+              <Text style={styles.billLabel}>Delivery charge</Text>
+            </View>
+            {deliveryFee === 0 ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={styles.strikePrice}>₹20</Text>
+                <Text style={styles.freeGreenText}>FREE</Text>
+              </View>
+            ) : (
+              <Text style={styles.billValue}>₹{deliveryFee.toFixed(2)}</Text>
+            )}
           </View>
 
           <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Platform Fee</Text>
+            <View style={styles.billLabelRow}>
+              <Ionicons name="bag-handle-outline" size={15} color={BrandColors.textSecondary} />
+              <Text style={styles.billLabel}>Platform & handling fee</Text>
+            </View>
             <Text style={styles.billValue}>₹{platformFee.toFixed(2)}</Text>
           </View>
 
           <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Taxes (2%)</Text>
+            <View style={styles.billLabelRow}>
+              <Ionicons name="document-text-outline" size={15} color={BrandColors.textSecondary} />
+              <Text style={styles.billLabel}>Taxes (2%)</Text>
+            </View>
             <Text style={styles.billValue}>₹{taxAmount.toFixed(2)}</Text>
           </View>
 
           {discountAmount > 0 && (
             <View style={styles.billRow}>
-              <Text style={styles.billLabelDiscount}>Discount applied</Text>
+              <View style={styles.billLabelRow}>
+                <Ionicons name="pricetag-outline" size={15} color={BrandColors.secondaryDark} />
+                <Text style={styles.billLabelDiscount}>Coupon discount</Text>
+              </View>
               <Text style={styles.billValueDiscount}>- ₹{discountAmount.toFixed(2)}</Text>
             </View>
           )}
 
           <View style={styles.totalRow}>
-            <Text style={styles.totalLabel}>To Pay</Text>
+            <Text style={styles.totalLabel}>Grand total</Text>
             <Text style={styles.totalValue}>₹{finalTotal.toFixed(2)}</Text>
+          </View>
+
+          {totalSavings > 0 && (
+            <View style={styles.savingsBanner}>
+              <View>
+                <Text style={styles.savingsTitle}>Your total savings</Text>
+                <Text style={styles.savingsSub}>
+                  {deliveryFee === 0 ? 'Includes ₹20 saved via free delivery' : 'Coupon savings applied'}
+                </Text>
+              </View>
+              <Text style={styles.savingsAmount}>₹{totalSavings.toFixed(0)}</Text>
+            </View>
+          )}
+        </View>
+
+        {/* Delivery Instructions Card */}
+        <View style={styles.sectionCard}>
+          <Text style={styles.cardTitle}>Delivery instructions</Text>
+          <View style={styles.instructionsGrid}>
+            {[
+              { id: 'Avoid ringing bell', icon: 'notifications-off-outline' as const },
+              { id: 'Leave at door', icon: 'home-outline' as const },
+              { id: 'Leave with guard', icon: 'shield-checkmark-outline' as const },
+            ].map((inst) => {
+              const active = selectedInstructions.includes(inst.id);
+              return (
+                <TouchableOpacity
+                  key={inst.id}
+                  style={[styles.instructionTile, active && styles.instructionTileActive]}
+                  onPress={() => toggleInstruction(inst.id)}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.instructionTopRow}>
+                    <Ionicons
+                      name={inst.icon}
+                      size={18}
+                      color={active ? BrandColors.primary : BrandColors.textSecondary}
+                    />
+                    <Ionicons
+                      name={active ? 'checkbox' : 'square-outline'}
+                      size={17}
+                      color={active ? BrandColors.primary : BrandColors.border}
+                    />
+                  </View>
+                  <Text style={[styles.instructionText, active && styles.instructionTextActive]}>
+                    {inst.id}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </View>
 
-        <View style={styles.paymentCard}>
-          <Text style={styles.billTitle}>Payment Method</Text>
-          {launchSettings?.onlinePaymentEnabled !== false && launchSettings?.razorpayConfigured !== false && <TouchableOpacity
-            style={[styles.codRow, paymentMethod === 'card' && styles.radioSelected]}
-            onPress={() => setPaymentMethod('card')}
-            activeOpacity={0.9}
-          >
-            <View style={styles.paymentIconWrap}>
-              <Ionicons name="card" size={24} color={paymentMethod === 'card' ? BrandColors.primary : BrandColors.textMuted} />
+        {/* Tip Your Delivery Partner Card */}
+        <View style={styles.sectionCard}>
+          <View style={styles.tipHeaderRow}>
+            <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={styles.cardTitle}>Tip your delivery partner</Text>
+              <Text style={styles.tipSub}>
+                Your kindness means a lot! 100% of your tip goes directly to your delivery partner in cash.
+              </Text>
             </View>
-            <View style={styles.paymentTextWrap}>
-              <Text style={styles.codText}>Pay Online</Text>
-              <Text style={styles.paymentSub}>Credit, Debit, UPI via Razorpay</Text>
+            <View style={styles.tipRiderBadge}>
+              <MaterialCommunityIcons name="moped" size={26} color={BrandColors.primary} />
             </View>
-            <View style={[styles.radioActive, paymentMethod !== 'card' && styles.radioInactive]}>
-              {paymentMethod === 'card' && <View style={styles.radioInner} />}
+          </View>
+
+          <View style={styles.tipChipsRow}>
+            {[20, 30, 50].map((amt) => {
+              const active = !showCustomTip && selectedTip === amt;
+              return (
+                <TouchableOpacity
+                  key={amt}
+                  style={[styles.tipChip, active && styles.tipChipActive]}
+                  onPress={() => {
+                    setShowCustomTip(false);
+                    setSelectedTip((prev) => (prev === amt ? 0 : amt));
+                  }}
+                >
+                  <Text style={[styles.tipChipText, active && styles.tipChipTextActive]}>₹{amt}</Text>
+                </TouchableOpacity>
+              );
+            })}
+            <TouchableOpacity
+              style={[styles.tipChip, showCustomTip && styles.tipChipActive]}
+              onPress={() => setShowCustomTip((prev) => !prev)}
+            >
+              <Text style={[styles.tipChipText, showCustomTip && styles.tipChipTextActive]}>Custom</Text>
+            </TouchableOpacity>
+          </View>
+
+          {showCustomTip && (
+            <View style={styles.customTipRow}>
+              <TextInput
+                style={styles.customTipInput}
+                placeholder="Enter tip amount (₹)"
+                placeholderTextColor={BrandColors.textMuted}
+                keyboardType="number-pad"
+                value={customTipInput}
+                onChangeText={(val) => {
+                  const clean = val.replace(/\D/g, '').slice(0, 3);
+                  setCustomTipInput(clean);
+                  setSelectedTip(Number(clean || 0));
+                }}
+              />
             </View>
-          </TouchableOpacity>}
-          <View style={{ height: 16 }} />
-          <TouchableOpacity
-            style={[styles.codRow, paymentMethod === 'cod' && styles.radioSelected]}
-            onPress={() => setPaymentMethod('cod')}
-            activeOpacity={0.9}
-          >
-            <View style={styles.paymentIconWrap}>
-              <Ionicons name="cash" size={24} color={paymentMethod === 'cod' ? BrandColors.primary : BrandColors.textMuted} />
-            </View>
-            <View style={styles.paymentTextWrap}>
-              <Text style={styles.codText}>Cash on Delivery</Text>
-              <Text style={styles.paymentSub}>Pay at your doorstep</Text>
-            </View>
-            <View style={[styles.radioActive, paymentMethod !== 'cod' && styles.radioInactive]}>
-              {paymentMethod === 'cod' && <View style={styles.radioInner} />}
-            </View>
-          </TouchableOpacity>
+          )}
+        </View>
+
+        {/* Cancellation Policy Card */}
+        <View style={styles.sectionCard}>
+          <Text style={styles.policyTitle}>Cancellation Policy</Text>
+          <Text style={styles.policyText}>
+            Once order is placed, any cancellation may incur a fee. In case of unexpected delays leading to order cancellation, a full refund will be provided.
+          </Text>
         </View>
       </ScrollView>
 
-      <View style={styles.footer}>
-        <TouchableOpacity
-          style={[styles.checkoutBtn, loading && styles.disabledBtn]}
-          onPress={handleCheckout}
-          disabled={loading}
-          activeOpacity={0.8}
-        >
-          {loading ? (
-            <ActivityIndicator color={BrandColors.surface} />
-          ) : (
-            <>
-              <View>
-                <Text style={styles.checkoutTotal}>₹{finalTotal.toFixed(2)}</Text>
-                <Text style={styles.checkoutSub}>TOTAL</Text>
-              </View>
-              <Text style={styles.checkoutText}>Place Order <Ionicons name="arrow-forward" size={18} color={BrandColors.surface} /></Text>
-            </>
-          )}
-        </TouchableOpacity>
+      {/* Sticky 2-Tier Checkout Dock */}
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+        <View style={styles.footerAddressBar}>
+          <View style={styles.footerAddrLeft}>
+            <Ionicons name="home" size={16} color={BrandColors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.footerAddrTitle} numberOfLines={1}>
+                Delivering to {activeAddressLabel}
+              </Text>
+              <Text style={styles.footerAddrSub} numberOfLines={1}>
+                {activeAddressLine}
+              </Text>
+            </View>
+          </View>
+          <TouchableOpacity onPress={() => setAddressModalVisible(true)}>
+            <Text style={styles.changeLinkText}>Change</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.footerActionRow}>
+          <TouchableOpacity
+            style={styles.payUsingBtn}
+            onPress={() => setPaymentSheetVisible(true)}
+            activeOpacity={0.8}
+          >
+            <View style={styles.payUsingTop}>
+              <Ionicons
+                name={paymentMethod === 'card' ? 'card-outline' : 'cash-outline'}
+                size={14}
+                color={BrandColors.textMuted}
+              />
+              <Text style={styles.payUsingLabel}>PAY USING</Text>
+              <Ionicons name="caret-up" size={11} color={BrandColors.textMuted} />
+            </View>
+            <Text style={styles.payUsingValue} numberOfLines={1}>
+              {paymentMethod === 'card' ? 'Pay Online' : 'Cash on Delivery'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.checkoutBtn, loading && styles.disabledBtn]}
+            onPress={handleCheckout}
+            disabled={loading}
+            activeOpacity={0.85}
+          >
+            {loading ? (
+              <ActivityIndicator color={BrandColors.surface} />
+            ) : (
+              <>
+                <View>
+                  <Text style={styles.checkoutTotal}>₹{finalTotal.toFixed(2)}</Text>
+                  <Text style={styles.checkoutSub}>TOTAL</Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Text style={styles.checkoutText}>Place Order</Text>
+                  <Ionicons name="caret-forward" size={14} color={BrandColors.surface} />
+                </View>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
+
+      {/* Payment Method Selector Modal */}
+      <Modal
+        visible={paymentSheetVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPaymentSheetVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalSheetHeader}>
+              <Text style={styles.modalSheetTitle}>Select Payment Method</Text>
+              <TouchableOpacity onPress={() => setPaymentSheetVisible(false)} style={styles.modalCloseBtn}>
+                <Ionicons name="close" size={20} color={BrandColors.text} />
+              </TouchableOpacity>
+            </View>
+
+            {onlineAvailable && (
+              <TouchableOpacity
+                style={[styles.codRow, paymentMethod === 'card' && styles.radioSelected, { marginBottom: 12 }]}
+                onPress={() => {
+                  setPaymentMethod('card');
+                  setPaymentSheetVisible(false);
+                }}
+              >
+                <View style={styles.paymentIconWrap}>
+                  <Ionicons
+                    name="card"
+                    size={22}
+                    color={paymentMethod === 'card' ? BrandColors.primary : BrandColors.textMuted}
+                  />
+                </View>
+                <View style={styles.paymentTextWrap}>
+                  <Text style={styles.codText}>Pay Online</Text>
+                  <Text style={styles.paymentSub}>Credit, Debit, UPI via Razorpay</Text>
+                </View>
+                <View style={[styles.radioActive, paymentMethod !== 'card' && styles.radioInactive]}>
+                  {paymentMethod === 'card' && <View style={styles.radioInner} />}
+                </View>
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              style={[styles.codRow, paymentMethod === 'cod' && styles.radioSelected]}
+              onPress={() => {
+                setPaymentMethod('cod');
+                setPaymentSheetVisible(false);
+              }}
+            >
+              <View style={styles.paymentIconWrap}>
+                <Ionicons
+                  name="cash"
+                  size={22}
+                  color={paymentMethod === 'cod' ? BrandColors.primary : BrandColors.textMuted}
+                />
+              </View>
+              <View style={styles.paymentTextWrap}>
+                <Text style={styles.codText}>Cash on Delivery</Text>
+                <Text style={styles.paymentSub}>Pay at your doorstep</Text>
+              </View>
+              <View style={[styles.radioActive, paymentMethod !== 'cod' && styles.radioInactive]}>
+                {paymentMethod === 'cod' && <View style={styles.radioInner} />}
+              </View>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* In-Cart Delivery Address Picker Modal */}
       <Modal
@@ -963,23 +1235,48 @@ const styles = StyleSheet.create({
   browseBtn: { backgroundColor: BrandColors.primary, paddingHorizontal: 32, paddingVertical: 16, borderRadius: 16, shadowColor: BrandColors.primary, shadowOpacity: 0.3, shadowRadius: 8, elevation: 4 },
   browseText: { color: BrandColors.surface, fontSize: 16, fontWeight: '900' },
 
-  header: { backgroundColor: BrandColors.surface, padding: 20, paddingTop: 60, borderBottomWidth: 1, borderBottomColor: BrandColors.border, flexDirection: 'row', alignItems: 'center' },
-  backBtn: { marginRight: 16 },
-  title: { fontSize: 20, fontWeight: '900', color: BrandColors.text },
+  header: { backgroundColor: BrandColors.surface, paddingHorizontal: 16, paddingTop: 52, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: BrandColors.border, flexDirection: 'row', alignItems: 'center' },
+  backBtn: { marginRight: 12, padding: 2 },
+  title: { flex: 1, fontSize: 19, fontWeight: '800', color: BrandColors.text },
+  headerSearchBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: BrandColors.background, alignItems: 'center', justifyContent: 'center' },
 
-  scroll: { padding: 16, paddingBottom: 120 },
+  scroll: { padding: 12, paddingBottom: 165 },
 
-  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
-  billTitle: { fontSize: 18, fontWeight: '900', color: BrandColors.text, marginLeft: 8 },
+  customerStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: BrandColors.surface,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    gap: 10,
+  },
+  customerStripText: { flex: 1, fontSize: 13, fontWeight: '600', color: BrandColors.textSecondary },
+  changeLinkText: { fontSize: 13, fontWeight: '800', color: BrandColors.primary },
 
-  addressCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, marginBottom: 16, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
-  addressBox: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', backgroundColor: BrandColors.background, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: BrandColors.border },
-  addressTextWrap: { flex: 1, marginRight: 16 },
-  addressText: { fontSize: 14, color: BrandColors.textSecondary, lineHeight: 22, fontWeight: '500' },
-  changeAddressBtnWrap: { paddingHorizontal: 12, paddingVertical: 6, backgroundColor: BrandColors.primaryLight, borderRadius: 8 },
-  changeAddressBtn: { color: BrandColors.primary, fontWeight: '800', fontSize: 12 },
-  addAddressBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 16, borderWidth: 1, borderColor: BrandColors.primary, borderRadius: 16, borderStyle: 'dashed', backgroundColor: BrandColors.background },
-  addAddressBtnText: { color: BrandColors.primary, fontWeight: '800', fontSize: 15 },
+  sectionCard: {
+    backgroundColor: BrandColors.surface,
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  cardTitle: { fontSize: 16, fontWeight: '800', color: BrandColors.text, marginBottom: 12 },
+
+  etaRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: BrandColors.backgroundMuted },
+  etaIconBadge: { width: 38, height: 38, borderRadius: 12, backgroundColor: BrandColors.secondaryLight, alignItems: 'center', justifyContent: 'center' },
+  etaTitle: { fontSize: 15, fontWeight: '800', color: BrandColors.text },
+  etaSub: { fontSize: 12, fontWeight: '600', color: BrandColors.textMuted, marginTop: 2 },
+
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   modalSheet: { backgroundColor: BrandColors.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: '78%' },
   modalSheetHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
@@ -999,61 +1296,180 @@ const styles = StyleSheet.create({
   manageProfileBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 12, borderTopWidth: 1, borderTopColor: BrandColors.border },
   manageProfileBtnText: { fontSize: 13, fontWeight: '800', color: BrandColors.primary },
 
-  itemsCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, marginBottom: 16, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
-  itemRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 16 },
-  itemBorder: { borderTopWidth: 1, borderTopColor: BrandColors.background },
-  itemInfo: { flex: 1, paddingRight: 16 },
-  itemName: { fontSize: 16, fontWeight: '800', color: BrandColors.text, marginBottom: 6 },
-  itemPrice: { fontSize: 16, fontWeight: '800', color: BrandColors.text },
+  itemRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, gap: 12 },
+  itemBorder: { borderTopWidth: 1, borderTopColor: BrandColors.backgroundMuted },
+  itemThumb: { width: 52, height: 52, borderRadius: 12, backgroundColor: BrandColors.background },
+  itemInfo: { flex: 1 },
+  itemName: { fontSize: 14, fontWeight: '700', color: BrandColors.text, marginBottom: 3 },
+  itemUnitMeta: { fontSize: 12, fontWeight: '500', color: BrandColors.textMuted },
+  itemRightCol: { alignItems: 'flex-end', gap: 6 },
+  itemLinePrice: { fontSize: 14, fontWeight: '800', color: BrandColors.text },
 
-  qtyControl: { flexDirection: 'row', alignItems: 'center', backgroundColor: BrandColors.surface, borderRadius: 12, borderWidth: 1, borderColor: BrandColors.border },
-  qtyBtn: { paddingHorizontal: 14, paddingVertical: 8 },
-  qtyBtnText: { color: BrandColors.primary, fontSize: 18, fontWeight: '900' },
-  qtyText: { color: BrandColors.text, fontSize: 15, fontWeight: '900', paddingHorizontal: 4 },
+  qtyControl: { flexDirection: 'row', alignItems: 'center', backgroundColor: BrandColors.primary, borderRadius: 10, paddingHorizontal: 4 },
+  qtyBtn: { paddingHorizontal: 10, paddingVertical: 5 },
+  qtyBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '900' },
+  qtyText: { color: '#FFFFFF', fontSize: 13, fontWeight: '900', paddingHorizontal: 4 },
 
-  addMoreBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 16, paddingTop: 16, borderTopWidth: 1, borderTopColor: BrandColors.border },
-  addMoreText: { color: BrandColors.primary, fontWeight: '800', fontSize: 14, marginLeft: 4 },
+  addMoreBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 8, paddingTop: 12, borderTopWidth: 1, borderTopColor: BrandColors.backgroundMuted, gap: 6 },
+  addMoreText: { color: BrandColors.primary, fontWeight: '800', fontSize: 13 },
 
-  couponCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, marginBottom: 16, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
+  freeDeliveryBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 12, marginBottom: 12, borderBottomWidth: 1, borderBottomColor: BrandColors.backgroundMuted },
+  freeDeliveryIcon: { width: 24, height: 24, borderRadius: 12, backgroundColor: BrandColors.secondary, alignItems: 'center', justifyContent: 'center' },
+  freeDeliveryTitle: { fontSize: 14, fontWeight: '800', color: BrandColors.secondaryDark },
+  freeDeliverySub: { fontSize: 12, color: BrandColors.textMuted, marginTop: 1 },
+  couponToggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 2 },
+  couponToggleText: { fontSize: 14, fontWeight: '700', color: BrandColors.text },
   couponInputRow: { flexDirection: 'row', alignItems: 'center' },
-  couponInput: { flex: 1, height: 50, backgroundColor: BrandColors.background, borderWidth: 1, borderColor: BrandColors.border, borderRadius: 16, paddingHorizontal: 16, fontSize: 15, marginRight: 12, textTransform: 'uppercase', color: BrandColors.text, fontWeight: '700' },
-  applyCouponBtn: { backgroundColor: BrandColors.text, height: 50, paddingHorizontal: 24, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
-  applyCouponBtnText: { color: BrandColors.surface, fontWeight: '800', fontSize: 14 },
-  couponErrorText: { color: '#EF4444', fontSize: 13, marginTop: 12, fontWeight: '600' },
-  appliedCouponBox: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: BrandColors.secondaryLight, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: BrandColors.secondaryBorder },
-  appliedCouponCode: { fontSize: 16, fontWeight: '900', color: BrandColors.secondaryDark, marginBottom: 4 },
-  appliedCouponText: { fontSize: 13, color: BrandColors.secondaryDark, fontWeight: '600' },
-  removeCouponBtnWrap: { paddingHorizontal: 12, paddingVertical: 6, backgroundColor: 'rgba(239, 68, 68, 0.1)', borderRadius: 8 },
-  removeCouponBtn: { color: '#EF4444', fontWeight: '800', fontSize: 12 },
+  couponInput: { flex: 1, height: 46, backgroundColor: BrandColors.background, borderWidth: 1, borderColor: BrandColors.border, borderRadius: 12, paddingHorizontal: 14, fontSize: 14, marginRight: 10, textTransform: 'uppercase', color: BrandColors.text, fontWeight: '700' },
+  applyCouponBtn: { backgroundColor: BrandColors.text, height: 46, paddingHorizontal: 20, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
+  applyCouponBtnText: { color: BrandColors.surface, fontWeight: '800', fontSize: 13 },
+  couponErrorText: { color: '#EF4444', fontSize: 12, marginTop: 8, fontWeight: '600' },
+  seeOffersLink: { marginTop: 10 },
+  seeOffersLinkText: { fontSize: 13, fontWeight: '700', color: BrandColors.primary },
+  appliedCouponBox: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: BrandColors.secondaryLight, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: BrandColors.secondaryBorder },
+  appliedCouponCode: { fontSize: 15, fontWeight: '900', color: BrandColors.secondaryDark, marginBottom: 2 },
+  appliedCouponText: { fontSize: 12, color: BrandColors.secondaryDark, fontWeight: '600' },
+  removeCouponBtnWrap: { paddingHorizontal: 10, paddingVertical: 6, backgroundColor: 'rgba(239, 68, 68, 0.1)', borderRadius: 8 },
+  removeCouponBtn: { color: '#EF4444', fontWeight: '800', fontSize: 11 },
 
-  billCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, marginBottom: 16, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
-  launchOffer: { backgroundColor: BrandColors.background, borderRadius: 14, padding: 14, marginBottom: 16, borderWidth: 1, borderColor: BrandColors.primaryLight },
-  launchOfferTitle: { color: BrandColors.primaryDark, fontSize: 14, fontWeight: '900', marginBottom: 4 },
-  launchOfferText: { color: BrandColors.textSecondary, fontSize: 12, fontWeight: '700', marginTop: 2 },
-  billRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 },
-  billLabel: { fontSize: 14, color: BrandColors.textSecondary, fontWeight: '600' },
-  billValue: { fontSize: 14, color: BrandColors.text, fontWeight: '800' },
-  billLabelDiscount: { fontSize: 14, color: BrandColors.secondaryDark, fontWeight: '700' },
-  billValueDiscount: { fontSize: 14, color: BrandColors.secondaryDark, fontWeight: '800' },
-  totalRow: { flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: BrandColors.border, marginTop: 8, paddingTop: 16, marginBottom: 0 },
-  totalLabel: { fontSize: 18, color: BrandColors.text, fontWeight: '900' },
-  totalValue: { fontSize: 20, color: BrandColors.primary, fontWeight: '900' },
+  launchOffer: { backgroundColor: BrandColors.background, borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: BrandColors.primaryLight },
+  launchOfferTitle: { color: BrandColors.primaryDark, fontSize: 12, fontWeight: '900', marginBottom: 2 },
+  launchOfferText: { color: BrandColors.textSecondary, fontSize: 12, fontWeight: '600' },
+  billRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 11 },
+  billLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  billLabel: { fontSize: 13.5, color: BrandColors.textSecondary, fontWeight: '500' },
+  billValue: { fontSize: 13.5, color: BrandColors.text, fontWeight: '700' },
+  strikePrice: { fontSize: 12, color: BrandColors.textMuted, textDecorationLine: 'line-through' },
+  freeGreenText: { fontSize: 13, fontWeight: '800', color: BrandColors.secondaryDark },
+  billLabelDiscount: { fontSize: 13.5, color: BrandColors.secondaryDark, fontWeight: '700' },
+  billValueDiscount: { fontSize: 13.5, color: BrandColors.secondaryDark, fontWeight: '800' },
+  totalRow: { flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: BrandColors.backgroundMuted, marginTop: 4, paddingTop: 12 },
+  totalLabel: { fontSize: 16, color: BrandColors.text, fontWeight: '800' },
+  totalValue: { fontSize: 17, color: BrandColors.text, fontWeight: '900' },
+  savingsBanner: {
+    marginTop: 14,
+    backgroundColor: BrandColors.secondaryLight,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: BrandColors.secondaryBorder,
+  },
+  savingsTitle: { fontSize: 13, fontWeight: '800', color: BrandColors.secondaryDark },
+  savingsSub: { fontSize: 11, color: BrandColors.secondaryDark, marginTop: 1 },
+  savingsAmount: { fontSize: 15, fontWeight: '900', color: BrandColors.secondaryDark },
 
-  paymentCard: { backgroundColor: BrandColors.surface, borderRadius: 24, padding: 20, shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 10, elevation: 3 },
+  instructionsGrid: { flexDirection: 'row', gap: 8 },
+  instructionTile: {
+    flex: 1,
+    backgroundColor: BrandColors.background,
+    borderRadius: 14,
+    padding: 11,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    justifyContent: 'space-between',
+    minHeight: 74,
+  },
+  instructionTileActive: {
+    borderColor: BrandColors.primary,
+    backgroundColor: BrandColors.primaryLight,
+  },
+  instructionTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  instructionText: { fontSize: 12, fontWeight: '600', color: BrandColors.textSecondary, lineHeight: 16 },
+  instructionTextActive: { color: BrandColors.primaryDark, fontWeight: '800' },
+
+  tipHeaderRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
+  tipSub: { fontSize: 12, color: BrandColors.textMuted, lineHeight: 17, marginTop: -6 },
+  tipRiderBadge: { width: 52, height: 52, borderRadius: 16, backgroundColor: BrandColors.primaryLight, alignItems: 'center', justifyContent: 'center' },
+  tipChipsRow: { flexDirection: 'row', gap: 8 },
+  tipChip: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    backgroundColor: BrandColors.background,
+    alignItems: 'center',
+  },
+  tipChipActive: { borderColor: BrandColors.primary, backgroundColor: BrandColors.primaryLight },
+  tipChipText: { fontSize: 13, fontWeight: '700', color: BrandColors.text },
+  tipChipTextActive: { color: BrandColors.primaryDark, fontWeight: '800' },
+  customTipRow: { marginTop: 10 },
+  customTipInput: { height: 42, backgroundColor: BrandColors.background, borderRadius: 12, borderWidth: 1, borderColor: BrandColors.border, paddingHorizontal: 14, fontSize: 14, fontWeight: '700', color: BrandColors.text },
+
+  policyTitle: { fontSize: 14, fontWeight: '800', color: BrandColors.text, marginBottom: 4 },
+  policyText: { fontSize: 12, color: BrandColors.textMuted, lineHeight: 18 },
+
   codRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: BrandColors.background, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: BrandColors.border },
-  radioSelected: { borderColor: BrandColors.primary, backgroundColor: BrandColors.background },
-  paymentIconWrap: { width: 44, height: 44, borderRadius: 12, backgroundColor: BrandColors.surface, alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 4, elevation: 2, marginRight: 16 },
+  radioSelected: { borderColor: BrandColors.primary, backgroundColor: BrandColors.primaryLight },
+  paymentIconWrap: { width: 44, height: 44, borderRadius: 12, backgroundColor: BrandColors.surface, alignItems: 'center', justifyContent: 'center', marginRight: 14 },
   paymentTextWrap: { flex: 1 },
-  codText: { fontSize: 16, fontWeight: '800', color: BrandColors.text, marginBottom: 4 },
+  codText: { fontSize: 15, fontWeight: '800', color: BrandColors.text, marginBottom: 2 },
   paymentSub: { fontSize: 12, color: BrandColors.textMuted, fontWeight: '500' },
-  radioActive: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: BrandColors.primary, alignItems: 'center', justifyContent: 'center' },
+  radioActive: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: BrandColors.primary, alignItems: 'center', justifyContent: 'center' },
   radioInactive: { borderColor: BrandColors.border },
-  radioInner: { width: 12, height: 12, borderRadius: 6, backgroundColor: BrandColors.primary },
+  radioInner: { width: 11, height: 11, borderRadius: 5.5, backgroundColor: BrandColors.primary },
 
-  footer: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: BrandColors.surface, padding: 20, paddingBottom: 36, borderTopWidth: 1, borderTopColor: BrandColors.border, shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 16, elevation: 10 },
-  checkoutBtn: { backgroundColor: BrandColors.primary, borderRadius: 16, padding: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', shadowColor: BrandColors.primary, shadowOpacity: 0.4, shadowRadius: 12, elevation: 8 },
+  footer: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: BrandColors.surface,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: BrandColors.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.1,
+    shadowRadius: 14,
+    elevation: 12,
+  },
+  footerAddressBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 10,
+    marginBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: BrandColors.backgroundMuted,
+    gap: 10,
+  },
+  footerAddrLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  footerAddrTitle: { fontSize: 13, fontWeight: '800', color: BrandColors.text },
+  footerAddrSub: { fontSize: 11.5, color: BrandColors.textMuted, marginTop: 1 },
+  footerActionRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  payUsingBtn: {
+    width: '38%',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+  },
+  payUsingTop: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 2 },
+  payUsingLabel: { fontSize: 10, fontWeight: '800', color: BrandColors.textMuted, letterSpacing: 0.4 },
+  payUsingValue: { fontSize: 12.5, fontWeight: '800', color: BrandColors.text },
+  checkoutBtn: {
+    flex: 1,
+    backgroundColor: BrandColors.primary,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    shadowColor: BrandColors.primary,
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 6,
+  },
   disabledBtn: { opacity: 0.7 },
-  checkoutTotal: { color: BrandColors.surface, fontSize: 18, fontWeight: '900' },
-  checkoutSub: { color: BrandColors.primaryLight, fontSize: 11, fontWeight: '800', marginTop: 2 },
-  checkoutText: { color: BrandColors.surface, fontSize: 18, fontWeight: '900' }
+  checkoutTotal: { color: BrandColors.surface, fontSize: 16, fontWeight: '900' },
+  checkoutSub: { color: BrandColors.primaryLight, fontSize: 10, fontWeight: '800', marginTop: 1 },
+  checkoutText: { color: BrandColors.surface, fontSize: 16, fontWeight: '900' },
 });

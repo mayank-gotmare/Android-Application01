@@ -23,7 +23,21 @@ import { useNotificationStore } from '../../store/notificationStore';
 import { useFavoriteStore } from '../../store/favoriteStore';
 import socketService from '../../api/socket';
 import LocationModal from '../../components/LocationModal';
+import CuisinesAndDishesModal from '../../components/CuisinesAndDishesModal';
+import VegModeModal, { type VegModeConfig } from '../../components/VegModeModal';
 import { BrandColors } from '../../constants/theme';
+import { STRIP_CATEGORIES, ALL_CUISINES_AND_DISHES } from '../../constants/cuisinesData';
+
+const SEARCH_FOOD_HINTS = [
+  'spicy biryani',
+  'thali',
+  'pizza',
+  'paneer',
+  'dosa',
+  'burger',
+  'khichdi',
+  'momos',
+];
 
 const { width } = Dimensions.get('window');
 
@@ -58,17 +72,6 @@ interface RestaurantItem {
   menu_items?: MenuItemPreview[];
 }
 
-const CUISINE_CATEGORIES = [
-  { id: 'All', label: 'All', icon: 'silverware-fork-knife', bg: BrandColors.primaryLight, activeBg: BrandColors.primary },
-  { id: 'Favorites', label: 'Favorites', icon: 'heart', bg: BrandColors.dangerLight, activeBg: BrandColors.danger },
-  { id: 'Burgers', label: 'Burgers', icon: 'hamburger', bg: BrandColors.primaryLight, activeBg: BrandColors.primary },
-  { id: 'Pizza', label: 'Pizza', icon: 'pizza', bg: BrandColors.primaryLight, activeBg: BrandColors.primary },
-  { id: 'Indian', label: 'Indian', icon: 'pot-steam', bg: BrandColors.secondaryLight, activeBg: BrandColors.primary },
-  { id: 'Biryani', label: 'Biryani', icon: 'rice', bg: BrandColors.secondaryLight, activeBg: BrandColors.primary },
-  { id: 'Desserts', label: 'Desserts', icon: 'cake-variant', bg: BrandColors.primaryLight, activeBg: BrandColors.primary },
-  { id: 'Beverages', label: 'Beverages', icon: 'cup', bg: BrandColors.secondaryLight, activeBg: BrandColors.primary },
-];
-
 export default function CustomerHome() {
   const { user } = useAuthStore();
   const [restaurants, setRestaurants] = useState<RestaurantItem[]>([]);
@@ -76,9 +79,19 @@ export default function CustomerHome() {
   const [refreshing, setRefreshing] = useState(false);
   const [activeCategory, setActiveCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [placeholderIndex, setPlaceholderIndex] = useState(0);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [vegModalMode, setVegModalMode] = useState<'none' | 'quick' | 'full'>('none');
+  const [vegModeConfig, setVegModeConfig] = useState<VegModeConfig>({
+    enabled: false,
+    scope: 'all_restaurants',
+    daysMode: 'all_days',
+    selectedDays: [0, 1, 2, 3, 4, 5, 6],
+  });
   const [locationModalOpen, setLocationModalOpen] = useState(false);
+  const [cuisinesModalOpen, setCuisinesModalOpen] = useState(false);
 
-  const { shortName, selectedZone, pincode, city, coords, detectLiveLocation } = useLocationStore();
+  const { shortName, fullAddress, selectedZone, pincode, city, coords, detectLiveLocation } = useLocationStore();
 
   const cartItems = useCartStore(state => state.items);
   const addItem = useCartStore(state => state.addItem);
@@ -108,7 +121,7 @@ export default function CustomerHome() {
 
   useEffect(() => {
     detectLiveLocation();
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -141,6 +154,29 @@ export default function CustomerHome() {
     };
   }, [user?.id]);
 
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setPlaceholderIndex((prev) => (prev + 1) % SEARCH_FOOD_HINTS.length);
+    }, 2600);
+    return () => clearInterval(interval);
+  }, []);
+
+  const searchPlaceholder = `Search "${SEARCH_FOOD_HINTS[placeholderIndex]}"`;
+
+  const jsDay = new Date().getDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const mondayFirstDay = (jsDay + 6) % 7;
+  const isVegModeActiveToday =
+    vegModeConfig.enabled &&
+    (vegModeConfig.daysMode === 'all_days' || vegModeConfig.selectedDays.includes(mondayFirstDay));
+
+  const handleVegTogglePress = () => {
+    if (vegModeConfig.enabled) {
+      setVegModeConfig((prev) => ({ ...prev, enabled: false }));
+    } else {
+      setVegModalMode('quick');
+    }
+  };
+
   const onRefresh = () => {
     setRefreshing(true);
     fetchRestaurants();
@@ -154,16 +190,49 @@ export default function CustomerHome() {
       (r.menu_items && r.menu_items.some(m => m.name.toLowerCase().includes(searchQuery.toLowerCase())));
 
     if (!matchesSearch) return false;
+    if (isVegModeActiveToday) {
+      if (vegModeConfig.scope === 'pure_veg_only' && !r.is_pure_veg) {
+        return false;
+      }
+      if (
+        vegModeConfig.scope === 'all_restaurants' &&
+        !r.is_pure_veg &&
+        !(r.menu_items && r.menu_items.some((m) => m.is_veg))
+      ) {
+        return false;
+      }
+    }
 
     // Category filter
     if (activeCategory === 'All') return true;
     if (activeCategory === 'Favorites') return favoriteIds.includes(r.id);
 
     const cat = activeCategory.toLowerCase();
-    const tagMatch = r.cuisine_tags.some(t => t.toLowerCase().includes(cat));
-    const itemMatch = r.menu_items && r.menu_items.some(m => m.name.toLowerCase().includes(cat));
+    if (cat === 'veg meal') {
+      return r.is_pure_veg || r.cuisine_tags.some(t => t.toLowerCase().includes('veg'));
+    }
+    if (cat === 'non veg meal') {
+      return !r.is_pure_veg || r.cuisine_tags.some(t => t.toLowerCase().includes('non veg') || t.toLowerCase().includes('chicken'));
+    }
 
-    if (cat === 'indian') {
+    const matchedDef = [...STRIP_CATEGORIES, ...ALL_CUISINES_AND_DISHES].find(
+      (item) => item.id.toLowerCase() === cat
+    );
+    const terms = matchedDef?.keywords?.length ? matchedDef.keywords : [cat];
+
+    const tagMatch = r.cuisine_tags.some(t => {
+      const lowerTag = t.toLowerCase();
+      return terms.some(term => lowerTag.includes(term));
+    });
+    const itemMatch = Boolean(
+      r.menu_items &&
+        r.menu_items.some(m => {
+          const lowerName = m.name.toLowerCase();
+          return terms.some(term => lowerName.includes(term));
+        })
+    );
+
+    if (cat === 'north indian' || cat === 'indian') {
       return tagMatch || itemMatch || r.is_pure_veg;
     }
     return tagMatch || itemMatch;
@@ -179,73 +248,109 @@ export default function CustomerHome() {
     });
   };
 
-  const renderHeader = () => (
-    <View style={styles.topHeader}>
-      <View style={styles.brandRow}>
-        <Image
-          source={require('../../assets/images/splash-icon.png')}
-          style={styles.brandLogoImage}
-          resizeMode="cover"
-          accessibilityLabel="Tastifyy"
-        />
-        <TouchableOpacity
-          style={styles.locationChip}
-          onPress={() => setLocationModalOpen(true)}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="location" size={13} color={BrandColors.primary} />
-          <Text style={styles.locationChipText} numberOfLines={1}>
-            {shortName || selectedZone?.name || 'Sakoli'}{pincode ? ` • ${pincode}` : ''}
-          </Text>
-          <Ionicons name="chevron-down" size={12} color={BrandColors.textMuted} />
-        </TouchableOpacity>
-      </View>
+  const renderHeader = () => {
+    const primaryLocationTitle = selectedZone?.name || shortName || city || 'Select Location';
+    const secondaryLocationLine =
+      fullAddress ||
+      [shortName, city, pincode].filter(Boolean).join(', ') ||
+      'Detecting your live location...';
+    const userInitial = (user?.name || '').trim().charAt(0).toUpperCase();
 
-      <View style={styles.topActions}>
-        <TouchableOpacity
-          style={styles.iconCircle}
-          onPress={() => router.push('/(customer)/search')}
-          accessibilityLabel="Search"
-        >
-          <Ionicons name="search-outline" size={20} color={BrandColors.text} />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.iconCircle}
-          onPress={() => router.push('/(customer)/notifications' as any)}
-          accessibilityLabel="Notifications"
-        >
-          <Ionicons name="notifications-outline" size={20} color={BrandColors.text} />
-          {unreadCount > 0 && (
-            <View style={styles.cartBadge}>
-              <Text style={styles.cartBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
+    return (
+      <View style={styles.topHeader}>
+        <View style={styles.topHeaderRow}>
+          <TouchableOpacity
+            style={styles.locationBlock}
+            onPress={() => setLocationModalOpen(true)}
+            activeOpacity={0.8}
+          >
+            <View style={styles.locationTitleRow}>
+              <Ionicons name="location" size={18} color="#FFFFFF" />
+              <Text style={styles.locationTitleText} numberOfLines={1}>
+                {primaryLocationTitle}
+              </Text>
+              <Ionicons name="chevron-down" size={16} color="#FFFFFF" />
             </View>
-          )}
-        </TouchableOpacity>
+            <Text style={styles.locationSubtitleText} numberOfLines={1}>
+              {secondaryLocationLine}
+            </Text>
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={styles.iconCircle}
-          onPress={() => router.push('/(customer)/cart')}
-          accessibilityLabel="View Cart"
-        >
-          <Ionicons name="cart-outline" size={20} color={BrandColors.text} />
-          {cartCount > 0 && (
-            <View style={styles.cartBadge}>
-              <Text style={styles.cartBadgeText}>{cartCount}</Text>
+          <View style={styles.topActions}>
+            <TouchableOpacity
+              style={styles.iconCircle}
+              onPress={() => router.push('/(customer)/notifications' as any)}
+              accessibilityLabel="Notifications"
+            >
+              <Ionicons name="notifications-outline" size={19} color="#FFFFFF" />
+              {unreadCount > 0 && (
+                <View style={styles.cartBadge}>
+                  <Text style={styles.cartBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.iconCircle}
+              onPress={() => router.push('/(customer)/cart')}
+              accessibilityLabel="View Cart"
+            >
+              <Ionicons name="cart-outline" size={19} color="#FFFFFF" />
+              {cartCount > 0 && (
+                <View style={styles.cartBadge}>
+                  <Text style={styles.cartBadgeText}>{cartCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.avatarCircle}
+              onPress={() => router.push('/(customer)/profile')}
+              accessibilityLabel="Profile"
+            >
+              {userInitial ? (
+                <Text style={styles.avatarInitialText}>{userInitial}</Text>
+              ) : (
+                <Ionicons name="person-outline" size={18} color="#1D4ED8" />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={styles.searchVegRow}>
+          <View style={styles.searchPill}>
+            <Ionicons name="search" size={18} color="#E23744" style={{ marginRight: 8 }} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder={searchPlaceholder}
+              placeholderTextColor={BrandColors.textMuted}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              returnKeyType="search"
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <TouchableOpacity
+            style={styles.vegModeWrap}
+            activeOpacity={0.8}
+            onPress={handleVegTogglePress}
+            onLongPress={() => setVegModalMode('full')}
+            accessibilityLabel="Toggle Veg Mode"
+          >
+            <Text style={styles.vegModeLabel}>VEG{'\n'}MODE</Text>
+            <View style={[styles.vegSwitchTrack, isVegModeActiveToday && styles.vegSwitchTrackActive]}>
+              <View style={[styles.vegSwitchThumb, isVegModeActiveToday && styles.vegSwitchThumbActive]} />
             </View>
-          )}
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.iconCircle}
-          onPress={() => router.push('/(customer)/profile')}
-          accessibilityLabel="Profile"
-        >
-          <Ionicons name="person-outline" size={20} color={BrandColors.text} />
-        </TouchableOpacity>
+          </TouchableOpacity>
+        </View>
       </View>
-    </View>
-  );
+    );
+  };
 
   const renderHeroBanner = () => (
     <View style={styles.heroContainer}>
@@ -269,71 +374,81 @@ export default function CustomerHome() {
           <Text style={styles.heroSubtext}>
             Explore a variety of cuisines from your favorite restaurants.
           </Text>
-
-          <TouchableOpacity
-            style={styles.searchPill}
-            activeOpacity={0.9}
-            onPress={() => router.push('/(customer)/search')}
-          >
-            <Ionicons name="search" size={18} color={BrandColors.textMuted} style={{ marginRight: 8 }} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search for restaurants or cuisines..."
-              placeholderTextColor={BrandColors.textMuted}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              returnKeyType="search"
-            />
-            {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')}>
-                <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
-              </TouchableOpacity>
-            )}
-          </TouchableOpacity>
         </View>
       </View>
     </View>
   );
 
-  const renderCuisineCategories = () => (
-    <View style={styles.categoriesSection}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.categoriesScroll}
-      >
-        {CUISINE_CATEGORIES.map(cat => {
-          const isActive = activeCategory === cat.id;
-          return (
-            <TouchableOpacity
-              key={cat.id}
-              style={styles.categoryItem}
-              activeOpacity={0.8}
-              onPress={() => setActiveCategory(cat.id)}
-            >
-              <View
-                style={[
-                  styles.categoryIconCircle,
-                  { backgroundColor: isActive ? cat.activeBg : cat.bg },
-                  isActive && styles.categoryIconCircleActive
-                ]}
+  const renderCuisineCategories = () => {
+    const selectedFromModal =
+      activeCategory !== 'All' &&
+      activeCategory !== 'Favorites' &&
+      !STRIP_CATEGORIES.some((c) => c.id === activeCategory)
+        ? ALL_CUISINES_AND_DISHES.find((c) => c.id === activeCategory)
+        : null;
+
+    const visibleStrip = selectedFromModal
+      ? [STRIP_CATEGORIES[0], STRIP_CATEGORIES[1], selectedFromModal, ...STRIP_CATEGORIES.slice(2)]
+      : STRIP_CATEGORIES;
+
+    return (
+      <View style={styles.categoriesSection}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.categoriesScroll}
+        >
+          {visibleStrip.map((cat) => {
+            const isActive = activeCategory === cat.id;
+            return (
+              <TouchableOpacity
+                key={cat.id}
+                style={styles.categoryItem}
+                activeOpacity={0.8}
+                onPress={() => setActiveCategory(cat.id)}
               >
-                <MaterialCommunityIcons
-                  name={cat.icon as any}
-                  size={24}
-                  color={isActive ? BrandColors.surface : BrandColors.textSecondary}
-                />
-              </View>
-              <Text style={[styles.categoryLabel, isActive && styles.categoryLabelActive]}>
-                {cat.label}
-              </Text>
-              {isActive && <View style={styles.activeBar} />}
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
-    </View>
-  );
+                <View style={[styles.categoryImageWrap, isActive && styles.categoryImageWrapActive]}>
+                  {cat.id === 'Favorites' ? (
+                    <View style={styles.favoritesCircle}>
+                      <Ionicons
+                        name="heart"
+                        size={26}
+                        color={isActive ? '#E23744' : '#F43F5E'}
+                      />
+                    </View>
+                  ) : (
+                    <Image source={{ uri: cat.image }} style={styles.categoryDishImage} resizeMode="cover" />
+                  )}
+                </View>
+                <Text
+                  style={[styles.categoryLabel, isActive && styles.categoryLabelActive]}
+                  numberOfLines={1}
+                >
+                  {cat.label}
+                </Text>
+                {isActive && <View style={styles.activeBar} />}
+              </TouchableOpacity>
+            );
+          })}
+
+          {/* See all toggle */}
+          <TouchableOpacity
+            style={styles.categoryItem}
+            activeOpacity={0.8}
+            onPress={() => setCuisinesModalOpen(true)}
+          >
+            <View style={styles.seeAllCircle}>
+              <MaterialCommunityIcons name="silverware-fork-knife" size={24} color="#E23744" />
+            </View>
+            <View style={styles.seeAllLabelRow}>
+              <Text style={styles.categoryLabel}>See all</Text>
+              <Ionicons name="caret-down" size={11} color="#E23744" style={{ marginLeft: 2, marginTop: 1 }} />
+            </View>
+          </TouchableOpacity>
+        </ScrollView>
+      </View>
+    );
+  };
 
   const renderSectionHeader = () => (
     <View style={styles.sectionHeader}>
@@ -496,14 +611,50 @@ export default function CustomerHome() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
-      {renderHeader()}
+      <StatusBar barStyle={isScrolled ? 'dark-content' : 'light-content'} />
+
+      {isScrolled && (
+        <View style={styles.stickyBar}>
+          <View style={styles.stickySearchPill}>
+            <Ionicons name="search" size={18} color="#E23744" style={{ marginRight: 8 }} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder={searchPlaceholder}
+              placeholderTextColor={BrandColors.textMuted}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              returnKeyType="search"
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={16} color={BrandColors.textMuted} />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <TouchableOpacity
+            style={styles.vegModeWrap}
+            activeOpacity={0.8}
+            onPress={handleVegTogglePress}
+            onLongPress={() => setVegModalMode('full')}
+            accessibilityLabel="Toggle Veg Mode"
+          >
+            <Text style={[styles.vegModeLabel, { color: BrandColors.text }]}>VEG{'\n'}MODE</Text>
+            <View style={[styles.vegSwitchTrack, styles.vegSwitchTrackLight, isVegModeActiveToday && styles.vegSwitchTrackActive]}>
+              <View style={[styles.vegSwitchThumb, isVegModeActiveToday && styles.vegSwitchThumbActive]} />
+            </View>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {loading && !refreshing ? (
-        <View style={styles.centerLoading}>
-          <ActivityIndicator size="large" color={BrandColors.primary} />
-          <Text style={styles.loadingText}>Fetching delicious restaurants...</Text>
-        </View>
+        <>
+          {renderHeader()}
+          <View style={styles.centerLoading}>
+            <ActivityIndicator size="large" color={BrandColors.primary} />
+            <Text style={styles.loadingText}>Fetching delicious restaurants...</Text>
+          </View>
+        </>
       ) : (
         <FlatList
           data={filteredRestaurants}
@@ -511,11 +662,18 @@ export default function CustomerHome() {
           renderItem={renderRestaurantCard}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          onScroll={(e) => {
+            const y = e.nativeEvent.contentOffset.y;
+            if (y > 140 && !isScrolled) setIsScrolled(true);
+            else if (y <= 140 && isScrolled) setIsScrolled(false);
+          }}
+          scrollEventThrottle={16}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[BrandColors.primary]} />
           }
           ListHeaderComponent={
             <>
+              {renderHeader()}
               {renderHeroBanner()}
               {renderCuisineCategories()}
               {renderSectionHeader()}
@@ -558,6 +716,23 @@ export default function CustomerHome() {
         isOpen={locationModalOpen}
         onClose={() => setLocationModalOpen(false)}
       />
+
+      {/* Cuisines and Dishes Modal */}
+      <CuisinesAndDishesModal
+        visible={cuisinesModalOpen}
+        activeCategory={activeCategory}
+        onClose={() => setCuisinesModalOpen(false)}
+        onSelectCategory={setActiveCategory}
+      />
+
+      {/* Veg Mode Quick Popover & Full Settings Modal */}
+      <VegModeModal
+        mode={vegModalMode}
+        config={vegModeConfig}
+        onClose={() => setVegModalMode('none')}
+        onOpenFullSettings={() => setVegModalMode('full')}
+        onApply={(next) => setVegModeConfig(next)}
+      />
     </View>
   );
 }
@@ -582,45 +757,38 @@ const styles = StyleSheet.create({
 
   // Top Header
   topHeader: {
+    paddingHorizontal: 16,
+    paddingTop: 50,
+    paddingBottom: 14,
+    backgroundColor: '#131A26',
+  },
+  topHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingTop: 52,
-    paddingBottom: 12,
-    backgroundColor: BrandColors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: BrandColors.backgroundMuted,
+    marginBottom: 14,
   },
-  brandRow: {
-    alignItems: 'flex-start',
+  locationBlock: {
+    flex: 1,
+    marginRight: 12,
   },
-  locationChip: {
+  locationTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: BrandColors.backgroundMuted,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 12,
-    marginTop: -2,
-    maxWidth: 160,
     gap: 4,
   },
-  locationChipText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: BrandColors.text,
+  locationTitleText: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
     flexShrink: 1,
   },
-  brandLogoImage: {
-    width: 132,
-    height: 48,
-  },
-  brandTagline: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: BrandColors.textMuted,
-    marginTop: -3,
+  locationSubtitleText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: 'rgba(255, 255, 255, 0.78)',
+    marginTop: 2,
+    marginLeft: 2,
   },
   topActions: {
     flexDirection: 'row',
@@ -628,13 +796,95 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   iconCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: BrandColors.backgroundMuted,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+  },
+  avatarCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#DBEAFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitialText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#1D4ED8',
+  },
+  searchVegRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  vegModeWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  vegModeLabel: {
+    fontSize: 9,
+    fontWeight: '900',
+    color: '#FFFFFF',
+    textAlign: 'center',
+    lineHeight: 10,
+    letterSpacing: 0.4,
+  },
+  vegSwitchTrack: {
+    width: 40,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
+    padding: 2,
+    justifyContent: 'center',
+  },
+  vegSwitchTrackActive: {
+    backgroundColor: BrandColors.secondary,
+  },
+  vegSwitchThumb: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#FFFFFF',
+  },
+  vegSwitchThumbActive: {
+    alignSelf: 'flex-end',
+  },
+  vegSwitchTrackLight: {
+    backgroundColor: '#CBD5E1',
+  },
+  stickyBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 48,
+    paddingBottom: 12,
+    backgroundColor: BrandColors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: BrandColors.backgroundMuted,
+    zIndex: 20,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  stickySearchPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BrandColors.surface,
+    borderRadius: 99,
+    paddingHorizontal: 16,
+    height: 44,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
   },
   cartBadge: {
     position: 'absolute',
@@ -654,23 +904,19 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
-  // Hero Banner
+  // Hero Banner (blended seamlessly with unified top header)
   heroContainer: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 8,
+    backgroundColor: '#131A26',
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+    overflow: 'hidden',
+    marginBottom: 4,
   },
   heroCard: {
-    borderRadius: 24,
     overflow: 'hidden',
     position: 'relative',
-    minHeight: 220,
+    minHeight: 158,
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 6,
   },
   heroImage: {
     ...StyleSheet.absoluteFill,
@@ -679,10 +925,12 @@ const styles = StyleSheet.create({
   },
   heroOverlay: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(15, 23, 42, 0.78)',
+    backgroundColor: 'rgba(19, 26, 38, 0.72)',
   },
   heroContent: {
-    padding: 20,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 20,
     zIndex: 2,
   },
   moodPill: {
@@ -718,6 +966,7 @@ const styles = StyleSheet.create({
     maxWidth: '85%',
   },
   searchPill: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: BrandColors.surface,
@@ -740,47 +989,75 @@ const styles = StyleSheet.create({
 
   // Cuisine Categories
   categoriesSection: {
-    paddingVertical: 12,
+    paddingVertical: 10,
+    backgroundColor: BrandColors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: BrandColors.backgroundMuted,
   },
   categoriesScroll: {
     paddingHorizontal: 16,
     gap: 16,
+    alignItems: 'flex-start',
   },
   categoryItem: {
     alignItems: 'center',
-    width: 60,
+    width: 68,
+    paddingBottom: 2,
   },
-  categoryIconCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+  categoryImageWrap: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    overflow: 'hidden',
+    backgroundColor: BrandColors.background,
+    marginBottom: 6,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+  },
+  categoryImageWrapActive: {
+    borderColor: '#E23744',
+  },
+  categoryDishImage: {
+    width: '100%',
+    height: '100%',
+  },
+  favoritesCircle: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#FFF0F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  seeAllCircle: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: '#FFF0F2',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 6,
   },
-  categoryIconCircleActive: {
-    shadowColor: BrandColors.primary,
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
+  seeAllLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   categoryLabel: {
     fontSize: 12,
-    fontWeight: '700',
-    color: BrandColors.textMuted,
+    fontWeight: '600',
+    color: BrandColors.textSecondary,
     textAlign: 'center',
   },
   categoryLabelActive: {
-    color: BrandColors.primary,
-    fontWeight: '900',
+    color: BrandColors.text,
+    fontWeight: '800',
   },
   activeBar: {
-    width: 20,
+    width: 44,
     height: 3,
     borderRadius: 1.5,
-    backgroundColor: BrandColors.primary,
-    marginTop: 4,
+    backgroundColor: '#E23744',
+    marginTop: 6,
   },
 
   // Section Header

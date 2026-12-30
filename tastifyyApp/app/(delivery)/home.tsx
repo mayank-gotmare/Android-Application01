@@ -412,6 +412,33 @@ export default function DeliveryHomeScreen() {
     Linking.openURL(`tel:${phoneNumber}`);
   };
 
+  const handleNavigateRoute = (target: {
+    google_map_url?: string | null;
+    latitude?: number | string | null;
+    longitude?: number | string | null;
+    address_line?: string | null;
+    city?: string | null;
+    pincode?: string | null;
+  }) => {
+    const rawUrl = String(target?.google_map_url || '').trim();
+    if (/^https?:\/\//i.test(rawUrl)) {
+      void Linking.openURL(rawUrl);
+      return;
+    }
+    const lat = Number(target?.latitude);
+    const lng = Number(target?.longitude);
+    const destination =
+      Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)
+        ? `${lat},${lng}`
+        : [target?.address_line, target?.city, target?.pincode].filter(Boolean).join(', ');
+    if (!destination) {
+      toast.warning('Location Unavailable', 'No coordinates or address available for navigation.');
+      return;
+    }
+    const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving`;
+    void Linking.openURL(navUrl);
+  };
+
   if (loading) {
     return (
       <View style={styles.center}>
@@ -423,7 +450,7 @@ export default function DeliveryHomeScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
 
       {/* Header with Online Status */}
       <View style={styles.header}>
@@ -556,6 +583,15 @@ export default function DeliveryHomeScreen() {
                 <Text style={styles.addressDetail}>
                   {activeOrder.restaurant?.address_line || ''}, {activeOrder.restaurant?.city || ''}
                 </Text>
+                <TouchableOpacity
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}
+                  onPress={() => handleNavigateRoute(activeOrder.restaurant)}
+                >
+                  <Ionicons name="navigate-circle-outline" size={18} color={BrandColors.primary} />
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: BrandColors.primary }}>
+                    Navigate to Pickup (Google Maps)
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               {/* Step 2: Customer Dropoff */}
@@ -580,6 +616,15 @@ export default function DeliveryHomeScreen() {
                 <Text style={styles.addressDetail}>
                   {activeOrder.delivery_address?.address_line || ''}, {activeOrder.delivery_address?.city || ''}
                 </Text>
+                <TouchableOpacity
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}
+                  onPress={() => handleNavigateRoute(activeOrder.delivery_address)}
+                >
+                  <Ionicons name="navigate-circle-outline" size={18} color="#2563EB" />
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#2563EB' }}>
+                    Navigate to Customer (Google Maps)
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               {/* Payment Summary */}
@@ -767,7 +812,7 @@ export default function DeliveryHomeScreen() {
               <View style={styles.poolCardHeader}>
                 <View style={{ flex: 1, marginRight: 8 }}>
                   <Text style={styles.poolRestaurantName}>{item.restaurant?.name || 'Restaurant'}</Text>
-                  <Text style={styles.poolAreaText}>{item.restaurant?.city || 'Sakoli'}</Text>
+                  <Text style={styles.poolAreaText}>{item.restaurant?.city || 'Nearby'}</Text>
                 </View>
                 <View style={styles.feeBadge}>
                   <Text style={styles.feeText}>₹{Number(item.estimated_earnings || item.delivery_fee || 20).toFixed(0)} Fee</Text>

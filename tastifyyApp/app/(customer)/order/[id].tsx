@@ -396,7 +396,7 @@ export default function OrderDetailsScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={BrandColors.surface} />
+      <StatusBar barStyle="dark-content" />
       <View style={styles.header}>
         <TouchableOpacity style={styles.backBtn} onPress={handleCloseTracker} activeOpacity={0.75}>
           <Ionicons name="arrow-back" size={22} color={BrandColors.text} />

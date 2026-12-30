@@ -140,7 +140,7 @@ export default function ActiveOrderBar() {
 const styles = StyleSheet.create({
   floatingContainer: {
     position: 'absolute',
-    bottom: 78,
+    bottom: 84,
     left: 16,
     right: 16,
     zIndex: 999,
