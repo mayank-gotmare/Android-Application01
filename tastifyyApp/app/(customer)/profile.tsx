@@ -4,7 +4,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuthStore } from '../../store/authStore';
 import { router } from 'expo-router';
-import api from '../../api/axios';
+import api, { uploadMultipartWithXhr } from '../../api/axios';
+import { resolveImageFilePart } from '../../utils/mediaUpload';
 import { Ionicons } from '@expo/vector-icons';
 import { BrandColors } from '../../constants/theme';
 import { popup, toast } from '../../store/popupStore';
@@ -144,23 +145,17 @@ export default function ProfileScreen() {
         setUploadingPhoto(true);
 
         const formData = new FormData();
-        formData.append('image', {
-          uri: asset.uri,
-          type: asset.mimeType || 'image/jpeg',
-          name: asset.fileName || 'profile.jpg',
-        } as any);
+        formData.append('image', resolveImageFilePart(asset, 'profile') as any);
 
-        const res = await api.post('/customer/profile/photo', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-        });
+        const resJson = await uploadMultipartWithXhr('/customer/profile/photo', 'POST', formData);
 
-        if (res.data?.data?.profile_photo_url) {
-          updateUser({ profile_photo_url: res.data.data.profile_photo_url });
+        if (resJson?.data?.profile_photo_url) {
+          updateUser({ profile_photo_url: resJson.data.profile_photo_url });
           toast.success('Photo Updated! 📸', 'Your profile photo has been refreshed.');
         }
       }
     } catch (err: any) {
-      popup.error('Upload Failed', err?.response?.data?.error?.message || 'Failed to upload photo');
+      popup.error('Upload Failed', err?.response?.data?.error?.message || err?.message || 'Failed to upload photo');
     } finally {
       setUploadingPhoto(false);
     }

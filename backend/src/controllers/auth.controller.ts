@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { OAuth2Client } from 'google-auth-library';
 import { prisma } from '../utils/prisma.js';
-import { supabase } from '../utils/supabase.js';
+import { supabase, createSupabaseAuthClient } from '../utils/supabase.js';
 import { smsQueue } from '../jobs/queues.js';
 import { redisClient } from '../utils/redis.js';
 import {
@@ -397,7 +397,8 @@ export const register = async (req: Request, res: Response): Promise<void> => {
     }
     createdSupabaseUserId = adminData.user.id;
 
-    const { data: authData, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+    const authClient = typeof createSupabaseAuthClient === 'function' ? createSupabaseAuthClient() : supabase;
+    const { data: authData, error: authError } = await authClient.auth.signInWithPassword({ email, password });
 
     if (authError || !authData.session || !authData.user) {
       await cleanupOrphanSupabaseUser(createdSupabaseUserId);
@@ -467,7 +468,8 @@ export const login = async (req: Request, res: Response): Promise<void> => {
   }
 
   try {
-    const { data: authData, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+    const authClient = typeof createSupabaseAuthClient === 'function' ? createSupabaseAuthClient() : supabase;
+    const { data: authData, error: authError } = await authClient.auth.signInWithPassword({ email, password });
 
     if (authError) {
       res.status(401).json({ success: false, error: { code: 'AUTH_FAILED', message: 'Invalid email or password' } });

@@ -36,6 +36,7 @@ jest.unstable_mockModule('google-auth-library', () => ({
 // Also mock Supabase with a shared singleton reference across test files
 jest.unstable_mockModule('../src/utils/supabase.js', () => ({
   supabase: supabaseMock,
+  createSupabaseAuthClient: () => supabaseMock,
 }));
 
 const ioMock = {

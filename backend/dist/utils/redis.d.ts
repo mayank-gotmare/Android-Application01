@@ -25,7 +25,7 @@ interface RedisLike {
 }
 /**
  * Shared key-value client routing to live ioredis when connected and cleanly falling back
- * to MemoryRedis in tests or when Redis is temporarily unreachable.
+ * to MemoryRedis in tests or when Redis is temporarily unreachable or quota-limited.
  */
 export declare const redisClient: RedisLike;
 export declare function getRedisMode(): 'redis' | 'memory';

@@ -267,28 +267,44 @@ router.put('/items/:id', handleDishImageUpload, async (req, res) => {
             }
         }
         let imagePath = existing.image_url;
+        let uploadedNewPath = null;
         if (file) {
             const validation = validateFile(file.buffer, file.mimetype, file.size);
             if (!validation.valid) {
                 res.status(400).json({ success: false, error: { code: 'INVALID_FILE', message: validation.error } });
                 return;
             }
-            // Delete old image
-            if (existing.image_url) {
-                await deleteFile(existing.image_url);
+            try {
+                const filename = generateFilename(file.originalname, 'dish');
+                const { path } = await uploadFile(restaurant_id, 'menu', `${id}/${filename}`, file.buffer, file.mimetype);
+                imagePath = path;
+                uploadedNewPath = path;
             }
-            const filename = generateFilename(file.originalname, 'dish');
-            const { path } = await uploadFile(restaurant_id, 'menu', `${id}/${filename}`, file.buffer, file.mimetype);
-            imagePath = path;
+            catch (uploadErr) {
+                res.status(500).json({
+                    success: false,
+                    error: {
+                        code: 'IMAGE_UPLOAD_FAILED',
+                        message: uploadErr?.message || 'Failed to upload dish image to storage',
+                    },
+                });
+                return;
+            }
+        }
+        const parsedPrice = price !== undefined ? parseFloat(price) : undefined;
+        if (parsedPrice !== undefined && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
+            res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid price value' } });
+            return;
         }
         const updateData = {
             ...(category_id !== undefined && { category_id }),
             ...(name !== undefined && { name }),
             ...(description !== undefined && { description }),
-            ...(price !== undefined && { price: parseFloat(price) }),
+            ...(parsedPrice !== undefined && { price: parsedPrice }),
             ...(is_veg !== undefined && { is_veg: is_veg === 'true' || is_veg === true }),
             ...(is_available !== undefined && { is_available: is_available === 'true' || is_available === true }),
-            ...(preparation_time_mins !== undefined && { preparation_time_mins: parseInt(preparation_time_mins) }),
+            ...(preparation_time_mins !== undefined &&
+                preparation_time_mins !== '' && { preparation_time_mins: parseInt(preparation_time_mins) }),
             image_url: imagePath,
         };
         if (stock_quantity !== undefined) {
@@ -298,12 +314,18 @@ router.put('/items/:id', handleDishImageUpload, async (req, res) => {
             where: { id: id },
             data: updateData
         });
+        if (uploadedNewPath && existing.image_url && existing.image_url !== uploadedNewPath) {
+            await deleteFile(existing.image_url);
+        }
         await bumpMenuVersionAndRefresh(restaurant_id, `item_updated:${item.id}`);
         res.json({ success: true, data: formatItemWithUrl(item) });
     }
     catch (error) {
         console.error(error);
-        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update item' } });
+        res.status(500).json({
+            success: false,
+            error: { code: 'INTERNAL_ERROR', message: error?.message || 'Failed to update item' },
+        });
     }
 });
 // DELETE /api/menu/items/:id/image — delete just the image

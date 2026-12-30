@@ -171,6 +171,27 @@ const memoryFallback = new MemoryRedis();
 let liveRedis = null;
 let bullConnection = null;
 let redisReady = false;
+let redisQuotaCooldownUntil = 0;
+const fallbackKeys = new Set();
+function isQuotaOrLimitError(err) {
+    const msg = String(err?.message || err || '').toLowerCase();
+    return (msg.includes('max requests limit exceeded') ||
+        msg.includes('limit exceeded') ||
+        msg.includes('maxdaily') ||
+        msg.includes('maxmonthly'));
+}
+function handleLiveRedisError(err) {
+    if (isQuotaOrLimitError(err)) {
+        const now = Date.now();
+        if (now >= redisQuotaCooldownUntil) {
+            console.warn('[Redis] Quota limit exceeded; routing to MemoryRedis fallback for 5m:', err?.message || err);
+        }
+        redisQuotaCooldownUntil = now + 5 * 60 * 1000;
+    }
+}
+function canUseLiveRedis() {
+    return Boolean(liveRedis && redisReady && Date.now() >= redisQuotaCooldownUntil);
+}
 const redisUrl = (process.env.REDIS_URL || '').trim();
 const useExternalRedis = Boolean(redisUrl) && process.env.NODE_ENV !== 'test';
 if (useExternalRedis) {
@@ -188,7 +209,10 @@ if (useExternalRedis) {
             redisReady = false;
         });
         liveRedis.on('error', (err) => {
-            redisReady = false;
+            handleLiveRedisError(err);
+            if (!isQuotaOrLimitError(err)) {
+                redisReady = false;
+            }
             console.warn('[Redis] Connection error (falling back if unavailable):', err?.message || err);
         });
         // Dedicated BullMQ connection requires maxRetriesPerRequest = null per BullMQ spec
@@ -197,6 +221,7 @@ if (useExternalRedis) {
             enableReadyCheck: false,
         });
         bullConnection.on('error', (err) => {
+            handleLiveRedisError(err);
             console.warn('[BullMQ Redis] Connection error:', err?.message || err);
         });
     }
@@ -211,60 +236,68 @@ else {
 }
 /**
  * Shared key-value client routing to live ioredis when connected and cleanly falling back
- * to MemoryRedis in tests or when Redis is temporarily unreachable.
+ * to MemoryRedis in tests or when Redis is temporarily unreachable or quota-limited.
  */
 export const redisClient = {
     async setex(key, seconds, value) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
-                return await liveRedis.setex(key, Math.max(1, Math.floor(seconds)), value);
+                const res = await liveRedis.setex(key, Math.max(1, Math.floor(seconds)), value);
+                fallbackKeys.delete(key);
+                return res;
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
+        fallbackKeys.add(key);
         return memoryFallback.setex(key, seconds, value);
     },
     async get(key) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
-                return await liveRedis.get(key);
+                const val = await liveRedis.get(key);
+                if (val !== null)
+                    return val;
+                if (!fallbackKeys.has(key))
+                    return null;
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.get(key);
     },
     async del(key) {
-        if (liveRedis && redisReady) {
+        fallbackKeys.delete(key);
+        if (canUseLiveRedis()) {
             try {
-                return await liveRedis.del(key);
+                await liveRedis.del(key);
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.del(key);
     },
     async incr(key) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return await liveRedis.incr(key);
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.incr(key);
     },
     async decr(key) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return await liveRedis.decr(key);
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.decr(key);
@@ -273,74 +306,74 @@ export const redisClient = {
         const entries = Object.entries(data);
         if (entries.length === 0)
             return 0;
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return await liveRedis.hset(key, data);
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.hset(key, data);
     },
     async hgetall(key) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return await liveRedis.hgetall(key);
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.hgetall(key);
     },
     async hincrby(key, field, increment) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return await liveRedis.hincrby(key, field, increment);
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.hincrby(key, field, increment);
     },
     async expire(key, seconds) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return await liveRedis.expire(key, Math.max(1, Math.floor(seconds)));
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.expire(key, seconds);
     },
     async setNxEx(key, seconds, value) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 const res = await liveRedis.set(key, value, 'EX', Math.max(1, Math.floor(seconds)), 'NX');
                 return res === 'OK';
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.setNxEx(key, seconds, value);
     },
     async geoadd(key, lng, lat, member) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return Number(await liveRedis.geoadd(key, lng, lat, member));
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.geoadd(key, lng, lat, member);
     },
     async geosearch(key, lng, lat, radiusKm) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 const raw = await liveRedis.georadius(key, lng, lat, radiusKm, 'km', 'WITHDIST', 'WITHCOORD', 'ASC');
                 if (Array.isArray(raw)) {
@@ -352,41 +385,41 @@ export const redisClient = {
                     }));
                 }
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.geosearch(key, lng, lat, radiusKm);
     },
     async zadd(key, score, member) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return Number(await liveRedis.zadd(key, score, member));
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.zadd(key, score, member);
     },
     async zrangebyscore(key, min, max) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return await liveRedis.zrangebyscore(key, min, max);
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.zrangebyscore(key, min, max);
     },
     async zrem(key, member) {
-        if (liveRedis && redisReady) {
+        if (canUseLiveRedis()) {
             try {
                 return Number(await liveRedis.zrem(key, member));
             }
-            catch {
-                // fallback below
+            catch (err) {
+                handleLiveRedisError(err);
             }
         }
         return memoryFallback.zrem(key, member);
@@ -399,10 +432,10 @@ export const redisClient = {
     },
 };
 export function getRedisMode() {
-    return liveRedis ? 'redis' : 'memory';
+    return canUseLiveRedis() ? 'redis' : 'memory';
 }
 export function isRedisConnected() {
-    return liveRedis ? redisReady : false;
+    return canUseLiveRedis();
 }
 export function getBullMqConnection() {
     return bullConnection;

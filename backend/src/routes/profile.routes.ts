@@ -212,11 +212,8 @@ router.post('/logo', upload.single('image'), async (req: Request, res: Response)
   }
 
   try {
-    // Get existing logo to delete old one
+    // Get existing logo to delete old one only after the new upload succeeds
     const existing = await prisma.restaurant.findUnique({ where: { id: restaurant_id }, select: { logo_url: true } });
-    if (existing?.logo_url) {
-      await deleteFile(existing.logo_url);
-    }
 
     const filename = generateFilename(file.originalname, 'profile');
     const { path, publicUrl } = await uploadFile(restaurant_id, 'profile', filename, file.buffer, file.mimetype);
@@ -225,6 +222,10 @@ router.post('/logo', upload.single('image'), async (req: Request, res: Response)
       where: { id: restaurant_id },
       data: { logo_url: path },
     });
+
+    if (existing?.logo_url && existing.logo_url !== path) {
+      await deleteFile(existing.logo_url);
+    }
 
     res.json({ success: true, data: { logo_url: publicUrl, path } });
   } catch (error: any) {
@@ -268,9 +269,6 @@ router.post('/cover', upload.single('image'), async (req: Request, res: Response
 
   try {
     const existing = await prisma.restaurant.findUnique({ where: { id: restaurant_id }, select: { cover_image_url: true } });
-    if (existing?.cover_image_url) {
-      await deleteFile(existing.cover_image_url);
-    }
 
     const filename = generateFilename(file.originalname, 'cover');
     const { path, publicUrl } = await uploadFile(restaurant_id, 'cover', filename, file.buffer, file.mimetype);
@@ -279,6 +277,10 @@ router.post('/cover', upload.single('image'), async (req: Request, res: Response
       where: { id: restaurant_id },
       data: { cover_image_url: path },
     });
+
+    if (existing?.cover_image_url && existing.cover_image_url !== path) {
+      await deleteFile(existing.cover_image_url);
+    }
 
     res.json({ success: true, data: { cover_image_url: publicUrl, path } });
   } catch (error: any) {

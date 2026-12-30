@@ -60,8 +60,9 @@ export default function CartScreen() {
   const [applyingCoupon, setApplyingCoupon] = useState(false);
   const [couponError, setCouponError] = useState('');
   const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(null);
+  const tipAmount = Math.max(0, Number(selectedTip) || 0);
 
-  const finalTotal = itemTotal + deliveryFee + platformFee + taxAmount - discountAmount;
+  const finalTotal = Math.max(0, itemTotal + deliveryFee + platformFee + taxAmount + tipAmount - discountAmount);
 
   const handleApplyCoupon = async () => {
     if (!couponCode || !restaurantId) return;
@@ -240,6 +241,9 @@ export default function CartScreen() {
     setAppliedCouponCode(null);
     setDiscountAmount(0);
     setCouponError('');
+    setSelectedTip(0);
+    setCustomTipInput('');
+    setShowCustomTip(false);
 
     if (orderData?.id) {
       useActiveOrderStore.getState().setActiveOrder(
@@ -369,16 +373,22 @@ export default function CartScreen() {
 
       let quoteId: string | undefined;
       let quoteSignature: string | undefined;
+      let quoteGrandTotal: number | undefined;
       try {
         const quoteRes = await api.post('/cart/price', {
           restaurant_id: restaurantId,
           items: normalizedItems,
           address_id: activeAddressId,
           coupon_code: appliedCouponCode || undefined,
+          tip_amount: tipAmount,
         });
         if (quoteRes.data?.success && quoteRes.data.data?.quote_id) {
           quoteId = quoteRes.data.data.quote_id;
           quoteSignature = quoteRes.data.data.quote_signature;
+          const serverTotal = Number(quoteRes.data.data?.breakdown?.grand_total);
+          if (Number.isFinite(serverTotal)) {
+            quoteGrandTotal = serverTotal;
+          }
         }
       } catch {
         // Fallback to server-side order pricing if quote endpoint is unreachable
@@ -386,28 +396,49 @@ export default function CartScreen() {
 
       const specialParts = [
         ...selectedInstructions,
-        ...(selectedTip > 0 ? [`Cash tip for rider: ₹${selectedTip}`] : []),
+        ...(tipAmount > 0
+          ? [`Delivery partner tip: ₹${tipAmount.toFixed(0)} (${paymentMethod === 'cod' ? 'COD' : 'Prepaid'})`]
+          : []),
       ];
       const specialInstructionsText = specialParts.length > 0 ? specialParts.join(' • ') : undefined;
 
-      const res = await api.post(
-        '/orders',
-        {
-          restaurant_id: restaurantId,
-          items: normalizedItems,
-          payment_method: paymentMethod,
-          idempotency_key: idempotencyKey,
-          quote_id: quoteId,
-          quote_signature: quoteSignature,
-          delivery_address_id: activeAddressId,
-          confirm_address: true,
-          coupon_code: appliedCouponCode,
-          ...(specialInstructionsText ? { special_instructions: specialInstructionsText } : {}),
-        },
-        {
-          headers: { 'Idempotency-Key': idempotencyKey },
+      const submitOrder = (includeQuote: boolean, idemKey: string) =>
+        api.post(
+          '/orders',
+          {
+            restaurant_id: restaurantId,
+            items: normalizedItems,
+            payment_method: paymentMethod,
+            idempotency_key: idemKey,
+            ...(includeQuote && quoteId
+              ? {
+                  quote_id: quoteId,
+                  quote_signature: quoteSignature,
+                  ...(quoteGrandTotal !== undefined ? { expected_total: quoteGrandTotal } : {}),
+                }
+              : {}),
+            delivery_address_id: activeAddressId,
+            confirm_address: true,
+            coupon_code: appliedCouponCode,
+            tip_amount: tipAmount,
+            ...(specialInstructionsText ? { special_instructions: specialInstructionsText } : {}),
+          },
+          {
+            headers: { 'Idempotency-Key': idemKey },
+          }
+        );
+
+      let res;
+      try {
+        res = await submitOrder(Boolean(quoteId), idempotencyKey);
+      } catch (orderErr: any) {
+        if (quoteId && orderErr?.response?.data?.error?.code === 'INVALID_QUOTE') {
+          const retryKey = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          res = await submitOrder(false, retryKey);
+        } else {
+          throw orderErr;
         }
-      );
+      }
 
       if (res.data.success) {
         const orderData = res.data.data;
@@ -843,6 +874,16 @@ export default function CartScreen() {
             <Text style={styles.billValue}>₹{taxAmount.toFixed(2)}</Text>
           </View>
 
+          {tipAmount > 0 && (
+            <View style={styles.billRow}>
+              <View style={styles.billLabelRow}>
+                <MaterialCommunityIcons name="moped" size={15} color={BrandColors.textSecondary} />
+                <Text style={styles.billLabel}>Delivery partner tip</Text>
+              </View>
+              <Text style={styles.billValue}>₹{tipAmount.toFixed(2)}</Text>
+            </View>
+          )}
+
           {discountAmount > 0 && (
             <View style={styles.billRow}>
               <View style={styles.billLabelRow}>
@@ -915,7 +956,7 @@ export default function CartScreen() {
             <View style={{ flex: 1, paddingRight: 12 }}>
               <Text style={styles.cardTitle}>Tip your delivery partner</Text>
               <Text style={styles.tipSub}>
-                Your kindness means a lot! 100% of your tip goes directly to your delivery partner in cash.
+                Your kindness means a lot! 100% of your tip goes directly to your delivery partner.
               </Text>
             </View>
             <View style={styles.tipRiderBadge}>
@@ -932,6 +973,7 @@ export default function CartScreen() {
                   style={[styles.tipChip, active && styles.tipChipActive]}
                   onPress={() => {
                     setShowCustomTip(false);
+                    setCustomTipInput('');
                     setSelectedTip((prev) => (prev === amt ? 0 : amt));
                   }}
                 >
@@ -940,10 +982,33 @@ export default function CartScreen() {
               );
             })}
             <TouchableOpacity
-              style={[styles.tipChip, showCustomTip && styles.tipChipActive]}
-              onPress={() => setShowCustomTip((prev) => !prev)}
+              style={[
+                styles.tipChip,
+                (showCustomTip || (selectedTip > 0 && ![20, 30, 50].includes(selectedTip))) && styles.tipChipActive,
+              ]}
+              onPress={() => {
+                if (showCustomTip) {
+                  setShowCustomTip(false);
+                  if (![20, 30, 50].includes(selectedTip)) {
+                    setSelectedTip(0);
+                    setCustomTipInput('');
+                  }
+                } else {
+                  setShowCustomTip(true);
+                  const parsed = Number(customTipInput || 0);
+                  setSelectedTip(Number.isFinite(parsed) && parsed > 0 ? parsed : 0);
+                }
+              }}
             >
-              <Text style={[styles.tipChipText, showCustomTip && styles.tipChipTextActive]}>Custom</Text>
+              <Text
+                style={[
+                  styles.tipChipText,
+                  (showCustomTip || (selectedTip > 0 && ![20, 30, 50].includes(selectedTip))) &&
+                    styles.tipChipTextActive,
+                ]}
+              >
+                Custom
+              </Text>
             </TouchableOpacity>
           </View>
 

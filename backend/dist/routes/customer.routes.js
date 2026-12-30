@@ -172,22 +172,26 @@ router.post('/profile/photo', upload.single('image'), async (req, res) => {
         return;
     }
     try {
+        const userId = req.user.id;
         const filename = generateFilename(file.originalname, 'profile');
-        const path = `users/${req.user.id}/${filename}`;
-        const uploadResult = await uploadFile('users', req.user.id, filename, file.buffer, file.mimetype);
-        // Check old photo and delete if exists
-        const oldUser = await prisma.user.findUnique({ where: { id: req.user.id }, select: { profile_photo_url: true } });
-        if (oldUser?.profile_photo_url) {
-            await deleteFile(oldUser.profile_photo_url);
-        }
+        const uploadResult = await uploadFile('users', userId, filename, file.buffer, file.mimetype);
+        // Check old photo and delete after new photo is safely uploaded
+        const oldUser = await prisma.user.findUnique({ where: { id: userId }, select: { profile_photo_url: true } });
         await prisma.user.update({
-            where: { id: req.user.id },
+            where: { id: userId },
             data: { profile_photo_url: uploadResult.path }
         });
+        if (oldUser?.profile_photo_url && oldUser.profile_photo_url !== uploadResult.path) {
+            await deleteFile(oldUser.profile_photo_url);
+        }
         res.json({ success: true, data: { profile_photo_url: getPublicUrl(uploadResult.path) } });
     }
     catch (error) {
-        res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to upload photo' } });
+        console.error('Customer profile photo upload failed:', error);
+        res.status(500).json({
+            success: false,
+            error: { code: 'UPLOAD_FAILED', message: error?.message || 'Failed to upload photo' },
+        });
     }
 });
 router.delete('/profile/photo', async (req, res) => {

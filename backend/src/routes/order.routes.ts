@@ -115,15 +115,43 @@ router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (re
       return;
     }
 
-    let verifiedQuote: Awaited<ReturnType<typeof verifySignedQuote>> | null = null;
-    if (quote_id) {
-      verifiedQuote = await verifySignedQuote({
-        quoteId: String(quote_id),
-        quoteSignature: quote_signature ? String(quote_signature) : undefined,
-        userId: user.id,
-        restaurantId: String(restaurant_id),
-        expectedTotal: expected_total !== undefined ? Number(expected_total) : undefined,
+    const rawTip = req.body?.tip_amount;
+    const parsedTip = rawTip !== undefined && rawTip !== null && rawTip !== '' ? Number(rawTip) : 0;
+    if (!Number.isFinite(parsedTip) || parsedTip < 0 || parsedTip > 5000) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Invalid delivery tip amount.' },
       });
+      return;
+    }
+    const normalizedTip = Number(parsedTip.toFixed(2));
+
+    let verifiedQuote: Awaited<ReturnType<typeof verifySignedQuote>> | null = null;
+    let quoteLostFromCache = false;
+    if (quote_id) {
+      try {
+        verifiedQuote = await verifySignedQuote({
+          quoteId: String(quote_id),
+          quoteSignature: quote_signature ? String(quote_signature) : undefined,
+          userId: user.id,
+          restaurantId: String(restaurant_id),
+          expectedTotal: expected_total !== undefined ? Number(expected_total) : undefined,
+        });
+      } catch (quoteErr: any) {
+        if (
+          quoteErr instanceof QuoteValidationError &&
+          (quoteErr.message === 'Price quote has expired or does not exist' ||
+            quoteErr.message === 'Price quote has expired')
+        ) {
+          console.warn(
+            '[Order Quote Fallback] Recomputing authoritative DB pricing after quote cache miss:',
+            quoteErr.message
+          );
+          quoteLostFromCache = true;
+        } else {
+          throw quoteErr;
+        }
+      }
     }
 
     if (idempotency_key) {
@@ -372,7 +400,7 @@ router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (re
     }
     let delivery_fee = launchSettings.freeDeliveryEnabled ? 0 : Math.min(calculated_delivery_fee, 25);
     let tax_amount = Number((item_subtotal * 0.02).toFixed(2));
-    let total_amount = item_subtotal + delivery_fee + platform_fee + tax_amount;
+    let total_amount = item_subtotal + delivery_fee + platform_fee + tax_amount + normalizedTip;
     let discount_amount = 0;
     let valid_coupon_id: string | null = null;
     let platform_discount_share = 0;
@@ -413,10 +441,31 @@ router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (re
       discount_amount = verifiedQuote.breakdown.discount_amount;
       platform_discount_share = verifiedQuote.breakdown.platform_discount_share;
       restaurant_discount_share = verifiedQuote.breakdown.restaurant_discount_share;
-      total_amount = verifiedQuote.breakdown.grand_total;
+      const quoteTip = Number(verifiedQuote.breakdown.tip_amount || 0);
+      if (normalizedTip > 0 && Math.abs(quoteTip - normalizedTip) > 0.01) {
+        total_amount = Number(
+          Math.max(0, verifiedQuote.breakdown.grand_total - quoteTip + normalizedTip).toFixed(2)
+        );
+      } else {
+        total_amount = verifiedQuote.breakdown.grand_total;
+      }
       if (verifiedQuote.coupon_id && !valid_coupon_id) {
         valid_coupon_id = verifiedQuote.coupon_id;
       }
+    } else if (
+      quoteLostFromCache &&
+      expected_total !== undefined &&
+      Number.isFinite(Number(expected_total)) &&
+      Math.abs(Number(expected_total) - total_amount) > 0.01
+    ) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'PRICE_CHANGED',
+          message: 'Menu or delivery pricing changed during checkout. Please review the updated total and try again.',
+        },
+      });
+      return;
     }
 
     let razorpay_order_id = null;
@@ -555,6 +604,10 @@ router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (re
       }
 
       const deliveryOtp = String(crypto.randomInt(1000, 10000));
+      const resolvedInstructions =
+        normalizedTip > 0 && (!special_instructions || !String(special_instructions).toLowerCase().includes('tip'))
+          ? [special_instructions, `Delivery partner tip: ₹${normalizedTip.toFixed(2)}`].filter(Boolean).join(' • ')
+          : special_instructions;
 
       // 2. Create the order
       const createdOrder = await tx.order.create({
@@ -579,7 +632,7 @@ router.post('/', authorizeRole(['customer']), idempotencyMiddleware(), async (re
           payment_gateway,
           quote_id: verifiedQuote?.quote_id || null,
           idempotency_key: idempotency_key || randomUUID(),
-          special_instructions,
+          special_instructions: resolvedInstructions,
           coupon_id: valid_coupon_id,
           delivery_otp: deliveryOtp,
           order_items: {

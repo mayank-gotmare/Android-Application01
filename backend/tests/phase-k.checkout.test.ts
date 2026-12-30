@@ -342,5 +342,115 @@ describe('Phase K — Cart, Checkout, Coupon Limits & Payment', () => {
       expect(capturedOrderData.total_amount).toBe(535);
       expect(capturedOrderData.delivery_otp).toMatch(/^\d{4}$/);
     });
+
+    it('adds tip_amount to total_amount without altering restaurant_transfer and falls back cleanly on missing Redis quote', async () => {
+      const token = authCustomer();
+      prismaMock.address.findFirst.mockResolvedValueOnce(validAddress);
+      prismaMock.restaurant.findUnique.mockResolvedValueOnce(activeRestaurant);
+      prismaMock.menuItem.findUnique.mockResolvedValueOnce({
+        id: 'item-1',
+        name: 'Paneer Tikka',
+        price: 250,
+        restaurant_id: 'rest-1',
+        is_deleted: false,
+        is_available: true,
+        stock_quantity: 5,
+        customizations: [],
+      });
+      prismaMock.adminConfig.findMany.mockResolvedValue([
+        { key: 'PLATFORM_FEE', value: '5' },
+        { key: 'DELIVERY_BASE_FEE', value: '20' },
+        { key: 'FREE_DELIVERY_ENABLED', value: 'false' },
+        { key: 'LAUNCH_DAY_END_DATE', value: '2026-09-20' },
+      ]);
+      prismaMock.restaurantPartner.findFirst.mockResolvedValueOnce(null);
+
+      let capturedOrderData: any = null;
+      prismaMock.$transaction.mockImplementationOnce(async (cb: any) => {
+        const tx = {
+          menuItem: {
+            findUnique: jest.fn<any>().mockResolvedValue({ id: 'item-1', name: 'Paneer Tikka', stock_quantity: 5 }),
+            updateMany: jest.fn<any>().mockResolvedValue({ count: 1 }),
+          },
+          order: {
+            create: jest.fn<any>().mockImplementation(async ({ data }: any) => {
+              capturedOrderData = data;
+              return {
+                id: 'new-order-tip-1',
+                ...data,
+                restaurant: activeRestaurant,
+                order_items: [],
+                delivery_address: validAddress,
+                created_at: new Date(),
+              };
+            }),
+          },
+        };
+        return cb(tx);
+      });
+
+      const res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          restaurant_id: 'rest-1',
+          delivery_address_id: 'addr-1',
+          confirm_address: true,
+          payment_method: 'cod',
+          quote_id: '00000000-0000-4000-8000-000000000099',
+          quote_signature: 'stale-signature',
+          expected_total: 300,
+          tip_amount: 20,
+          items: [{ menu_item_id: 'item-1', quantity: 1 }],
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      // 250 item + 20 delivery + 5 platform + 5 tax + 20 tip = 300 total; 15% commission on 250 = 37.5 => restaurant_transfer = 212.5
+      expect(capturedOrderData.total_amount).toBe(300);
+      expect(capturedOrderData.restaurant_commission).toBe(37.5);
+      expect(capturedOrderData.restaurant_transfer).toBe(212.5);
+      expect(capturedOrderData.special_instructions).toContain('Delivery partner tip: ₹20.00');
+    });
+
+    it('rejects with 409 PRICE_CHANGED if quote cache missed and expected_total mismatches DB price', async () => {
+      const token = authCustomer();
+      prismaMock.address.findFirst.mockResolvedValueOnce(validAddress);
+      prismaMock.restaurant.findUnique.mockResolvedValueOnce(activeRestaurant);
+      prismaMock.menuItem.findUnique.mockResolvedValueOnce({
+        id: 'item-1',
+        name: 'Paneer Tikka',
+        price: 250,
+        restaurant_id: 'rest-1',
+        is_deleted: false,
+        is_available: true,
+        stock_quantity: 5,
+        customizations: [],
+      });
+      prismaMock.adminConfig.findMany.mockResolvedValue([
+        { key: 'PLATFORM_FEE', value: '5' },
+        { key: 'DELIVERY_BASE_FEE', value: '20' },
+        { key: 'FREE_DELIVERY_ENABLED', value: 'false' },
+        { key: 'LAUNCH_DAY_END_DATE', value: '2026-09-20' },
+      ]);
+
+      const res = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          restaurant_id: 'rest-1',
+          delivery_address_id: 'addr-1',
+          confirm_address: true,
+          payment_method: 'cod',
+          quote_id: '00000000-0000-4000-8000-000000000099',
+          quote_signature: 'stale-signature',
+          expected_total: 200,
+          tip_amount: 20,
+          items: [{ menu_item_id: 'item-1', quantity: 1 }],
+        });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('PRICE_CHANGED');
+    });
   });
 });

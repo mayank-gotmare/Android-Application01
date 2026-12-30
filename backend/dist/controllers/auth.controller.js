@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { OAuth2Client } from 'google-auth-library';
 import { prisma } from '../utils/prisma.js';
-import { supabase } from '../utils/supabase.js';
+import { supabase, createSupabaseAuthClient } from '../utils/supabase.js';
 import { smsQueue } from '../jobs/queues.js';
 import { redisClient } from '../utils/redis.js';
 import { ACCESS_TOKEN_EXPIRY_SECONDS, REFRESH_TOKEN_EXPIRY_SECONDS, generateRefreshToken, hashOtp, hashRefreshToken, isConstantTimeEqual, revokeToken, signAuthToken, } from '../utils/jwt.js';
@@ -344,7 +344,8 @@ export const register = async (req, res) => {
             return;
         }
         createdSupabaseUserId = adminData.user.id;
-        const { data: authData, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+        const authClient = typeof createSupabaseAuthClient === 'function' ? createSupabaseAuthClient() : supabase;
+        const { data: authData, error: authError } = await authClient.auth.signInWithPassword({ email, password });
         if (authError || !authData.session || !authData.user) {
             await cleanupOrphanSupabaseUser(createdSupabaseUserId);
             res.status(500).json({ success: false, error: { code: 'SESSION_ERROR', message: 'User created but failed to generate session.' } });
@@ -405,7 +406,8 @@ export const login = async (req, res) => {
         return;
     }
     try {
-        const { data: authData, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+        const authClient = typeof createSupabaseAuthClient === 'function' ? createSupabaseAuthClient() : supabase;
+        const { data: authData, error: authError } = await authClient.auth.signInWithPassword({ email, password });
         if (authError) {
             res.status(401).json({ success: false, error: { code: 'AUTH_FAILED', message: 'Invalid email or password' } });
             return;
