@@ -54,6 +54,8 @@ services:
         sync: false
       - key: REDIS_URL
         sync: false
+      - key: BULLMQ_ENABLED
+        value: "false"
       - key: PII_ENCRYPTION_KEY
         sync: false
       - key: METRICS_TOKEN

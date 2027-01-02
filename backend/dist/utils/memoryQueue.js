@@ -11,7 +11,14 @@ class MemoryQueue {
         registeredQueues.add(name);
         const connection = getBullMqConnection();
         if (connection) {
-            this.bullQueue = new BullQueue(name, { ...(opts || {}), connection: connection });
+            this.bullQueue = new BullQueue(name, {
+                defaultJobOptions: {
+                    removeOnComplete: 50,
+                    removeOnFail: 100,
+                },
+                ...(opts || {}),
+                connection: connection,
+            });
         }
     }
     async add(name, data, opts) {
@@ -76,8 +83,13 @@ class MemoryWorker {
     constructor(queueName, handler) {
         const connection = getBullMqConnection();
         if (connection) {
+            const drainDelay = Math.max(5, Number(process.env.BULLMQ_DRAIN_DELAY_SEC || 30));
+            const stalledInterval = Math.max(30_000, Number(process.env.BULLMQ_STALLED_INTERVAL_MS || 300_000));
             this.bullWorker = new BullWorker(queueName, async (job) => handler(job), {
                 connection: connection,
+                drainDelay,
+                stalledInterval,
+                lockDuration: 60_000,
             });
             this.bullWorker.on('failed', (job, err) => {
                 console.error(`[BullMQ Worker] Job failed [${queueName}:${job?.id}]:`, err?.message || err);

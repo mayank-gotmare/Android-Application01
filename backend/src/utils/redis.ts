@@ -238,6 +238,9 @@ function canUseLiveRedis(): boolean {
 
 const redisUrl = (process.env.REDIS_URL || '').trim();
 const useExternalRedis = Boolean(redisUrl) && process.env.NODE_ENV !== 'test';
+const bullMqEnabled =
+  useExternalRedis &&
+  String(process.env.BULLMQ_ENABLED ?? 'false').trim().toLowerCase() === 'true';
 
 if (useExternalRedis) {
   try {
@@ -261,15 +264,19 @@ if (useExternalRedis) {
       console.warn('[Redis] Connection error (falling back if unavailable):', err?.message || err);
     });
 
-    // Dedicated BullMQ connection requires maxRetriesPerRequest = null per BullMQ spec
-    bullConnection = new Redis(redisUrl, {
-      maxRetriesPerRequest: null,
-      enableReadyCheck: false,
-    });
-    bullConnection.on('error', (err) => {
-      handleLiveRedisError(err);
-      console.warn('[BullMQ Redis] Connection error:', err?.message || err);
-    });
+    if (bullMqEnabled) {
+      // Dedicated BullMQ connection requires maxRetriesPerRequest = null per BullMQ spec
+      bullConnection = new Redis(redisUrl, {
+        maxRetriesPerRequest: null,
+        enableReadyCheck: false,
+      });
+      bullConnection.on('error', (err) => {
+        handleLiveRedisError(err);
+        console.warn('[BullMQ Redis] Connection error:', err?.message || err);
+      });
+    } else {
+      console.log('[Redis] KV mode active; BullMQ polling disabled (set BULLMQ_ENABLED=true to opt in).');
+    }
   } catch (err: any) {
     console.warn('[Redis] Failed to initialize ioredis, using MemoryRedis fallback:', err?.message || err);
     liveRedis = null;
