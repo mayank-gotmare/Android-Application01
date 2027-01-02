@@ -29,9 +29,18 @@ export default function About() {
               Tastifyy is a food discovery, ordering, and delivery platform that connects customers with local restaurants.
             </p>
             <CompanyAttribution className="text-sm font-semibold text-gray-600" />
-            <p className="text-center">
+            <p className="text-center flex flex-wrap justify-center gap-4">
               <Link to="/contact" className="font-bold text-brand-primary hover:underline">
                 Contact Tastifyy customer care
+              </Link>
+              <Link to="/privacy-policy" className="font-bold text-brand-primary hover:underline">
+                Privacy Policy
+              </Link>
+              <Link to="/terms" className="font-bold text-brand-primary hover:underline">
+                Terms of Service
+              </Link>
+              <Link to="/delete-account" className="font-bold text-brand-primary hover:underline">
+                Delete Account
               </Link>
             </p>
           </div>

@@ -343,4 +343,63 @@ describe('Phase 1 — Security, Auth, OTP Lock, JWT & Socket Auth', () => {
       );
     });
   });
+
+  describe('Play Store Compliance: Self-Service Account Deletion', () => {
+    it('blocks deletion when customer has active orders and anonymizes PII + revokes JWT when clear', async () => {
+      const { signAuthToken } = await import('../src/utils/jwt.js');
+      const userId = '11111111-2222-3333-4444-555555555555';
+      const token = signAuthToken({ id: userId, role: 'customer', email: 'del@tastifyy.in' });
+
+      prismaMock.user.findUnique.mockResolvedValue({
+        id: userId,
+        role: 'customer',
+        is_active: true,
+        profile_photo_url: null,
+      });
+      prismaMock.order.count.mockResolvedValueOnce(1);
+
+      const blockedRes = await request(app)
+        .delete('/api/auth/account')
+        .set('Authorization', `Bearer ${token}`);
+      expect(blockedRes.status).toBe(409);
+      expect(blockedRes.body.error.code).toBe('ACTIVE_ORDERS_EXIST');
+
+      prismaMock.order.count.mockResolvedValueOnce(0);
+      let capturedUserUpdate: any = null;
+      prismaMock.$transaction.mockImplementationOnce(async (cb: any) => {
+        const tx = {
+          address: { updateMany: jest.fn<any>().mockResolvedValue({ count: 1 }) },
+          userFavorite: { deleteMany: jest.fn<any>().mockResolvedValue({ count: 2 }) },
+          refreshToken: { updateMany: jest.fn<any>().mockResolvedValue({ count: 1 }) },
+          user: {
+            update: jest.fn<any>().mockImplementation(async ({ data }: any) => {
+              capturedUserUpdate = data;
+              return { id: userId, ...data };
+            }),
+          },
+        };
+        return cb(tx);
+      });
+
+      const okRes = await request(app)
+        .delete('/api/auth/account')
+        .set('Authorization', `Bearer ${token}`);
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.success).toBe(true);
+      expect(capturedUserUpdate).toEqual(
+        expect.objectContaining({
+          is_active: false,
+          name: 'Deleted User',
+          email: null,
+          fcm_token: null,
+        })
+      );
+      expect(capturedUserUpdate.phone).toMatch(/^del_[a-f0-9]{11}$/i);
+
+      const afterRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${token}`);
+      expect(afterRes.status).toBe(401);
+    });
+  });
 });

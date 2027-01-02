@@ -16,6 +16,9 @@ const AdminDashboard = lazy(() => import('./pages/admin/Dashboard'));
 const CustomerLogin = lazy(() => import('./pages/customer/Login'));
 const CustomerRegister = lazy(() => import('./pages/customer/Register'));
 const Contact = lazy(() => import('./pages/customer/Contact'));
+const PrivacyPolicy = lazy(() => import('./pages/customer/PrivacyPolicy'));
+const Terms = lazy(() => import('./pages/customer/Terms'));
+const DeleteAccount = lazy(() => import('./pages/customer/DeleteAccount'));
 const RestaurantRegister = lazy(() => import('./pages/restaurant/Register'));
 const RestaurantLogin = lazy(() => import('./pages/restaurant/Login'));
 const DashboardLayout = lazy(() => import('./pages/restaurant/DashboardLayout'));
@@ -97,6 +100,9 @@ function AppRoutes() {
       <Route path="/food-delivery-in-sakoli" element={<SakoliLanding />} />
       <Route path="/restaurant/:seoSlug" element={<RestaurantDetails />} />
       <Route path="/contact" element={<Contact />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+      <Route path="/terms" element={<Terms />} />
+      <Route path="/delete-account" element={<DeleteAccount />} />
       <Route
         path="/customer/search"
         element={

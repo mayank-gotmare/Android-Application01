@@ -13,6 +13,7 @@
     },
     "android": {
       "package": "com.tastifyy.app",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#FFF5E8",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

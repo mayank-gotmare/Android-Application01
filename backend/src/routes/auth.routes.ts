@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { register, login, me, logout, refresh, sendOtp, verifyOtp, googleLogin } from '../controllers/auth.controller.js';
+import { register, login, me, logout, refresh, sendOtp, verifyOtp, googleLogin, deleteAccount } from '../controllers/auth.controller.js';
 
 const router = Router();
 
@@ -19,6 +19,7 @@ router.post('/otp/verify', verifyOtp);
 router.post('/refresh', refresh);
 router.get('/me', authenticate, me);
 router.post('/logout', logout);
+router.delete('/account', authenticate, deleteAccount);
 
 // FCM Token Registration
 router.post('/fcm-token', authenticate, async (req, res) => {

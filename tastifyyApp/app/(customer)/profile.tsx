@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, ActivityIndicator, StatusBar, ImageBackground, Image } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Modal, TextInput, ActivityIndicator, StatusBar, ImageBackground, Image, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuthStore } from '../../store/authStore';
@@ -241,6 +241,31 @@ export default function ProfileScreen() {
         }
         toast.info('Logged Out', 'Any active orders stay active and will resume when you sign back in.');
         router.replace('/(auth)/login');
+      },
+    });
+  };
+
+  const handleDeleteAccount = () => {
+    if (!user) return;
+    popup.confirm({
+      title: 'Delete Account Permanently?',
+      message:
+        'This will permanently remove your saved addresses, favorites, and personal profile data. Past order receipts are retained for tax compliance.',
+      confirmText: 'Delete Account',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await api.delete('/auth/account');
+          await logout();
+          toast.info('Account Deleted', 'Your Tastifyy account and personal data have been removed.');
+          router.replace('/(auth)/login');
+        } catch (err: any) {
+          popup.error(
+            'Unable to Delete Account',
+            err?.response?.data?.error?.message || 'Failed to delete your account. Please try again.'
+          );
+        }
       },
     });
   };
@@ -582,6 +607,11 @@ export default function ProfileScreen() {
           {renderSettingOption('person-outline', 'Edit Profile', 'Update your name and contact details', handleOpenEditModal)}
           {user?.profile_photo_url && renderSettingOption('trash-outline', 'Remove Profile Photo', 'Delete your current photo', handleDeletePhoto)}
           {renderSettingOption('help-buoy-outline', 'Help & Support', 'Get help with your past orders', () => router.push('/(customer)/support'))}
+          {renderSettingOption('shield-checkmark-outline', 'Privacy Policy', 'How Tastifyy handles your personal data', () => {
+            Linking.openURL('https://tastifyy.in/privacy-policy').catch(() => undefined);
+          })}
+          {user &&
+            renderSettingOption('person-remove-outline', 'Delete Account', 'Permanently erase your account & profile data', handleDeleteAccount)}
         </View>
 
         {user ? (

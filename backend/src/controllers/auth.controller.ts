@@ -18,7 +18,7 @@ import {
 import { logger, setLogContext } from '../utils/logger.js';
 import { incAuthMetric } from '../utils/metrics.js';
 import { enqueueOutboxEvent } from '../utils/outbox.js';
-import { getPublicUrl, uploadFile, validateFile, generateFilename } from '../services/storage.service.js';
+import { getPublicUrl, uploadFile, deleteFile, validateFile, generateFilename } from '../services/storage.service.js';
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const SELF_REGISTER_ROLES = new Set(['customer', 'restaurant_partner', 'delivery_partner']);
@@ -688,6 +688,101 @@ export const logout = async (req: Request, res: Response): Promise<void> => {
   }
 
   res.json({ success: true, message: 'Logged out successfully' });
+};
+
+// DELETE /auth/account — self-service PII erasure & deactivation for Play Store compliance
+export const deleteAccount = async (req: Request, res: Response): Promise<void> => {
+  const user = req.user as any;
+  if (!user?.id) {
+    res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+    return;
+  }
+  if (user.role === 'admin') {
+    res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Administrator accounts cannot be self-deleted.' },
+    });
+    return;
+  }
+
+  try {
+    const activeOrdersCount = await prisma.order.count({
+      where: {
+        customer_id: user.id,
+        status: { in: ['pending', 'restaurant_confirmed', 'preparing', 'ready', 'out_for_delivery'] },
+      },
+    });
+    if (activeOrdersCount > 0) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'ACTIVE_ORDERS_EXIST',
+          message: 'Please wait for active orders to finish or cancel them before deleting your account.',
+        },
+      });
+      return;
+    }
+
+    const existing = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { profile_photo_url: true },
+    });
+
+    const deletedPhone = `del_${String(user.id).replace(/-/g, '').slice(0, 11)}`;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.address.updateMany({
+        where: { user_id: user.id, is_deleted: false },
+        data: { is_deleted: true, is_default: false },
+      });
+      await tx.userFavorite.deleteMany({ where: { user_id: user.id } });
+      await tx.refreshToken.updateMany({
+        where: { user_id: user.id, revoked_at: null },
+        data: { revoked_at: new Date() },
+      });
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          is_active: false,
+          name: 'Deleted User',
+          email: null,
+          phone: deletedPhone,
+          profile_photo_url: null,
+          dob: null,
+          fcm_token: null,
+        },
+      });
+    });
+
+    if (existing?.profile_photo_url) {
+      await deleteFile(existing.profile_photo_url).catch(() => undefined);
+    }
+
+    try {
+      const deleteSupaUser = (supabase.auth.admin as any)?.deleteUser;
+      if (typeof deleteSupaUser === 'function') {
+        await deleteSupaUser(user.id);
+      }
+    } catch (supaErr) {
+      console.warn('[Auth] Supabase deleteUser skipped/failed during account deletion:', supaErr);
+    }
+
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token) {
+        await revokeToken(token).catch(() => undefined);
+      }
+    }
+
+    res.json({ success: true, message: 'Account and personal data deleted successfully.' });
+  } catch (error) {
+    console.error('[Auth] Account deletion error:', error);
+    res.status(500).json({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Failed to delete account' },
+    });
+  }
 };
 
 const getAllowedGoogleAudiences = (): string[] =>
